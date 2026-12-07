@@ -6,7 +6,7 @@ from utils.PathUtils import *
 import os, time, traceback, shutil
 from utils.Variables import root_path, music_info_path, jp_music_info_path, intl_music_info_path
 from concurrent.futures import ThreadPoolExecutor
-from utils.DataUtils import load_config_with_types, _load_optional_json, backfill_pool_fields
+from utils.DataUtils import load_config_with_types, _load_optional_json
 from utils.ImageUtils import (generate_single_image, version_selection_changed,
                               save_version_selection, positive_constant)
 
@@ -230,37 +230,6 @@ with st.container(border=True):
                 label="存档时间",
                 value=save_id
             )
-
-        # 曲库会随版本补齐，但补齐只更新曲库文件，不会回填已经存在的存档 —— 建档时查不到的
-        # 那几首会一直空着曲师，底图渲染到它们就失败。这里只补曲库派生字段。
-        _, pool_changes, pool_skipped = backfill_pool_fields(current_paths['data_file'])
-        if pool_changes or pool_skipped:
-            backfill_col1, backfill_col2 = st.columns([3, 1], vertical_alignment="center")
-            with backfill_col1:
-                if pool_changes:
-                    st.info(f"曲库比这份存档新：{len(pool_changes)} 条成绩的曲师 / 三服定数可回填。"
-                            f"成绩本身、编号与你手工添加的 PickUp 行都不会被改动。", icon="ℹ️")
-                else:
-                    st.warning(f"有 {len(pool_skipped)} 条成绩的 id 在当前曲库里对不上，已跳过回填"
-                               f"（不影响底图 / 视频生成）。", icon="⚠️")
-            with backfill_col2:
-                if pool_changes and st.button(
-                        "回填曲库字段", width='stretch',
-                        help="按 id 用当前曲库重算 artist / 三服定数，以及仍为空的 level、level_next；"
-                             "不重建成绩列表，也不会去拉网络数据"):
-                    _, applied, _ = backfill_pool_fields(current_paths['data_file'], apply_changes=True)
-                    for stale in ('viewing_b50_data', 'processed_data'):
-                        st.session_state.pop(stale, None)
-                    st.toast(f"已回填 {len(applied)} 条成绩的曲库字段", icon="✅")
-                    st.rerun()
-
-            with st.expander(f"回填明细（{len(pool_changes)} 条待改动 / {len(pool_skipped)} 条跳过）",
-                             ):
-                for clip_id, updates in pool_changes:
-                    st.caption(f"{clip_id}：" + "；".join(
-                        f"{field} {old!r} → {new!r}" for field, (old, new) in updates.items()))
-                for clip_id, song_id, reason in pool_skipped:
-                    st.caption(f"{clip_id}（id={song_id}）跳过：{reason}")
 
         # 存档区域：建档写、旧存档按曲目推断；判不出时让用户选一次，写回 sidecar 后不再询问。
         meta = read_save_meta(current_paths['meta_file'])
