@@ -3,6 +3,7 @@ TimelineUtils.py - Step 4-1 時間軸編輯器純資料操作輔助函式
 （片頭/片尾頁增刪改、主曲目片段增刪排序、總時長統計）
 """
 
+import copy
 import json
 import os
 import re
@@ -349,25 +350,124 @@ def delete_clip_text_segment(video_config: dict, section: str, idx: int, seg_idx
     return new_sel
 
 
+def split_timeline_clip(
+    video_config: dict,
+    section: str,
+    idx: int,
+    split_offset: Optional[int] = None,
+) -> int:
+    """在指定區段的片段上將影片與評論文字一起剪開為相鄰兩段，回傳後半段索引。"""
+    ensure_oped_sections(video_config)
+    items = video_config.get(section) or []
+    if not items or not (0 <= idx < len(items)):
+        return 0
+
+    item = items[idx]
+    total_dur = max(1, int(item.get("duration") or 10))
+    if total_dur < 2:
+        raise ValueError("片段時長不足 2 秒，無法剪開")
+
+    if split_offset is not None:
+        try:
+            off_val = int(round(float(split_offset)))
+        except (TypeError, ValueError):
+            off_val = total_dur // 2
+        left_dur = off_val if 1 <= off_val < total_dur else (total_dur // 2)
+    else:
+        left_dur = total_dur // 2
+    right_dur = total_dur - left_dur
+
+    right = copy.deepcopy(item)
+
+    segs = item.get("text_segments")
+    if isinstance(segs, list) and len(segs) >= 2:
+        left_segs = []
+        right_segs = []
+        for seg in segs:
+            s = max(0, int(seg.get("start") or 0))
+            e = max(s + 1, int(seg.get("end") or total_dur))
+            txt = str(seg.get("text") or "")
+            if s < left_dur:
+                left_segs.append({"start": s, "end": min(e, left_dur), "text": txt})
+            if e > left_dur:
+                rs = max(0, s - left_dur)
+                re_val = min(right_dur, e - left_dur)
+                if re_val > rs:
+                    right_segs.append({"start": rs, "end": re_val, "text": txt})
+
+        if len(left_segs) <= 1:
+            item["text"] = str(left_segs[0].get("text") or "") if left_segs else str(item.get("text") or "")
+            item.pop("text_segments", None)
+        else:
+            item["text_segments"] = left_segs
+            item["text"] = str(left_segs[0].get("text") or "")
+
+        if not right_segs:
+            right["text"] = ""
+            right.pop("text_segments", None)
+        elif len(right_segs) == 1:
+            right["text"] = str(right_segs[0].get("text") or "")
+            right.pop("text_segments", None)
+        else:
+            right["text_segments"] = right_segs
+            right["text"] = str(right_segs[0].get("text") or "")
+    else:
+        item["text"] = str(item.get("text") or "")
+        item.pop("text_segments", None)
+        right["text"] = ""
+        right.pop("text_segments", None)
+
+    if section in ("intro", "ending"):
+        item["duration"] = left_dur
+        item["full_image"] = None
+        right["duration"] = right_dur
+        right["full_image"] = None
+        items.insert(idx + 1, right)
+        _renumber_oped_ids(items, section)
+        return idx + 1
+
+    orig_start = max(0, int(item.get("start") or 0))
+    item["start"] = orig_start
+    item["duration"] = left_dur
+    item["end"] = orig_start + left_dur
+    item["full_image"] = None
+
+    existing_ids = {str(c.get("clip_id") or "") for c in items}
+    base_cid = re.sub(r"_p\d+$", "", str(item.get("clip_id") or "Clip"))
+    part_num = 2
+    while f"{base_cid}_p{part_num}" in existing_ids:
+        part_num += 1
+    right["clip_id"] = f"{base_cid}_p{part_num}"
+    right["start"] = orig_start + left_dur
+    right["duration"] = right_dur
+    right["end"] = orig_start + total_dur
+    right["full_image"] = None
+
+    items.insert(idx + 1, right)
+    return idx + 1
+
+
 def sort_main_clips_countdown(clips: list) -> list:
-    """依 N20 → N1 → B30 → B1 倒序重排主曲目列表，自訂／過渡片段保持相對順序置於對應位置後方。"""
+    """依 N20 → N1 → B30 → B1 倒序重排主曲目列表，拆開的子片段保持相鄰順序，自訂／過渡片段維持相對位置於後方。"""
     new_items = []
     best_items = []
     other_items = []
     for orig_idx, clip in enumerate(clips or []):
         cid = str(clip.get("clip_id") or "")
-        m_new = re.match(r"^New_(\d+)$", cid, re.I)
-        m_best = re.match(r"^Best_(\d+)$", cid, re.I)
+        m_new = re.match(r"^New_(\d+)(?:_p(\d+))?$", cid, re.I)
+        m_best = re.match(r"^Best_(\d+)(?:_p(\d+))?$", cid, re.I)
         if m_new and not clip.get("is_transition"):
-            new_items.append((int(m_new.group(1)), orig_idx, clip))
+            part_num = int(m_new.group(2)) if m_new.group(2) else 1
+            new_items.append((int(m_new.group(1)), part_num, orig_idx, clip))
         elif m_best and not clip.get("is_transition"):
-            best_items.append((int(m_best.group(1)), orig_idx, clip))
+            part_num = int(m_best.group(2)) if m_best.group(2) else 1
+            best_items.append((int(m_best.group(1)), part_num, orig_idx, clip))
         else:
             other_items.append((orig_idx, clip))
 
-    new_items.sort(key=lambda x: (-x[0], x[1]))
-    best_items.sort(key=lambda x: (-x[0], x[1]))
-    return [x[2] for x in new_items] + [x[2] for x in best_items] + [x[1] for x in other_items]
+    new_items.sort(key=lambda x: (-x[0], x[1], x[2]))
+    best_items.sort(key=lambda x: (-x[0], x[1], x[2]))
+    return [x[3] for x in new_items] + [x[3] for x in best_items] + [x[1] for x in other_items]
 
 
 def import_transition_video(

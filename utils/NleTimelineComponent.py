@@ -20,7 +20,7 @@ _NLE_HTML = """
       <span class="nle-sep"></span>
       <button type="button" class="nle-btn" data-act="move_left" title="將選中片段左移一位">⬅️ 前移</button>
       <button type="button" class="nle-btn" data-act="move_right" title="將選中片段右移一位">➡️ 後移</button>
-      <button type="button" class="nle-btn" data-act="split_text" title="剃刀工具：將目前片段的評論文字剪開成兩段">✂️ 剪開文字</button>
+      <button type="button" class="nle-btn" data-act="split_clip" title="剃刀工具：將目前片段的影片與評論一起剪開成兩段（可先點時間標尺指定切點，預設從中點剪開）">✂️ 剪開片段</button>
       <button type="button" class="nle-btn" data-act="sort_countdown" title="一鍵按 N20 → N1 → B30 → B1 倒序重排曲目">↕️ N20→B1</button>
       <button type="button" class="nle-btn nle-btn-danger" data-act="delete" title="從時間軸移除選中片段">🗑️ 移除</button>
     </div>
@@ -438,8 +438,10 @@ export default function(component) {
     });
   }
   const totalSec = Math.max(1, cursorSec);
+  let cutOffsetSec = null;
 
   function renderTimeline() {
+    cutOffsetSec = null;
     const pxPerSec = Number(zoomInput.value || 16);
     prefs.zoom = pxPerSec;
 
@@ -575,21 +577,38 @@ export default function(component) {
       }
     }
 
-    // 1. 點擊時間標尺跳轉
+    // 1. 點擊時間標尺跳轉或設定當前片段切點
     const ruler = stage.querySelector('#nle-ruler');
     if (ruler) {
       ruler.onclick = (e) => {
         const rect = ruler.getBoundingClientRect();
         const clickX = Math.max(0, e.clientX - rect.left);
         const targetSec = clickX / pxPerSec;
-        let hit = positioned[positioned.length - 1];
-        for (const it of positioned) {
-          if (targetSec >= it.startSec && targetSec <= it.startSec + it.dur) {
-            hit = it;
-            break;
+        let hit = positioned.find(
+          (it) => clickX >= LANE_PAD + it.startX && clickX <= LANE_PAD + it.startX + it.w
+        );
+        if (!hit) {
+          hit = positioned[positioned.length - 1];
+          for (const it of positioned) {
+            if (targetSec >= it.startSec && targetSec <= it.startSec + it.dur) {
+              hit = it;
+              break;
+            }
           }
         }
-        if (hit) emitAction({ type: 'select', section: hit.section, idx: hit.idx });
+        if (!hit) return;
+        if (hit.section === data.sel_section && hit.idx === data.sel_idx && hit.dur >= 2) {
+          const frac = Math.max(0, Math.min(1, (clickX - LANE_PAD - hit.startX) / Math.max(1, hit.w)));
+          const off = Math.max(1, Math.min(hit.dur - 1, Math.round(frac * hit.dur)));
+          cutOffsetSec = off;
+          const ph = stage.querySelector('#nle-playhead');
+          if (ph) {
+            ph.style.left = `${HDR_W + LANE_PAD + hit.startX + (off / hit.dur) * hit.w}px`;
+          }
+          tcEl.textContent = `${fmtTime(hit.startSec + off)} / ${fmtTime(totalSec)} (切點 +${off}s)`;
+          return;
+        }
+        emitAction({ type: 'select', section: hit.section, idx: hit.idx });
       };
     }
 
@@ -701,7 +720,15 @@ export default function(component) {
   viewport.onscroll = () => { prefs.scrollLeft = viewport.scrollLeft; };
 
   root.querySelectorAll('.nle-btn[data-act]').forEach((btn) => {
-    btn.onclick = () => emitAction({ type: btn.dataset.act });
+    btn.onclick = () => {
+      if (btn.dataset.act === 'split_clip') {
+        const off = cutOffsetSec;
+        cutOffsetSec = null;
+        emitAction({ type: 'split_clip', offset_sec: off });
+      } else {
+        emitAction({ type: btn.dataset.act });
+      }
+    };
   });
 
   renderTimeline();

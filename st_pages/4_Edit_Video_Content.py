@@ -27,6 +27,7 @@ from utils.TimelineUtils import (
     get_background_download_jobs,
     mark_background_download_synced,
     dismiss_background_download_job,
+    split_timeline_clip,
     split_clip_text_segment,
     delete_clip_text_segment,
     build_main_clip_from_b30,
@@ -1274,12 +1275,23 @@ if video_config:
             st.session_state["sel_text_seg_idx"] = 0
             st.toast("已按 N20 → N1 → B30 → B1 倒序排列！", icon="↕️")
             st.rerun()
-        elif act_type == "split_text":
-            new_seg_i = split_clip_text_segment(video_config, sel_sec, sel_idx, sel_text_seg_idx)
-            st.session_state["sel_text_seg_idx"] = new_seg_i
-            _save_all_and_apply(video_config)
-            st.toast(f"已剪开评论文字（当前编辑第 {new_seg_i + 1} 段）", icon="✂️")
-            st.rerun()
+        elif act_type in ("split_clip", "split_text"):
+            try:
+                new_i = split_timeline_clip(
+                    video_config,
+                    sel_sec,
+                    sel_idx,
+                    split_offset=nle_action.get("offset_sec"),
+                )
+                _save_all_and_apply(video_config)
+                st.session_state.editor_selection = (sel_sec, new_i)
+                if sel_sec == "main":
+                    st.session_state.current_index = new_i
+                st.session_state["sel_text_seg_idx"] = 0
+                st.toast("已将影片与评论一起剪开成两段！", icon="✂️")
+                st.rerun()
+            except ValueError as exc:
+                st.warning(str(exc), icon="⚠️")
         elif act_type == "reorder":
             sec = nle_action.get("section", "main")
             f_i = int(nle_action.get("from_idx", 0))
