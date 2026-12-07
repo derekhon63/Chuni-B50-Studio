@@ -679,10 +679,54 @@ MMJ_MUTED = (133, 89, 108)
 MMJ_SCORE_INK = (30, 38, 56)
 
 
+_MMJ_FONT_CACHE = {}
+_MMJ_FALLBACK_FONTS = (
+    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "segoeuib.ttf"),
+    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "msyhbd.ttc"),
+    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "seguisym.ttf"),
+    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", "msgothic.ttc"),
+)
+
+
+def _mmj_load_font_with_tofu(font_file: str, size: int):
+    key = (font_file, int(size))
+    cached = _MMJ_FONT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    f = ImageFont.truetype(font_file, int(size))
+    tofu = bytes(f.getmask("\uffff"))
+    _MMJ_FONT_CACHE[key] = (f, tofu)
+    return f, tofu
+
+
+def _mmj_resolve_char_font(ch: str, primary_font, primary_tofu: bytes, size: int):
+    """主字型缺字（如思源黑缺希臘字母 ό / 特殊符號 ✪）時逐字切到系統補字型。"""
+    if not ch or ch.isspace():
+        return primary_font, False
+    try:
+        if bytes(primary_font.getmask(ch)) != primary_tofu:
+            return primary_font, False
+    except Exception:
+        return primary_font, False
+
+    for fb_path in _MMJ_FALLBACK_FONTS:
+        if not os.path.exists(fb_path):
+            continue
+        try:
+            fb_font, fb_tofu = _mmj_load_font_with_tofu(fb_path, size)
+            if bytes(fb_font.getmask(ch)) != fb_tofu:
+                return fb_font, True
+        except Exception:
+            continue
+    return primary_font, False
+
+
 def _mmj_spaced(draw, text, xy, size, color, font_file, anchor="lt", spacing=0.0):
-    """逐字排版：anchor 支持 lt / mm / lm，spacing 是額外字距（像素）。"""
-    font = ImageFont.truetype(font_file, int(size))
-    widths = [draw.textlength(c, font=font) for c in text]
+    """逐字排版：anchor 支持 lt / mm / lm，spacing 是額外字距（像素），含缺字逐字兜底。"""
+    sz = int(size)
+    font, primary_tofu = _mmj_load_font_with_tofu(font_file, sz)
+    char_fonts = [_mmj_resolve_char_font(c, font, primary_tofu, sz) for c in text]
+    widths = [draw.textlength(c, font=cf) for c, (cf, _) in zip(text, char_fonts)]
     total = sum(widths) + spacing * max(0, len(text) - 1)
     box = draw.textbbox((0, 0), "国Ag", font=font)  # 取一個穩定高度基準
     if anchor[0] == "m":
@@ -700,9 +744,15 @@ def _mmj_spaced(draw, text, xy, size, color, font_file, anchor="lt", spacing=0.0
 
     # 整串共用一條基線：逐字按自身外框居中會把小數點、逗號這類貼底的字抬到行中
     y = cy - (box[1] + box[3]) / 2
+    primary_ascent = font.getmetrics()[0]
     cursor = x
-    for ch, w in zip(text, widths):
-        draw.text((cursor, y), ch, font=font, fill=tuple(color))
+    for ch, w, (cf, is_fb) in zip(text, widths, char_fonts):
+        if is_fb:
+            fb_ascent = cf.getmetrics()[0]
+            y_ch = y + (primary_ascent - fb_ascent)
+        else:
+            y_ch = y
+        draw.text((cursor, y_ch), ch, font=cf, fill=tuple(color))
         cursor += w + spacing
     return total
 
