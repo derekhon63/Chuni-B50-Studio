@@ -137,6 +137,13 @@ st.markdown("""
 .stTabs [data-baseweb="tab"]:hover {
     color: white;
 }
+
+/* 帮助图标（?）默认被 Streamlit 推到标签行最右端：控件一宽，它就跟标签文字隔着半屏，
+   看着像一个漂浮的孤立按钮。收回到文字右侧。 */
+[data-testid="stWidgetLabel"] > span + div {
+    flex: 0 0 auto !important;
+    margin-left: .35rem;
+}
 </style>
 """, unsafe_allow_html=True)
 
@@ -238,7 +245,9 @@ if not has_style and sel_preset_style != "default":
 
 is_custom = sel_preset_style == "自定义"
 
-preset_col1, preset_col2, preset_col3 = st.columns([3, 2, 2])
+preset_col1, preset_col2, preset_col3, preset_col4 = st.columns(
+    [2.9, 1.5, 1.5, 1.2], gap="small", vertical_alignment="bottom"
+)
 
 # 当前存档用的模板（custom_ 前缀取后半段对照）
 _current = ""
@@ -259,35 +268,46 @@ with preset_col1:
         help="""
 default: 官方默认模板\n
 init: @init_ 的 PPT 模板\n
-ra16: 复刻 PSD 的分表格式（左视频框 / 右评论 / 品红曲目条 / 薄荷分数条）
+ra16: 复刻 PSD 的分表格式（左视频框 / 右评论 / 品红曲目条 / 薄荷分数条）\n
+mmj: 平面分表主题（底图带透明视频窗，曲绘自动抓取）
         """,
     )
-    if is_custom:
-        st.caption("当前：自定义模式（可编辑）")
-    else:
-        st.caption(f"当前：{sel_preset_style} 模板" + ("（只读预览，点右侧可改）" if has_style else ""))
 
 with preset_col2:
     _same = has_style and template_choice == _base_theme and not is_custom
-    if st.button("切换模板" if has_style else "应用模板", icon="✅️", width="stretch",
-                 type="primary", disabled=_same,
-                 help="把所选模板套到当前存档（已有样式会先备份成 customization.json.bak）" if has_style
-                 else "将所选模板复制到存档（只读预览）"):
+    if is_custom:
+        _apply_label = "重设为该模板"
+        _apply_help = "当前是自定义模式；点这里会用所选模板覆盖存档样式（旧文件会先备份成 customization.json.bak）"
+    elif has_style:
+        _apply_label = "切换到此模板"
+        _apply_help = "把所选模板套到当前存档（已有样式会先备份成 customization.json.bak）"
+    else:
+        _apply_label = "套用此模板"
+        _apply_help = "将所选模板复制到存档，只读预览效果"
+    if st.button(_apply_label, width="stretch", type="primary",
+                 disabled=_same, help=_apply_help):
         _apply_preset_theme(template_choice, customize=False)
 
 with preset_col3:
-    if has_style:
-        if is_custom:
-            st.button("自定义模板", width="stretch", disabled=True,
-                      help="当前已处于自定义模式（可编辑）")
-        else:
-            if st.button("删除模板", width="stretch",
-                         help="删除存档内的样式文件，回到未应用模板状态"):
-                _delete_style_file()
-    else:
-        if st.button("自定义模板", width="stretch",
-                     help="将所选模板复制到存档并开放编辑功能"):
+    if not is_custom:
+        _edit_same = has_style and template_choice == _base_theme
+        if st.button("转为可编辑" if _edit_same else "套用并编辑", width="stretch",
+                     help="把所选模板复制到存档，并解锁「画面参数」里的坐标 / 颜色 / 字号编辑"):
             _apply_preset_theme(template_choice, customize=True)
+
+# 自定义模式下没有「转为可编辑」，删除按钮挪到它的位置，避免行中间空一格
+_delete_col = preset_col3 if (is_custom and has_style) else preset_col4
+if has_style:
+    if _delete_col.button("删除模板", width="stretch",
+                          help="删除存档内的样式文件（customization.json），回到未套用模板的状态"):
+        _delete_style_file()
+
+if is_custom:
+    st.caption("当前：自定义模式（可编辑）——改完点下方「保存所有修改」")
+elif has_style:
+    st.caption(f"当前：{sel_preset_style} 模板 · 只读预览；要调整坐标与颜色，点「转为可编辑」")
+else:
+    st.caption("当前：尚未套用模板；「套用此模板」看效果，「套用并编辑」直接开改")
 
 # 先绑定：custom_data/themes 只在下面的存在性分支里赋值，却在文件末尾的编辑区
 # 无条件使用（实测 10 处）——customization.json 不存在时旧写法是 UnboundLocalError。
@@ -1203,10 +1223,9 @@ else:
 st.divider()
 st.info("""
 **使用说明**:
-1. 当前页面显示已应用的视频样式效果
-2. 点击"编辑样式配置"可以修改样式设置
-3. 使用"刷新预览"更新预览图像
-4. 样式更改后需要在视频生成页面重新生成才能生效
+1. 选模板：「套用此模板」只做只读预览；选「套用并编辑 / 转为可编辑」才会复制进存档并开放「画面参数」编辑。
+2. 改了坐标 / 颜色 / 字号后点「保存所有修改」，再点「生成预览图」看效果。
+3. 样式改动要在「生成 Best50 图」页面重新出图，视频合成才会用上新样式。
 """)
 
 # 页面导航
