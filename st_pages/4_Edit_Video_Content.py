@@ -643,7 +643,7 @@ if video_config:
     active_text_val = active_item.get("text", "") if active_item else ""
 
     with col_inspector:
-        with st.container(border=True):
+        with st.container(border=True, height="stretch"):
             tab_comment, tab_style, tab_media = st.tabs(["💬 评论 & 贴图", "🎨 样式", "➕ 素材库"])
 
             if active_item is None:
@@ -1019,7 +1019,7 @@ if video_config:
                                     st.error(f"生成模版卡失败：{exc}", icon="❌")
 
     with col_monitor:
-        with st.container(border=True):
+        with st.container(border=True, height="stretch"):
             if active_item is None:
                 st.info("当前轨道为空，请在右侧或下方时间轴添加片段。")
             elif sel_sec == "main":

@@ -35,13 +35,13 @@ STYLE_PRESETS = {
         "stroke_color": "#451A03",
         "stroke_width": 3,
     },
-    "冰藍": {
+    "冰蓝": {
         "color": "#7DD3FC",
         "stroke_enable": True,
         "stroke_color": "#0F172A",
         "stroke_width": 3,
     },
-    "無邊": {
+    "无边": {
         "color": "#F8FAFC",
         "stroke_enable": False,
         "stroke_color": "#000000",
