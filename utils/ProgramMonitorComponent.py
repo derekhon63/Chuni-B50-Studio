@@ -285,6 +285,46 @@ def _rgb_to_hex(rgb) -> str:
     return "#{:02x}{:02x}{:02x}".format(*[max(0, min(255, int(c))) for c in rgb[:3]])
 
 
+def bg_frame_rgba(style_cfg: Optional[dict], width: int = 1920, height: int = 1080):
+    """全片背景影片（bg.mp4）的一帧，套上出片同样的 darkness，回傳 RGBA 圖。
+
+    曲目片段的成绩板是透明的，出片时透明处就是透出这帧背景视频；
+    预览要跟成片一致，就得先把这层铺上。
+    """
+    from utils.Variables import bgclips_path
+
+    bg_clip = os.path.join(bgclips_path, "bg.mp4")
+    if not is_artifact_valid(bg_clip):
+        return None
+    try:
+        fb = extract_video_frame_bytes(bg_clip, 0, mtime=os.path.getmtime(bg_clip))
+        if not fb:
+            return None
+        with Image.open(BytesIO(fb)) as b_im:
+            img = b_im.convert("RGB")
+            sc = max(width / max(1, img.width), height / max(1, img.height))
+            nw = max(1, int(round(img.width * sc)))
+            nh = max(1, int(round(img.height * sc)))
+            img = img.resize((nw, nh), Image.Resampling.LANCZOS)
+            left = max(0, (nw - width) // 2)
+            top = max(0, (nh - height) // 2)
+            img = img.crop((left, top, left + width, top + height))
+        try:
+            darkness = float((style_cfg or {}).get("darkness") or 0)
+        except (TypeError, ValueError):
+            darkness = 0.0
+        if darkness:
+            shift = int(round(darkness * 255))
+            channels = img.split()
+            img = Image.merge(
+                "RGB",
+                tuple(Image.eval(c, lambda v: max(0, min(255, v + shift))) for c in channels),
+            )
+        return img.convert("RGBA")
+    except Exception:
+        return None
+
+
 @st.cache_data(show_spinner=False, max_entries=32)
 def extract_video_frame_bytes(video_path: str, sec: int, mtime: float = 0.0) -> Optional[bytes]:
     """用 FFmpeg 擷取譜面影片指定秒數的單幀 PNG（供程式監視器合成預覽使用）。"""
@@ -389,6 +429,11 @@ def compose_program_frame(
             except Exception:
                 pass
     elif section == "main":
+        # 先鋪全片背景影片的一幀：出片時成績板的透明處就是透出這層背景视频，
+        # 預覽少了它就會看起來像「沒有背景」。
+        _bg_frame = bg_frame_rgba(cfg)
+        if _bg_frame is not None:
+            canvas.paste(_bg_frame, (0, 0))
         pos_vid = (cfg.get("position") or {}).get("video") or {}
         overlay_ratio = pos_vid.get("overlay") or [0.02135, 0.03056]
         vid_h = int(pos_vid.get("height") or 742)

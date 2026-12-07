@@ -119,8 +119,23 @@ def _text_layer_url(item: dict, section: str, style_cfg: Optional[dict]) -> str:
     return _cached_media_file("text", key, lambda: _text_layer_png(item, section, style_cfg), ".png")
 
 
-def _still_url(item: dict, section: str, style_cfg: Optional[dict]) -> str:
-    # v3：片頭／片尾改成「主題背景圖＋文字底板」，舊快取（黑底／背景影片抽幀那幾版）作廢。
+def _bg_still_url(style_cfg: Optional[dict]) -> str:
+    """全片背景影片的一幀（套出片 darkness），當作播放器最底層的背景圖。"""
+    key = {"kind": "bgstill", "v": 1, "cfg": style_cfg or {}}
+
+    def _build():
+        from utils.ProgramMonitorComponent import bg_frame_rgba
+        img = bg_frame_rgba(style_cfg)
+        if img is None:
+            return b""
+        buf = BytesIO()
+        img.convert("RGB").save(buf, "JPEG", quality=86, optimize=True)
+        return buf.getvalue()
+
+    return _cached_media_file("bgstill", key, _build, ".jpg")
+
+
+def _still_url(item: dict, section: str, style_cfg: Optional[dict]) -> str:    # v3：片頭／片尾改成「主題背景圖＋文字底板」，舊快取（黑底／背景影片抽幀那幾版）作廢。
     key = {"v": 3, "kind": "still", "text": item.get("text") or "", "style": item.get("text_style") or {},
            "section": section, "no_overlay": bool(item.get("no_overlay")), "bg_page": bool(item.get("bg_page")),
            "cfg": style_cfg or {}}
@@ -224,6 +239,8 @@ def _main_clip_payload(item: dict, idx: int, section: str, style_cfg: Optional[d
 
     clip["text"] = _text_layer_url(item, section, style_cfg)
     clip["overlays"] = _overlays_payload(item)
+    # 全片背景影片的一幀：成績板透明處在出片時透出的就是它
+    clip["bgStill"] = _bg_still_url(style_cfg)
 
     if not clip["src"]:
         # 沒影片：退回靜態合成圖（仍可看文字/底圖，只是不會動）
@@ -303,6 +320,7 @@ def build_player_payload(
 _PLAYER_HTML = """
 <div class="pl-shell">
   <div class="pl-stage" id="pl-stage">
+    <img class="pl-bg" id="pl-bg" alt="" />
     <video class="pl-video" id="pl-video" playsinline preload="auto"></video>
     <img class="pl-board" id="pl-board" alt="" />
     <img class="pl-text" id="pl-text" alt="" />
@@ -357,11 +375,12 @@ _PLAYER_CSS = """
   user-select: none;
   margin: 0 auto;
 }
-.pl-video, .pl-board, .pl-text, .pl-still {
+.pl-bg, .pl-video, .pl-board, .pl-text, .pl-still {
   position: absolute;
   display: none;
   pointer-events: none;
 }
+.pl-bg { left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; z-index: 5; }
 .pl-video { object-fit: contain; }
 .pl-board, .pl-text, .pl-still { left: 0; top: 0; width: 100%; height: 100%; object-fit: fill; }
 .pl-layers { position: absolute; inset: 0; pointer-events: none; z-index: 60; }
@@ -458,6 +477,7 @@ export default function(component) {
   const board = parentElement.querySelector('#pl-board');
   const textImg = parentElement.querySelector('#pl-text');
   const still = parentElement.querySelector('#pl-still');
+  const bgImg = parentElement.querySelector('#pl-bg');
   const layersEl = parentElement.querySelector('#pl-layers');
   const playBtn = parentElement.querySelector('#pl-play');
   const hudTime = parentElement.querySelector('#pl-time');
@@ -584,6 +604,10 @@ export default function(component) {
   }
 
   function renderLayers(clip) {
+    // 最底層：全片背景影片的一幀（成績板透明處在出片時透出的就是它）
+    const hasBg = !!clip.bgStill;
+    show(bgImg, hasBg);
+    if (hasBg) bgImg.src = clip.bgStill;
     const hasBoard = !!clip.board;
     show(board, hasBoard);
     if (hasBoard) board.src = clip.board;
