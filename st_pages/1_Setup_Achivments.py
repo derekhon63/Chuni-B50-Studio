@@ -156,6 +156,138 @@ def check_username(input_username):
     if any(char in input_username for char in ['/', '\\', ':', '*', '?', '"', '<', '>', '|']):
         return escape_markdown_text(input_username)
     return input_username
+
+
+# 存檔下拉要顯示「這份存檔從哪來」，不然同一天好幾份分不出誰是誰
+_OTHER_DIFF_ALIASES = {
+    "B": "BASIC", "BASIC": "BASIC",
+    "A": "ADVANCED", "ADVANCED": "ADVANCED",
+    "E": "EXPERT", "EXPERT": "EXPERT",
+    "M": "MASTER", "MASTER": "MASTER",
+    "U": "ULTIMA", "ULTIMA": "ULTIMA",
+    "紫": "MASTER", "红": "EXPERT", "綠": "ADVANCED", "绿": "ADVANCED", "青": "BASIC",
+}
+_OTHER_HEADER_HINTS = ("曲名", "歌名", "title", "song", "分数", "分數", "score", "难度", "難度", "difficulty")
+
+
+def _other_song_id_map():
+    """曲 ID → 日文原名：國服庫的 id，加上日服庫 meta.idx（兩邊編號同源）。"""
+    song_db = load_config(music_info_path, use_cache=True) or []
+    jp_db = load_config(jp_music_info_path, use_cache=True) or []
+    mapping = {}
+    for s in song_db:
+        if s.get("id") is not None and s.get("title"):
+            mapping[str(s["id"])] = s["title"]
+    for s in jp_db:
+        meta = s.get("meta") or {}
+        if meta.get("idx") and meta.get("title"):
+            mapping.setdefault(str(meta["idx"]), meta["title"])
+    return mapping
+
+
+def _parse_other_score_rows(text):
+    """解析「曲名或曲ID,難度,分數[,FC/AJ]」的文字。
+
+    回傳 (rows, errors)。rows 是 dict(title, difficulty, score, fc, aj)；
+    difficulty 只在辨識得到時設定，呼叫端補預設 MASTER。
+    """
+    import csv as _csv
+    import io as _io
+
+    rows, errors = [], []
+    raw_lines = [ln for ln in str(text or "").splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    if not raw_lines:
+        return rows, ["沒有任何資料行"]
+    sample = "\n".join(raw_lines[:5])
+    delim = ","
+    try:
+        delim = _csv.Sniffer().sniff(sample, delimiters=",;\t").delimiter
+    except Exception:
+        if sample.count("\t") > sample.count(","):
+            delim = "\t"
+    parsed = list(_csv.reader(_io.StringIO("\n".join(raw_lines)), delimiter=delim))
+
+    start = 0
+    if parsed:
+        head = " ".join(str(c).strip().lower() for c in parsed[0])
+        if any(h in head for h in _OTHER_HEADER_HINTS) and not any(ch.isdigit() for ch in head):
+            start = 1
+
+    for i, cells in enumerate(parsed[start:], start=start + 1):
+        vals = [str(c).strip() for c in cells if str(c).strip() != ""]
+        if not vals:
+            continue
+        title = vals[0]
+        difficulty = None
+        score = None
+        fc = aj = False
+        rest = vals[1:]
+        idx = 0
+        while idx < len(rest):
+            token = rest[idx]
+            plain = token.replace(",", "").strip()
+            up = plain.upper()
+            if up in _OTHER_DIFF_ALIASES or plain in _OTHER_DIFF_ALIASES:
+                difficulty = _OTHER_DIFF_ALIASES.get(up) or _OTHER_DIFF_ALIASES.get(plain)
+                idx += 1
+                continue
+            if plain.isdigit() and score is None:
+                score = int(plain)
+                idx += 1
+                continue
+            low = up.replace("_", "")
+            if low in ("AJ", "AJC", "AJCRITICAL", "ALLJUSTICE", "ALLJUSTICECRITICAL"):
+                aj = True
+                fc = True
+            elif low in ("FC", "FULLCOMBO"):
+                fc = True
+            idx += 1
+        if not title:
+            errors.append(f"第 {i} 行：沒有曲名")
+            continue
+        if score is None:
+            errors.append(f"第 {i} 行「{title}」：沒有分數")
+            continue
+        if score < 0 or score > 1010000:
+            errors.append(f"第 {i} 行「{title}」：分數 {score} 超出 0–1010000")
+            continue
+        rows.append({
+            "title": title,
+            "difficulty": difficulty or "MASTER",
+            "score": score,
+            "isFullCombo": fc,
+            "isAllJustice": aj,
+        })
+    return rows, errors
+
+
+# 存檔下拉要顯示「這份存檔從哪來」，不然同一天好幾份分不出誰是誰
+_SERVER_LABELS = {"fish": "水鱼", "lxns": "落雪", "intr": "NET", "csv": "其他", "build": "自建"}
+
+
+
+def _save_version_label(username, save_id):
+    """把存檔 id 變成「20261207_185747 (2026 年 12 月 07 日 · CN[落雪])」。"""
+    try:
+        date_txt = datetime.strptime(str(save_id).split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')
+    except (ValueError, TypeError):
+        date_txt = ''
+    tag = ''
+    try:
+        paths = get_data_paths(username, save_id) or {}
+        meta = read_save_meta(paths.get('meta_file')) or {}
+        region = str(meta.get('region') or '').upper()
+        server = str(meta.get('server') or '').lower()
+        source = str(meta.get('region_source') or '').lower()
+        if source == 'private' or server == 'csv':
+            tag = '其他'
+        elif region:
+            srv = _SERVER_LABELS.get(server, '')
+            tag = region + ('[' + srv + ']' if srv else '')
+    except Exception:
+        tag = ''
+    parts = [p for p in (date_txt, tag) if p]
+    return f"{save_id} ({' · '.join(parts)})" if parts else str(save_id)
     
 # ========== 新增：自动加载用户配置 ==========
 def load_user_info_from_file(username):
@@ -737,13 +869,14 @@ if st.session_state.get('config_saved', False):
 
     st.write("b50 存档读取 / 编辑")
     versions = get_user_versions(username)
+    save_labels = {v: _save_version_label(username, v) for v in versions}
     if versions:
         with st.container(border=True):
             st.info(f"新存档可能无法立刻显示，单击其他存档即可刷新。", icon="ℹ️")
             selected_save_id = st.selectbox(
                 "选择一份已保存的存档",
                 versions,
-                format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
+                format_func=lambda x: save_labels.get(x) or str(x)
             )
             col1, col2, col3 = st.columns(3, gap="small")
             with col1:
@@ -791,7 +924,7 @@ if st.session_state.get('config_saved', False):
                     - 生成器任何操作**均基于此数据完成**，您*必须*要有这份数据后才能继续
                     """, icon="❗")
 
-        REGION_OPTIONS = {"CN": "国服（CN）", "INT": "国际服（INT）", "JP": "日服（JP）"}
+        REGION_OPTIONS = {"CN": "国服（CN）", "INT": "国际服（INT）", "JP": "日服（JP）", "OTHER": "其他（上传 CSV / 手填）"}
         selected_region = st.radio(
             "请先选择游戏区服",
             options=list(REGION_OPTIONS.keys()),
@@ -805,6 +938,106 @@ if st.session_state.get('config_saved', False):
 
         if selected_region is None:
             st.info("请先在上方选择区服（国服 / 国际服 / 日服），再创建 Best50 存档。")
+        elif selected_region == "OTHER":
+            st.subheader("其他 · 上传 CSV / 手填成绩建档", divider="gray")
+            st.info("""
+                    私服／其他来源没有查分器，直接把成绩贴进来建檔。**rating 以日服定数计算**。
+                    - 支持上传 CSV（.csv / .txt），也可以直接贴在下面
+                    - 每行一笔：`曲名或曲ID, 难度, 分数`；难度可省，默认 MASTER
+                    - 难度写 MASTER / EXPERT / ADVANCED / BASIC / ULTIMA，或 M / E / A / B / U
+                    - 曲名写日文原名（例：天使のクローバー），也可以写曲库 ID（例：11450）
+                    - 分数 0–1010000；可再加一栏 `AJ` 或 `FC`
+                    - 第一行如果是标题（曲名／分数…）会自动跳过；逗号、Tab、分号都能当分隔符
+                    """, icon="ℹ️")
+            other_file = st.file_uploader(
+                "上传 CSV", type=["csv", "txt"], key="other_uploader", disabled=not metadata_status
+            )
+            other_manual = st.text_area(
+                "或直接贴上成绩（每行一笔）", height=160, key="other_manual",
+                placeholder="天使のクローバー,MASTER,1009957\n11450,MASTER,1007500,AJ",
+            )
+            other_text = ""
+            if other_file is not None:
+                try:
+                    other_text = other_file.read().decode("utf-8-sig", errors="replace")
+                except Exception as _e:
+                    st.error(f"读取文件失败：{_e}", icon="❌")
+            elif (other_manual or "").strip():
+                other_text = other_manual
+
+            if other_text.strip():
+                other_rows, other_errors = _parse_other_score_rows(other_text)
+                for _msg in other_errors[:8]:
+                    st.warning(_msg, icon="⚠️")
+                st.caption(f"解析到 {len(other_rows)} 笔成绩；没写难度的按 MASTER 处理。")
+
+                if other_rows:
+                    _id_map = _other_song_id_map()
+                    other_records = []
+                    _id_hits = 0
+                    for _r in other_rows:
+                        _t = str(_r.get("title") or "")
+                        if _t.isdigit() and _t in _id_map:
+                            _t = _id_map[_t]
+                            _id_hits += 1
+                        other_records.append({**_r, "title": _t})
+                    if _id_hits:
+                        st.caption(f"其中 {_id_hits} 笔用曲库 ID 对上了曲名。")
+
+                    with st.expander("解析结果预览（前 10 笔）", expanded=False):
+                        st.dataframe(other_records[:10], use_container_width=True, hide_index=True)
+
+                    other_type = st.radio(
+                        "要建立哪种存档", options=["B30 + N20", "只要 B30", "只要 N20"], horizontal=True,
+                        key="other_data_type",
+                        captions=["Best30 + New20", "Only Best30", "Only New20"],
+                        help="CSV 里通常列出的是全部成绩或 Best30，这里决定只取旧曲 B30、只取新曲 N20，还是两者都要。",
+                        disabled=not metadata_status,
+                    )
+                    _type_map = {"B30 + N20": "全都要", "只要 B30": "仅旧曲", "只要 N20": "仅新曲"}
+                    _build_data_type = _type_map.get(other_type, "全都要")
+                    if st.button("解析并创建存档", key="other_build_btn", use_container_width=True,
+                                 disabled=not metadata_status):
+                        try:
+                            _converted = records_to_best_new(other_records, region="JP")
+                            _best = _converted.get("best") or []
+                            _new = _converted.get("new") or []
+                            if not _best and not _new:
+                                st.error("没有任何成绩能算出 rating：曲名/难度对不上曲库，或分数栏没解析到。", icon="❌")
+                            else:
+                                _want_best = _build_data_type in ("全都要", "仅旧曲")
+                                _want_new = _build_data_type in ("全都要", "仅新曲")
+                                if _want_best and not _best:
+                                    st.error("你要建立 B30，但这批成绩里没有能算 rating 的旧曲（曲名/难度对不上曲库？）。", icon="❌")
+                                elif _want_new and not _new:
+                                    st.error("你要建立 N20，但这批成绩里没有能算 rating 的新曲。可以改选「只要 B30」，或把新曲也一起列进来。", icon="❌")
+                                else:
+                                    if _build_data_type == "全都要" and (not _best or not _new):
+                                        st.warning(f"B30 {len(_best)} 首／N20 {len(_new)} 首，其中一边是空的，这次只建立有资料的部分。", icon="⚠️")
+                                    _paths = get_data_paths(username, timestamp=None)
+                                    _save_dir = os.path.dirname(_paths['data_file'])
+                                    _save_id = os.path.basename(_save_dir)
+                                    os.makedirs(_save_dir, exist_ok=True)
+                                    _filtered = {}
+                                    if _want_best and _best:
+                                        _filtered["best"] = _best
+                                    if _want_new and _new:
+                                        _filtered["new"] = _new
+                                    _processed = _process_b50_data(
+                                        _filtered, "intr", _paths['raw_file'],
+                                        _paths['data_file'], _build_data_type, region="JP",
+                                    )
+                                    # region 保留 JP（算分链路只认 CN/INT/JP）；来源标记为其他，
+                                    # 存檔下拉靠 region_source=private 显示成「其他」
+                                    write_save_meta(_paths['meta_file'], server="csv", region="JP", source="private")
+                                    st.session_state.save_id = _save_id
+                                    st.session_state.data_updated_step1 = True
+                                    st.session_state.config_saved = True
+                                    st.toast(f"成功建立存档：{len(_processed)} 首曲目（B30 {len(_filtered.get('best') or [])}／N20 {len(_filtered.get('new') or [])}）", icon="✅")
+                        except Exception as _e:
+                            st.error(f"建档失败：{_e}", icon="❌")
+                            with st.expander("错误详情"):
+                                st.code(traceback.format_exc())
         elif selected_region in ("INT", "JP"):
             region_name = "国际服" if selected_region == "INT" else "日服"
             st.subheader(f"{region_name} · 上传 CHUNITHM-NET 导出的 JSON 建档", divider="gray")
