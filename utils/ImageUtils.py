@@ -991,10 +991,12 @@ def _render_mmj_board(record_detail, style_config):
     # C. 右下分数区
     _mmj_number(draw, str(record_detail['score']), 1650.9, 920.6, 93.8, MMJ_SCORE_INK, num_font, 16)
 
-    # 曲目版本 logo：优先以 chunirec（jp_songs_info）为准查「这首歌的版本号」找图
-    # （versions/{version}.png，例：20500 = HERA 那一期），缺失时才兜底国服曲库或样式默认图。
+    # 曲目版本 logo：以 chunirec（jp_songs_info）查「这首歌的版本号」找图
+    # （versions/{version}.png，例：20500 = HERA 那一期）；没有图就画版本名文字，
+    # 连版本名都没有就留空。不再拿區服圖／custom.png 兜底——版本 logo 素材本来就
+    # 不好找，垫一张不是这首曲子的版本图只会误导。
     logo_dir = os.path.join(f"{image_root_path}/Base/content/versions")
-    version_region = str(style_config.get('versionLogo') or 'int').lower()
+    show_version_logo = bool(style_config.get("showVersionLogo", True))
     song_version = None
     version_title = ""
     try:
@@ -1003,12 +1005,6 @@ def _render_mmj_board(record_detail, style_config):
     except Exception:
         song_version = None
         version_title = ""
-    logo_path = ""
-    for _cand in ([f"{song_version}.png"] if song_version else []) + [f"{version_region}.png", "custom.png"]:
-        _p = os.path.join(logo_dir, _cand)
-        if is_artifact_valid(_p):
-            logo_path = _p
-            break
 
     fc_status = str(record_detail.get('full_combo') or '').lower()
     if fc_status == 'alljustice':
@@ -1041,30 +1037,29 @@ def _render_mmj_board(record_detail, style_config):
             dest_y = int(round(center_y - new_h / 2))
             canvas.alpha_composite(logo, (dest_x, dest_y))
 
-    ver_logo = os.path.join(logo_dir, f"{song_version}.png") if song_version else ""
-    if ver_logo and is_artifact_valid(ver_logo):
-        _composite_version_logo(image, ver_logo, has_combo_badge)
-    elif version_title:
-        _fs = 26
-        _font = ImageFont.truetype(cn_font, _fs)
-        while draw.textlength(version_title, font=_font) > 232 and _fs > 12:
-            _fs -= 1
+    if show_version_logo:
+        ver_logo = os.path.join(logo_dir, f"{song_version}.png") if song_version else ""
+        if ver_logo and is_artifact_valid(ver_logo):
+            _composite_version_logo(image, ver_logo, has_combo_badge)
+        elif version_title:
+            _fs = 26
             _font = ImageFont.truetype(cn_font, _fs)
-        # 拆成两行：「CHUNITHM」小字 + 版本名大字，读起来像版标，也对所有旧版本统一
-        _brand, _, _rest = version_title.partition(" ")
-        _dy = -18 if has_combo_badge else 0
-        if _brand.upper() == "CHUNITHM" and _rest:
-            _mmj_spaced(draw, "CHUNITHM", (1226.3, 906 + _dy), 18, (176, 132, 150), cn_font, "mm", 2.2)
-            _fs2 = 32
-            _f2 = ImageFont.truetype(cn_font, _fs2)
-            while draw.textlength(_rest, font=_f2) > 232 and _fs2 > 14:
-                _fs2 -= 1
+            while draw.textlength(version_title, font=_font) > 232 and _fs > 12:
+                _fs -= 1
+                _font = ImageFont.truetype(cn_font, _fs)
+            # 拆成两行：「CHUNITHM」小字 + 版本名大字，读起来像版标，也对所有旧版本统一
+            _brand, _, _rest = version_title.partition(" ")
+            _dy = -18 if has_combo_badge else 0
+            if _brand.upper() == "CHUNITHM" and _rest:
+                _mmj_spaced(draw, "CHUNITHM", (1226.3, 906 + _dy), 18, (176, 132, 150), cn_font, "mm", 2.2)
+                _fs2 = 32
                 _f2 = ImageFont.truetype(cn_font, _fs2)
-            _mmj_spaced(draw, _rest, (1226.3, 944 + _dy), _fs2, (154, 101, 123), cn_font, "mm", 1.0)
-        else:
-            _mmj_spaced(draw, version_title, (1226.3, 930 + _dy), _fs, (154, 101, 123), cn_font, "mm", 0.8)
-    elif is_artifact_valid(logo_path):
-        _composite_version_logo(image, logo_path, has_combo_badge)
+                while draw.textlength(_rest, font=_f2) > 232 and _fs2 > 14:
+                    _fs2 -= 1
+                    _f2 = ImageFont.truetype(cn_font, _fs2)
+                _mmj_spaced(draw, _rest, (1226.3, 944 + _dy), _fs2, (154, 101, 123), cn_font, "mm", 1.0)
+            else:
+                _mmj_spaced(draw, version_title, (1226.3, 930 + _dy), _fs, (154, 101, 123), cn_font, "mm", 0.8)
 
     if combo_badge is not None:
         badge_text, badge_color = combo_badge
@@ -1089,31 +1084,32 @@ def _render_mmj_board(record_detail, style_config):
         )
 
     # 曲绘：assets/images/Base/content/mmj/jackets/{id}.png 或 {曲名}.png，缺图就留白框
-    jacket = None
-    jacket_dir = os.path.join(f"{image_root_path}/Base/content/mmj/jackets")
-    for key in (str(record_detail.get('id') or ''), title):
-        if not key:
-            continue
-        cand = os.path.join(jacket_dir, f"{key}.png")
-        if is_artifact_valid(cand):
-            jacket = cand
-            break
-    # 本地没有就去落雪公共 CDN（兜底官方 CHUNITHM-NET）抓一次并缓存；关掉 autoJacket 就不联网
-    if not jacket and style_config.get("autoJacket", True):
-        sid = record_detail.get('id')
-        if sid not in (None, ""):
-            cand = os.path.join(jacket_dir, f"{sid}.png")
-            if _mmj_fetch_jacket(sid, cand, song_name=record_detail.get('song_name')) and is_artifact_valid(cand):
+    if style_config.get("showJacket", True):
+        jacket = None
+        jacket_dir = os.path.join(f"{image_root_path}/Base/content/mmj/jackets")
+        for key in (str(record_detail.get('id') or ''), title):
+            if not key:
+                continue
+            cand = os.path.join(jacket_dir, f"{key}.png")
+            if is_artifact_valid(cand):
                 jacket = cand
-    if jacket:
-        with Image.open(jacket) as jk:
-            jk = jk.convert("RGBA").resize((173, 173), Resampling.LANCZOS)
-            mask = Image.new("L", (173, 173), 0)
-            ImageDraw.Draw(mask).rounded_rectangle([0, 0, 172, 172], radius=15, fill=255)
-            image.paste(jk, (371, 842), mask)
-            # 3.75px 白描边
-            ImageDraw.Draw(image).rounded_rectangle([371, 842, 371 + 173, 842 + 173], radius=15,
-                                                    outline=(255, 255, 255, 255), width=4)
+                break
+        # 本地没有就去落雪公共 CDN（兜底官方 CHUNITHM-NET）抓一次并缓存；关掉 autoJacket 就不联网
+        if not jacket and style_config.get("autoJacket", True):
+            sid = record_detail.get('id')
+            if sid not in (None, ""):
+                cand = os.path.join(jacket_dir, f"{sid}.png")
+                if _mmj_fetch_jacket(sid, cand, song_name=record_detail.get('song_name')) and is_artifact_valid(cand):
+                    jacket = cand
+        if jacket:
+            with Image.open(jacket) as jk:
+                jk = jk.convert("RGBA").resize((173, 173), Resampling.LANCZOS)
+                mask = Image.new("L", (173, 173), 0)
+                ImageDraw.Draw(mask).rounded_rectangle([0, 0, 172, 172], radius=15, fill=255)
+                image.paste(jk, (371, 842), mask)
+                # 3.75px 白描边
+                ImageDraw.Draw(image).rounded_rectangle([371, 842, 371 + 173, 842 + 173], radius=15,
+                                                        outline=(255, 255, 255, 255), width=4)
     _mmj_number(draw, f"{float(record_detail['rating']):.2f}", 1650.9, 1038.8, 82.5, MMJ_SCORE_INK, num_font)
     return image
 

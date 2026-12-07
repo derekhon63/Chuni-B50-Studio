@@ -428,169 +428,185 @@ if os.path.exists(custom_dir):
                                                 st.rerun()
                     elif themes in ("init", "custom_init"):
                         st.error("init 样式的谱面确认框架与难度框合并，无法在此处修改。", icon="❌")
+                    elif themes in ("ra16", "custom_ra16"):
+                        st.info("ra16 是单张底图（白框 + 评论框 + 曲目条一起画好的）。想换背景就替换 "
+                                "assets/images/Base/content/ra16/content_base.png，这里暂不提供上传。", icon="ℹ️")
+                        _ra16_base = os.path.join(image_root_path, "Base/content/ra16/content_base.png")
+                        if os.path.exists(_ra16_base):
+                            st.image(_ra16_base, caption="ra16 底图预览（只读）")
+                    elif themes in ("mmj", "custom_mmj"):
+                        st.info("mmj 是平面分表底图（带透明视频窗；曲绘与版本 Logo 由程序叠上去）。"
+                                "想换底图就替换 assets/images/Base/content/mmj/content_base.png，这里不提供上传。",
+                                icon="ℹ️")
+                        _mmj_base = os.path.join(image_root_path, "Base/content/mmj/content_base.png")
+                        if os.path.exists(_mmj_base):
+                            st.image(_mmj_base, caption="mmj 底图预览（只读）")
                     else:
-                        st.info("ra16 是单张底图（白框 + 评论框 + 曲目条一起画好的）。"
-                                "想换背景就替换 assets/images/Base/content/ra16/content_base.png，"
-                                "这里暂不提供上传。", icon="ℹ️")
+                        st.info("这个模板没有可替换的谱面确认框架素材。", icon="ℹ️")
 
                     if themes in ("mmj", "custom_mmj"):
                         st.divider()
-                        st.markdown("**曲目版本 Logo**")
-                        _logo_opts = ["int", "cn", "jp", "custom"]
-                        _cur_logo = str(custom_data.get("versionLogo") or "int")
-                        if _cur_logo not in _logo_opts:
-                            _cur_logo = "int"
-                        _pick = st.selectbox("显示哪一个", _logo_opts,
-                                             index=_logo_opts.index(_cur_logo), key="mmj_logo_pick")
-                        if _pick != _cur_logo:
-                            custom_data["versionLogo"] = _pick
+                        st.markdown("**显示项目**")
+                        _cur_show_logo = bool(custom_data.get("showVersionLogo", True))
+                        _show_logo = st.checkbox(
+                            "显示版本 Logo", value=_cur_show_logo, key="mmj_show_logo",
+                            help="依曲目版本自动取 versions/{版本号}.png；没有图就显示版本名文字，都没有就留空",
+                        )
+                        if _show_logo != _cur_show_logo:
+                            custom_data["showVersionLogo"] = _show_logo
                             save_config(custom_dir, custom_data)
                             st.rerun()
-                        _up = st.file_uploader("上传自定义 logo（存成 versions/custom.png）",
-                                               type=["png"], key="mmj_logo_upload")
-                        if _up is not None:
-                            _dest = os.path.join(f"{image_root_path}/Base/content/versions", "custom.png")
-                            with open(_dest, "wb") as _f:
-                                _f.write(_up.getbuffer())
-                            st.success("已更新 custom.png；选 custom 即生效", icon="✅")
-                        st.caption("曲绘：把封面图放到 assets/images/Base/content/mmj/jackets/"
-                                   "{曲目ID}.png 或 {曲名}.png，出图时会自动贴上；没有图就留白框。")
+                        _cur_show_jacket = bool(custom_data.get("showJacket", True))
+                        _show_jacket = st.checkbox(
+                            "显示曲绘", value=_cur_show_jacket, key="mmj_show_jacket",
+                            help="本机 jackets/{曲目ID}.png 优先，没有才去落雪 CDN 抓；关掉就留白框",
+                        )
+                        if _show_jacket != _cur_show_jacket:
+                            custom_data["showJacket"] = _show_jacket
+                            save_config(custom_dir, custom_data)
+                            st.rerun()
+                        st.caption("版本 Logo 素材放 assets/images/Base/content/versions/{版本号}.png"
+                                   "（例：20500 = HERA 那一期）；曲绘放 "
+                                   "assets/images/Base/content/mmj/jackets/{曲目ID}.png 或 {曲名}.png。")
                 
                 with tab_frames:
-                    st.info("上传难度框图像（.png，对应不同难度等级的边框）")
-                    
-                    # 难度等级选择
-                    frame_levels = {
-                        # "0": "BASIC",
-                        "2": "EXPERT", 
-                        "3": "MASTER",
-                        "4": "ULTIMA"
-                    }
-                    
-                    selected_level = st.selectbox(
-                        "选择要替换的难度等级",
-                        options=list(frame_levels.keys()),
-                        format_func=lambda x: f"{frame_levels[x]} (等级 {x})",
-                        help="选择要替换的难度边框图片"
-                    )
-                    
-                    # 初始化状态
-                    frame_state_key = f"frame_{selected_level}_upload_info"
-                    if frame_state_key not in st.session_state:
-                        st.session_state[frame_state_key] = None
-                    
-                    # 检查备份文件是否存在
-                    # 先给空串再判：themes 是存档里的自由字段，出现没枚举的名字时
-                    # 旧写法根本没绑定 frame_bak_path，下一行 os.path.exists 直接
-                    # UnboundLocalError。空串=没有备份，语义与"该模板不存备份"一致。
-                    frame_bak_path = ""
-                    if themes in ("default", "custom_default"):
-                        frame_bak_path = os.path.join(image_root_path, f"Frames/{selected_level}-bak.png")
-                    elif themes in ("init", "custom_init"):
-                        frame_bak_path = os.path.join(image_root_path, f"Base/content/init/{selected_level}-bak.png")
-                    has_frame_backup = bool(frame_bak_path) and os.path.exists(frame_bak_path)
-                    
-                    # 显示当前图片信息
-                    # 先绑定再分支：themes 是存档里的自由字段，出现没枚举的名字时
-                    # 旧写法根本不绑定，下一行 `if current_frame_path and ...` 就崩
-                    current_frame_path = ""
-                    if themes in ("default", "custom_default"):
-                        current_frame_path = os.path.join(image_root_path, f"Frames/{selected_level}.png")
-                    elif themes in ("init", "custom_init"):
-                        current_frame_path = os.path.join(image_root_path, f"Base/content/init/{selected_level}.png")
-                    if current_frame_path and os.path.exists(current_frame_path):
-                        st.image(current_frame_path, caption="素材预览窗")
-                        frameinfo_col1, frameinfo_col2 = st.columns(2)
-                        with frameinfo_col1:
-                            file_size = os.path.getsize(current_frame_path) / 1024  # KB
-                            st.caption(f"当前使用 {selected_level}.png ({file_size:.2f} KB)")
-                        
-                        with frameinfo_col2:
-                            # 显示备份文件信息（如果有）
-                            if has_frame_backup:
-                                bak_size = os.path.getsize(frame_bak_path) / 1024  # KB
-                                st.caption(f"原始备份 {selected_level}-bak.png ({bak_size:.2f} KB)", help="如果自动还原失败，请手动复制备份文件还原")
-                    
-                    # 如果已经有上传信息，显示上传状态
-                    if st.session_state[frame_state_key]:
-                        frame_col1, frame_col2, frame_col3 = st.columns([1, .5, .5], vertical_alignment="center")
-                        with frame_col1:
-                            st.success(f"{frame_levels[selected_level]} 边框已更新为：{st.session_state[frame_state_key]['name']}", icon="✅")
-                        with frame_col2:
-                            if st.button("上传新边框", key=f"upload_new_frame_{selected_level}", width='stretch'):
-                                st.session_state[frame_state_key] = None
-                                # 清掉上传控件残留的旧文件，避免弹回旧确认卡
-                                st.session_state.pop(f"frame_uploader_{selected_level}", None)
-                                st.rerun()
-                        with frame_col3:
-                            # 只有存在备份文件时才显示还原按钮
-                            if has_frame_backup:
-                                if st.button("还原边框图片", key=f"restore_frame_{selected_level}", width='stretch'):
-                                    try:
-                                        # 还原操作：用备份文件替换当前文件
-                                        if current_frame_path:
-                                            # 删除当前文件
-                                            if os.path.exists(current_frame_path):
-                                                os.remove(current_frame_path)
-                                            # 复制备份文件
-                                            shutil.copy2(frame_bak_path, current_frame_path)
-                                            st.toast(f"✅ {frame_levels[selected_level]} 边框已还原为原始素材！", icon="✅")
-                                            st.session_state[frame_state_key] = None
-                                            st.session_state.pop(f"frame_uploader_{selected_level}", None)
-                                            st.rerun()
-                                    except Exception as e:
-                                        st.error(f"还原失败：{str(e)}", icon="❌")
-                            else:
-                                st.button("还原边框图片", key=f"restore_frame_{selected_level}_disabled",
-                                        width='stretch', disabled=True, 
-                                        help="没有找到原始备份文件")
+                    if themes in ("ra16", "custom_ra16", "mmj", "custom_mmj"):
+                        st.info("此模板不提供难度框素材：难度是直接画在底图／程序文字里的，没有可替换的边框图。", icon="ℹ️")
                     else:
-                        # 显示文件上传器
-                        frame_file = st.file_uploader(
-                            f"选择 {frame_levels[selected_level]} 边框", type="png",
-                            key=f"frame_uploader_{selected_level}", disabled=sel_preset_style != "自定义",
-                            help="❌️ 仅自定义样式可修改" if sel_preset_style != "自定义" else f"将替换现有的 {selected_level}.png 文件（{frame_levels[selected_level]} 难度边框）"
+                        st.info("上传难度框图像（.png，对应不同难度等级的边框）")
+                    
+                        # 难度等级选择
+                        frame_levels = {
+                            # "0": "BASIC",
+                            "2": "EXPERT", 
+                            "3": "MASTER",
+                            "4": "ULTIMA"
+                        }
+                    
+                        selected_level = st.selectbox(
+                            "选择要替换的难度等级",
+                            options=list(frame_levels.keys()),
+                            format_func=lambda x: f"{frame_levels[x]} (等级 {x})",
+                            help="选择要替换的难度边框图片"
                         )
+                    
+                        # 初始化状态
+                        frame_state_key = f"frame_{selected_level}_upload_info"
+                        if frame_state_key not in st.session_state:
+                            st.session_state[frame_state_key] = None
+                    
+                        # 检查备份文件是否存在
+                        # 先给空串再判：themes 是存档里的自由字段，出现没枚举的名字时
+                        # 旧写法根本没绑定 frame_bak_path，下一行 os.path.exists 直接
+                        # UnboundLocalError。空串=没有备份，语义与"该模板不存备份"一致。
+                        frame_bak_path = ""
+                        if themes in ("default", "custom_default"):
+                            frame_bak_path = os.path.join(image_root_path, f"Frames/{selected_level}-bak.png")
+                        elif themes in ("init", "custom_init"):
+                            frame_bak_path = os.path.join(image_root_path, f"Base/content/init/{selected_level}-bak.png")
+                        has_frame_backup = bool(frame_bak_path) and os.path.exists(frame_bak_path)
+                    
+                        # 显示当前图片信息
+                        # 先绑定再分支：themes 是存档里的自由字段，出现没枚举的名字时
+                        # 旧写法根本不绑定，下一行 `if current_frame_path and ...` 就崩
+                        current_frame_path = ""
+                        if themes in ("default", "custom_default"):
+                            current_frame_path = os.path.join(image_root_path, f"Frames/{selected_level}.png")
+                        elif themes in ("init", "custom_init"):
+                            current_frame_path = os.path.join(image_root_path, f"Base/content/init/{selected_level}.png")
+                        if current_frame_path and os.path.exists(current_frame_path):
+                            st.image(current_frame_path, caption="素材预览窗")
+                            frameinfo_col1, frameinfo_col2 = st.columns(2)
+                            with frameinfo_col1:
+                                file_size = os.path.getsize(current_frame_path) / 1024  # KB
+                                st.caption(f"当前使用 {selected_level}.png ({file_size:.2f} KB)")
                         
-                        # 如果选择了文件，显示文件信息和确认按钮
-                        if frame_file is not None:
-                            with st.container(border=True):
-                                st.write("**上传文件信息**")
-                                col1, col2 = st.columns(2)
-                                with col1:
-                                    st.write(f"文件名：{frame_file.name}")
-                                    st.write(f"大小：{frame_file.size / 1024:.2f} KB")
-                                
-                                with col2:
-                                    confirm_col1, confirm_col2 = st.columns(2)
-                                    with confirm_col1:
-                                        if st.button("确认替换", type="primary", key=f"confirm_frame_{selected_level}", width='stretch'):
+                            with frameinfo_col2:
+                                # 显示备份文件信息（如果有）
+                                if has_frame_backup:
+                                    bak_size = os.path.getsize(frame_bak_path) / 1024  # KB
+                                    st.caption(f"原始备份 {selected_level}-bak.png ({bak_size:.2f} KB)", help="如果自动还原失败，请手动复制备份文件还原")
+                    
+                        # 如果已经有上传信息，显示上传状态
+                        if st.session_state[frame_state_key]:
+                            frame_col1, frame_col2, frame_col3 = st.columns([1, .5, .5], vertical_alignment="center")
+                            with frame_col1:
+                                st.success(f"{frame_levels[selected_level]} 边框已更新为：{st.session_state[frame_state_key]['name']}", icon="✅")
+                            with frame_col2:
+                                if st.button("上传新边框", key=f"upload_new_frame_{selected_level}", width='stretch'):
+                                    st.session_state[frame_state_key] = None
+                                    # 清掉上传控件残留的旧文件，避免弹回旧确认卡
+                                    st.session_state.pop(f"frame_uploader_{selected_level}", None)
+                                    st.rerun()
+                            with frame_col3:
+                                # 只有存在备份文件时才显示还原按钮
+                                if has_frame_backup:
+                                    if st.button("还原边框图片", key=f"restore_frame_{selected_level}", width='stretch'):
+                                        try:
+                                            # 还原操作：用备份文件替换当前文件
                                             if current_frame_path:
-                                                try:
-                                                    # 备份当前文件（如果存在且没有备份）
-                                                    if os.path.exists(current_frame_path) and not has_frame_backup:
-                                                        shutil.copy2(current_frame_path, frame_bak_path)
+                                                # 删除当前文件
+                                                if os.path.exists(current_frame_path):
+                                                    os.remove(current_frame_path)
+                                                # 复制备份文件
+                                                shutil.copy2(frame_bak_path, current_frame_path)
+                                                st.toast(f"✅ {frame_levels[selected_level]} 边框已还原为原始素材！", icon="✅")
+                                                st.session_state[frame_state_key] = None
+                                                st.session_state.pop(f"frame_uploader_{selected_level}", None)
+                                                st.rerun()
+                                        except Exception as e:
+                                            st.error(f"还原失败：{str(e)}", icon="❌")
+                                else:
+                                    st.button("还原边框图片", key=f"restore_frame_{selected_level}_disabled",
+                                            width='stretch', disabled=True, 
+                                            help="没有找到原始备份文件")
+                        else:
+                            # 显示文件上传器
+                            frame_file = st.file_uploader(
+                                f"选择 {frame_levels[selected_level]} 边框", type="png",
+                                key=f"frame_uploader_{selected_level}", disabled=sel_preset_style != "自定义",
+                                help="❌️ 仅自定义样式可修改" if sel_preset_style != "自定义" else f"将替换现有的 {selected_level}.png 文件（{frame_levels[selected_level]} 难度边框）"
+                            )
+                        
+                            # 如果选择了文件，显示文件信息和确认按钮
+                            if frame_file is not None:
+                                with st.container(border=True):
+                                    st.write("**上传文件信息**")
+                                    col1, col2 = st.columns(2)
+                                    with col1:
+                                        st.write(f"文件名：{frame_file.name}")
+                                        st.write(f"大小：{frame_file.size / 1024:.2f} KB")
+                                
+                                    with col2:
+                                        confirm_col1, confirm_col2 = st.columns(2)
+                                        with confirm_col1:
+                                            if st.button("确认替换", type="primary", key=f"confirm_frame_{selected_level}", width='stretch'):
+                                                if current_frame_path:
+                                                    try:
+                                                        # 备份当前文件（如果存在且没有备份）
+                                                        if os.path.exists(current_frame_path) and not has_frame_backup:
+                                                            shutil.copy2(current_frame_path, frame_bak_path)
                                                     
-                                                    # 保存新文件
-                                                    with open(current_frame_path, "wb") as f:
-                                                        f.write(frame_file.getbuffer())
+                                                        # 保存新文件
+                                                        with open(current_frame_path, "wb") as f:
+                                                            f.write(frame_file.getbuffer())
                                                     
-                                                    # 存储上传信息
-                                                    st.session_state[frame_state_key] = {
-                                                        "name": frame_file.name,
-                                                        "size": frame_file.size
-                                                    }
-                                                    st.rerun()
-                                                except Exception as e:
-                                                    st.error(f"替换失败：{str(e)}", icon="❌")
-                                            else:
-                                                st.error("无法保存：未找到有效的图片路径", icon="❌")
+                                                        # 存储上传信息
+                                                        st.session_state[frame_state_key] = {
+                                                            "name": frame_file.name,
+                                                            "size": frame_file.size
+                                                        }
+                                                        st.rerun()
+                                                    except Exception as e:
+                                                        st.error(f"替换失败：{str(e)}", icon="❌")
+                                                else:
+                                                    st.error("无法保存：未找到有效的图片路径", icon="❌")
                                     
-                                    with confirm_col2:
-                                        if st.button("取消", key=f"cancel_frame_{selected_level}", width='stretch'):
-                                            # 清除上传的文件状态
-                                            st.session_state.pop(f"frame_uploader_{selected_level}", None)
-                                            st.rerun()
+                                        with confirm_col2:
+                                            if st.button("取消", key=f"cancel_frame_{selected_level}", width='stretch'):
+                                                # 清除上传的文件状态
+                                                st.session_state.pop(f"frame_uploader_{selected_level}", None)
+                                                st.rerun()
 
     with custom_col2:
         # 背景素材上传区域（用于替换）
