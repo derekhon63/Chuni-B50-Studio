@@ -1566,6 +1566,40 @@ def generate_single_image(record_detail: dict, style_config: dict, output_path,
         print(traceback.format_exc())
         raise
 
+def composite_overlay_images(canvas, overlay_images):
+    """將 PS 式圖片圖層（位於文本前方）依歸一化座標與縮放比例合成到畫布上。"""
+    if not overlay_images:
+        return canvas
+    from PIL import Image
+    bg_w, bg_h = canvas.size
+    for ov in overlay_images:
+        ov_path = str(ov.get("path") or "")
+        if not ov_path or not is_artifact_valid(ov_path):
+            continue
+        try:
+            with Image.open(ov_path) as ov_file:
+                ov_img = ov_file.convert("RGBA")
+            scale = max(0.05, min(1.0, float(ov.get("scale", 0.25))))
+            target_w = max(8, int(round(bg_w * scale)))
+            target_h = max(8, int(round(ov_img.height * (target_w / max(1, ov_img.width)))))
+            ov_img = ov_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+            opacity = max(0.0, min(1.0, float(ov.get("opacity", 1.0))))
+            if opacity < 0.999:
+                r, g, b, a = ov_img.split()
+                a = a.point(lambda px: int(px * opacity))
+                ov_img = Image.merge("RGBA", (r, g, b, a))
+
+            cx = float(ov.get("x", 0.5)) * bg_w
+            cy = float(ov.get("y", 0.5)) * bg_h
+            px = max(-target_w // 2, min(int(round(cx - target_w / 2)), bg_w - target_w // 2))
+            py = max(-target_h // 2, min(int(round(cy - target_h / 2)), bg_h - target_h // 2))
+            canvas.paste(ov_img, (px, py), ov_img)
+        except Exception as exc:
+            print(f"[composite_overlay_images] 跳過無效貼圖 {ov_path}: {exc}")
+    return canvas
+
+
 def render_all_images(video_config_file, style_config_file_path, save_paths, force_regen=False):
     """
     一键生成所有图片（文字图 + 完整背景图）
@@ -1597,8 +1631,19 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
             'auto_height': layout['autoHeight'],
         }
     
-    def render_signature(seg_type, text, params, position, bg_path):
-        """这一张图的内容指纹：文本、渲染参数、位置、底图本身都要参与。"""
+    def render_signature(seg_type, text, params, position, bg_path, overlay_images=None):
+        """这一张图的内容指纹：文本、渲染参数、位置、底图与前景贴图都要参与。"""
+        ov_sig = []
+        for ov in (overlay_images or []):
+            ov_p = str(ov.get("path") or "")
+            ov_sig.append({
+                "path": os.path.abspath(ov_p) if ov_p else "",
+                "stamp": _file_stamp(ov_p) if ov_p else "none",
+                "x": round(float(ov.get("x", 0.5)), 4),
+                "y": round(float(ov.get("y", 0.5)), 4),
+                "scale": round(float(ov.get("scale", 0.25)), 4),
+                "opacity": round(float(ov.get("opacity", 1.0)), 3),
+            })
         payload = {
             "v": IMAGE_RENDER_MANIFEST_VERSION,
             "type": seg_type,
@@ -1607,32 +1652,39 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
             "position": list(position),
             "bg": os.path.abspath(bg_path) if bg_path else "",
             "bg_stamp": _file_stamp(bg_path) if bg_path else "none",
+            "overlays": ov_sig,
         }
         return hashlib.sha1(
             json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
         ).hexdigest()
 
-    def merge_text_with_background(text_path, bg_path, output_path, position_ratio):
-        """合并单张文字图与背景图；文字图大于背景板时明确报错，不再静默裁掉底部。"""
+    def merge_text_with_background(text_path, bg_path, output_path, position_ratio, overlay_images=None):
+        """合并单张文字图、背景图与前景贴图（贴图位于文本前方）。"""
         with Image.open(bg_path, 'r') as background_file:
             background = background_file.convert("RGBA")
-        with Image.open(text_path, 'r') as text_file:
-            text_img = text_file.convert("RGBA")
 
-        text_width, text_height = text_img.size
-        bg_width, bg_height = background.size
-        if text_width > bg_width or text_height > bg_height:
-            raise ValueError(
-                f"文字图 {text_width}×{text_height} 超过背景板 {bg_width}×{bg_height}"
-                f"（{os.path.basename(text_path)}）——请缩短文字或调小字号"
-            )
+        if text_path and os.path.exists(text_path):
+            with Image.open(text_path, 'r') as text_file:
+                text_img = text_file.convert("RGBA")
 
-        x = int(bg_width * position_ratio[0])
-        y = int(bg_height * position_ratio[1])
-        x = max(0, min(x, bg_width - text_width))
-        y = max(0, min(y, bg_height - text_height))
+            text_width, text_height = text_img.size
+            bg_width, bg_height = background.size
+            if text_width > bg_width or text_height > bg_height:
+                raise ValueError(
+                    f"文字图 {text_width}×{text_height} 超过背景板 {bg_width}×{bg_height}"
+                    f"（{os.path.basename(text_path)}）——请缩短文字或调小字号"
+                )
 
-        background.paste(text_img, (x, y), text_img)
+            x = int(bg_width * position_ratio[0])
+            y = int(bg_height * position_ratio[1])
+            x = max(0, min(x, bg_width - text_width))
+            y = max(0, min(y, bg_height - text_height))
+
+            background.paste(text_img, (x, y), text_img)
+
+        if overlay_images:
+            composite_overlay_images(background, overlay_images)
+
         _save_png_atomic(background, output_path)
         return output_path
     
@@ -1668,7 +1720,7 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
                     no_overlay = seg.get('no_overlay', False)
                     raw_text = seg.get('text') or ''
                     clean_text, _ = parse_oped_text_markers(raw_text)
-                    has_text = bool(clean_text.strip())
+                    has_text = bool(clean_text.strip()) or bool(seg.get('overlay_images'))
 
                     if no_overlay:
                         # [无底图] 标记：不叠加任何底图（不再依赖 bg_page 前置）
@@ -1697,7 +1749,7 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
             for seg in config_to_update.get('main', []):
                 total += 1
                 file_name = f"{seg['clip_id']}.png"
-                has_text = bool((seg.get('text') or '').strip())
+                has_text = bool((seg.get('text') or '').strip()) or bool(seg.get('overlay_images'))
                 candidate = os.path.join(fullbg_dir, file_name)
                 seg['full_image'] = candidate if has_text and is_artifact_valid(candidate) else ""
                 if seg['full_image']:
@@ -1769,25 +1821,23 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
         for segments, seg_type, params in render_configs:
             for seg in segments:
                 text = seg.get('text', '')
-                if not text or not text.strip():
-                    continue
-                # 防御：剥离可能残留在配置里的内联标记（[静音]/[无底图]），
-                # 它们是行为开关，绝不能被渲染到展示图上。
-                # 仅限 intro/ending——标记是片头片尾专属特性，main 评论没有
-                # 对应开关，字面量方括号文本应原样保留
+                overlay_images = [
+                    ov for ov in (seg.get('overlay_images') or [])
+                    if ov.get('path') and is_artifact_valid(ov.get('path'))
+                ]
                 if seg_type in ('intro', 'ending'):
                     text, _ = parse_oped_text_markers(text)
-                    if not text or not text.strip():
-                        continue
                     # [无底图] 页没有可附着文字的底图，跳过文字图生成
                     if seg.get('no_overlay'):
                         continue
-                
+                if (not text or not text.strip()) and not overlay_images:
+                    continue
+
                 file_name = f"{seg['clip_id'] if seg_type == 'main' else seg['id']}.png"
-                
+
                 text_path = os.path.join(text_dir, file_name)
                 fullbg_path = os.path.join(fullbg_dir, file_name)
-                
+
                 key = f"{seg_type}:{file_name}"
                 if seg_type == 'main':
                     bg_path = os.path.join(content_bg_dir, file_name)
@@ -1796,37 +1846,42 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
                     bg_path = intro_bg_path
                     position_ratio = intro_position
                 seg_params = resolve_text_style_params(params, seg.get('text_style'), font_path)
-                signature = render_signature(seg_type, text.strip(), seg_params, position_ratio, bg_path)
+                clean_text = (text or '').strip()
+                signature = render_signature(
+                    seg_type, clean_text, seg_params, position_ratio, bg_path, overlay_images=overlay_images
+                )
 
-                # 跳过条件必须同时满足：产物可用，且文本/样式/位置/底图都没变。
+                # 跳过条件必须同时满足：产物可用，且文本/样式/位置/底图/贴图都没变。
+                text_ready = (not clean_text) or is_artifact_valid(text_path)
                 if (not force_regen
                         and manifest.get(key) == signature
-                        and is_artifact_valid(text_path)
+                        and text_ready
                         and is_artifact_valid(fullbg_path)):
                     skipped_count += 1
-                    text_files.append(text_path)
+                    if clean_text:
+                        text_files.append(text_path)
                     fullbg_files.append(fullbg_path)
                     continue
 
-                # 生成文字图
-                rendered = render_text_to_image(
-                    text=text.strip(),
-                    output_path=text_path,
-                    **seg_params
-                )
-                # 给了 output_path 才回 (图, 路径)，没给就只回图（见 render_text_to_image 末尾
-                # 那两个 return）。这里恒定传了路径，但"哪一格是路径"按签名说不清，就按形状判一次。
-                saved_text_path = rendered[1] if isinstance(rendered, tuple) else text_path
-                text_files.append(saved_text_path)
+                # 生成文字图（仅有前景贴图时跳过文字图渲染）
+                saved_text_path = None
+                if clean_text:
+                    rendered = render_text_to_image(
+                        text=clean_text,
+                        output_path=text_path,
+                        **seg_params
+                    )
+                    saved_text_path = rendered[1] if isinstance(rendered, tuple) else text_path
+                    text_files.append(saved_text_path)
 
-                # 合并背景图；成功才写指纹。底图缺失时清掉上一轮的旧整图，
-                # 避免配置继续指向一张与当前文本无关的图。
+                # 合并背景图与前景贴图；成功才写指纹。
                 if is_artifact_valid(bg_path):
                     merge_text_with_background(
                         saved_text_path,
                         bg_path,
                         fullbg_path,
-                        position_ratio
+                        position_ratio,
+                        overlay_images=overlay_images,
                     )
                     fullbg_files.append(fullbg_path)
                     manifest[key] = signature

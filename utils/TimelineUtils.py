@@ -266,6 +266,74 @@ def resize_section_clip(video_config: dict, section: str, idx: int, new_duration
     return dur
 
 
+def split_clip_text_segment(video_config: dict, section: str, idx: int, seg_idx: int = 0) -> int:
+    """在指定片段的評論軌道（V2）中點剪開為兩段，回傳新建片段索引。"""
+    ensure_oped_sections(video_config)
+    items = video_config.get(section) or []
+    if not items or not (0 <= idx < len(items)):
+        return 0
+    item = items[idx]
+    total_dur = max(1, int(item.get("duration") or 10))
+    segs = item.get("text_segments")
+    if not isinstance(segs, list) or not segs:
+        segs = [{"start": 0, "end": total_dur, "text": str(item.get("text") or "")}]
+
+    safe_idx = max(0, min(int(seg_idx), len(segs) - 1))
+    target = segs[safe_idx]
+    s = max(0, int(target.get("start") or 0))
+    e = max(s + 1, int(target.get("end") or total_dur))
+
+    if e - s <= 1:
+        new_seg = {"start": e, "end": e + 1, "text": ""}
+        segs.insert(safe_idx + 1, new_seg)
+    else:
+        mid = s + max(1, (e - s) // 2)
+        target["start"] = s
+        target["end"] = mid
+        segs.insert(safe_idx + 1, {"start": mid, "end": e, "text": ""})
+
+    item["text_segments"] = segs
+    item["text"] = str(segs[0].get("text") or "")
+    return safe_idx + 1
+
+
+def delete_clip_text_segment(video_config: dict, section: str, idx: int, seg_idx: int) -> int:
+    """刪除指定文字分段並將區間併入相鄰分段；僅剩一段時退回單段模式。"""
+    ensure_oped_sections(video_config)
+    items = video_config.get(section) or []
+    if not items or not (0 <= idx < len(items)):
+        return 0
+    item = items[idx]
+    segs = item.get("text_segments")
+    if not isinstance(segs, list) or len(segs) <= 1:
+        if isinstance(segs, list) and len(segs) == 1:
+            item["text"] = str(segs[0].get("text") or "")
+        item.pop("text_segments", None)
+        return 0
+
+    safe_idx = max(0, min(int(seg_idx), len(segs) - 1))
+    removed = segs.pop(safe_idx)
+    if safe_idx > 0:
+        segs[safe_idx - 1]["end"] = max(
+            int(segs[safe_idx - 1].get("end") or 0),
+            int(removed.get("end") or 0),
+        )
+        new_sel = safe_idx - 1
+    else:
+        segs[0]["start"] = min(
+            int(segs[0].get("start") or 0),
+            int(removed.get("start") or 0),
+        )
+        new_sel = 0
+
+    item["text"] = str(segs[0].get("text") or "")
+    if len(segs) == 1:
+        item.pop("text_segments", None)
+        return 0
+    item["text_segments"] = segs
+    return new_sel
+
+
 def calc_timeline_summary(video_config: dict) -> dict:
     """統計時間軸各區段頁數與預估總時長（秒）。"""
     intro = video_config.get("intro") or []

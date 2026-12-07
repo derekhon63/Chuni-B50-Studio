@@ -17,31 +17,31 @@ from utils.TextRenderer import (
 from utils.Variables import font_path as FONTS_DIR, ui_font_path
 
 STYLE_PRESETS = {
-    "默认白字黑边": {
+    "白字": {
         "color": "#FFFFFF",
         "stroke_enable": True,
         "stroke_color": "#111827",
         "stroke_width": 2,
     },
-    "霓虹粉紫": {
+    "粉紫": {
         "color": "#FF80BF",
         "stroke_enable": True,
         "stroke_color": "#2E1065",
         "stroke_width": 3,
     },
-    "金色强调": {
+    "金色": {
         "color": "#FDE047",
         "stroke_enable": True,
         "stroke_color": "#451A03",
         "stroke_width": 3,
     },
-    "冰蓝高对比": {
+    "冰藍": {
         "color": "#7DD3FC",
         "stroke_enable": True,
         "stroke_color": "#0F172A",
         "stroke_width": 3,
     },
-    "简约无边": {
+    "無邊": {
         "color": "#F8FAFC",
         "stroke_enable": False,
         "stroke_color": "#000000",
@@ -142,16 +142,16 @@ def _init_style_session(item: dict, key_prefix: str, default_font_size: int) -> 
 
 
 def _render_toolbar(text_key: str, key_prefix: str, default_font_size: int) -> None:
-    tb_cols = st.columns([1, 1, 1, 1, 1, 1, 1, 1, 1.35])
+    tb_cols = st.columns([1, 1, 1, 1, 1, 1, 1, 1, 1.1], gap="small")
     toolbar_specs = [
-        ("B 粗体", "**粗体文字**", False, "插入粗体语法"),
-        ("I 斜体", "*斜体文字*", False, "插入斜体语法"),
-        ("U 下划线", "<u>下划线</u>", False, "插入下划线语法"),
-        ("S 删除线", "~~删除线~~", False, "插入删除线语法"),
-        ("高亮", "`高亮标签`", False, "插入高亮胶囊语法"),
-        ("H1", "# 大标题", True, "插入大标题行"),
-        ("引用", "> 引用说明", True, "插入左侧竖线引用行"),
-        ("居中", "[center] 居中文字", True, "插入居中对齐行"),
+        ("B", "**粗体文字**", False, "粗体 **...**"),
+        ("I", "*斜体文字*", False, "斜体 *...*"),
+        ("U", "<u>下划线</u>", False, "下划线 <u>...</u>"),
+        ("S", "~~删除线~~", False, "删除线 ~~...~~"),
+        ("<>", "`高亮标签`", False, "高亮胶囊 `...`"),
+        ("H1", "# 大标题", True, "大标题 # "),
+        ("❞", "> 引用说明", True, "引用区块 > "),
+        ("⫶", "[center] 居中文字", True, "段落居中 [center] "),
     ]
     for col, (btn_txt, snippet, is_block, tip) in zip(tb_cols[:8], toolbar_specs):
         with col:
@@ -164,15 +164,15 @@ def _render_toolbar(text_key: str, key_prefix: str, default_font_size: int) -> N
                 args=(text_key, snippet, is_block),
             )
     with tb_cols[8]:
-        with st.popover("🎨 标签", width="stretch"):
+        with st.popover("🎨", width="stretch", help="插入彩色、背景底色或局部字号标签"):
             tag_fg = st.color_picker("文字颜色", "#FF6699", key=f"{key_prefix}_tag_fg")
             tag_bg = st.color_picker("背景底色", "#1E293B", key=f"{key_prefix}_tag_bg")
             tag_sz = st.slider("局部字号", 16, 60, max(30, default_font_size + 6), key=f"{key_prefix}_tag_sz")
             tag_sample = st.text_input("标签示例文字", "重点内容", key=f"{key_prefix}_tag_txt")
-            pcol1, pcol2, pcol3 = st.columns(3)
+            pcol1, pcol2, pcol3 = st.columns(3, gap="small")
             with pcol1:
                 st.button(
-                    "插彩色",
+                    "彩色",
                     key=f"{key_prefix}_ins_fg",
                     width="stretch",
                     on_click=_append_snippet_cb,
@@ -180,7 +180,7 @@ def _render_toolbar(text_key: str, key_prefix: str, default_font_size: int) -> N
                 )
             with pcol2:
                 st.button(
-                    "插底色",
+                    "底色",
                     key=f"{key_prefix}_ins_bg",
                     width="stretch",
                     on_click=_append_snippet_cb,
@@ -188,7 +188,7 @@ def _render_toolbar(text_key: str, key_prefix: str, default_font_size: int) -> N
                 )
             with pcol3:
                 st.button(
-                    "插字号",
+                    "字号",
                     key=f"{key_prefix}_ins_sz",
                     width="stretch",
                     on_click=_append_snippet_cb,
@@ -204,20 +204,22 @@ def _render_style_controls(
 ) -> dict:
     fonts, default_font_name = _init_style_session(item, key_prefix, default_font_size)
 
-    preset_cols = st.columns(len(STYLE_PRESETS) + 1)
+    preset_cols = st.columns(len(STYLE_PRESETS) + 1, gap="small")
     for pcol, (pname, pvals) in zip(preset_cols[:-1], STYLE_PRESETS.items()):
         with pcol:
             st.button(
                 pname,
                 key=f"{key_prefix}_preset_{pname}",
+                help=f"套用「{pname}」预设样式",
                 width="stretch",
                 on_click=_apply_preset_cb,
                 args=(key_prefix, pvals, item),
             )
     with preset_cols[-1]:
         st.button(
-            "恢复默认",
+            "重设",
             key=f"{key_prefix}_preset_reset",
+            help="恢复为全局默认样式",
             width="stretch",
             on_click=_reset_style_cb,
             args=(key_prefix, item, default_font_size),
@@ -341,10 +343,13 @@ def render_nle_comment_tab(
     default_font_size: int = 26,
     height: int = 120,
     help_text: Optional[str] = None,
+    initial_text: Optional[str] = None,
+    sync_item_text: bool = True,
+    show_live_preview: bool = True,
 ) -> str:
-    """NLE 检视器分頁1：富文本工具栏 + 编辑框 + 自动实时出片预览。"""
+    """NLE 检视器分頁1：紧凑型富文本工具栏 + 编辑框 + 可选单图层预览。"""
     if text_key not in st.session_state:
-        st.session_state[text_key] = item.get("text", "")
+        st.session_state[text_key] = item.get("text", "") if initial_text is None else initial_text
     _init_style_session(item, key_prefix, default_font_size)
     _render_toolbar(text_key, key_prefix, default_font_size)
     text_val = st.text_area(
@@ -354,8 +359,13 @@ def render_nle_comment_tab(
         height=height,
         help=help_text,
     )
-    item["text"] = text_val
-    _render_live_preview_block(item, text_val, key_prefix, default_width, default_font_size, "live_prev_c")
+    if sync_item_text:
+        item["text"] = text_val
+    if show_live_preview:
+        _render_live_preview_block(item, text_val, key_prefix, default_width, default_font_size, "live_prev_c")
+    else:
+        with st.expander("🔍 单独查看透明文字渲染图层", expanded=False):
+            _render_live_preview_block(item, text_val, key_prefix, default_width, default_font_size, "live_prev_c")
     return text_val
 
 
@@ -365,10 +375,17 @@ def render_nle_style_tab(
     default_width: int = 760,
     default_font_size: int = 26,
     on_apply_all: Optional[Callable[[dict], None]] = None,
+    show_live_preview: bool = True,
+    preview_text: Optional[str] = None,
 ) -> dict:
-    """NLE 检视器分頁2：样式编辑器 + 同步实时预览。"""
+    """NLE 检视器分頁2：样式编辑器 + 可选单图层实时预览。"""
     new_style = _render_style_controls(item, key_prefix, default_font_size, on_apply_all=on_apply_all)
-    _render_live_preview_block(item, item.get("text", ""), key_prefix, default_width, default_font_size, "live_prev_s")
+    txt = item.get("text", "") if preview_text is None else preview_text
+    if show_live_preview:
+        _render_live_preview_block(item, txt, key_prefix, default_width, default_font_size, "live_prev_s")
+    else:
+        with st.expander("🔍 单独查看透明文字渲染图层", expanded=False):
+            _render_live_preview_block(item, txt, key_prefix, default_width, default_font_size, "live_prev_s")
     return new_style
 
 

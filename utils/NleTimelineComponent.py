@@ -20,6 +20,7 @@ _NLE_HTML = """
       <span class="nle-sep"></span>
       <button type="button" class="nle-btn" data-act="move_left" title="將選中片段左移一位">⬅️ 前移</button>
       <button type="button" class="nle-btn" data-act="move_right" title="將選中片段右移一位">➡️ 後移</button>
+      <button type="button" class="nle-btn" data-act="split_text" title="剃刀工具：將目前片段的評論文字剪開成兩段">✂️ 剪開文字</button>
       <button type="button" class="nle-btn nle-btn-danger" data-act="delete" title="從時間軸移除選中片段">🗑️ 移除</button>
     </div>
     <div class="nle-tb-group">
@@ -220,6 +221,39 @@ _NLE_CSS = """
   color: #64748b;
 }
 .nle-v2-block.selected { border-color: #38bdf8; box-shadow: 0 0 0 1px #38bdf8; }
+.nle-v2-group {
+  height: 28px;
+  display: flex;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.nle-v2-sub {
+  height: 28px;
+  border-radius: 4px;
+  padding: 3px 5px;
+  font-size: 10px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  min-width: 18px;
+}
+.nle-v2-sub.has-txt {
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid rgba(16, 185, 129, 0.5);
+  color: #a7f3d0;
+}
+.nle-v2-sub.empty-txt {
+  background: rgba(30, 35, 51, 0.55);
+  border: 1px dashed #3a425a;
+  color: #94a3b8;
+}
+.nle-v2-sub.selected {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px #38bdf8;
+}
 /* V1 畫面軌 */
 .nle-v1-block {
   position: relative;
@@ -443,6 +477,17 @@ export default function(component) {
     }
 
     const v2Html = positioned.map((it) => {
+      const segs = it.text_segments || [];
+      if (segs.length > 1) {
+        const subHtml = segs.map((sg, sIdx) => {
+          const hasTxt = Boolean((sg.text_preview || '').trim());
+          const isSubSel = it.isSel && Number(data.sel_text_seg_idx || 0) === sIdx;
+          const cls = `${hasTxt ? 'has-txt' : 'empty-txt'} ${isSubSel ? 'selected' : ''}`;
+          const txt = hasTxt ? esc(sg.text_preview) : `段${sIdx + 1}`;
+          return `<div class="nle-v2-sub ${cls}" data-sec="${it.section}" data-idx="${it.idx}" data-seg="${sIdx}" style="flex:${Math.max(1, sg.dur)}" title="文字段 ${sIdx + 1} (${sg.start}s~${sg.end}s): ${esc(sg.text_preview || '空白')}">${txt}</div>`;
+        }).join('');
+        return `<div class="nle-v2-group" data-sec="${it.section}" data-idx="${it.idx}" style="width:${it.w}px">${subHtml}</div>`;
+      }
       const hasTxt = Boolean((it.text_preview || '').trim());
       const cls = `${hasTxt ? 'has-txt' : 'empty-txt'} ${it.isSel ? 'selected' : ''}`;
       const txt = hasTxt ? esc(it.text_preview) : '（無評論）';
@@ -540,7 +585,18 @@ export default function(component) {
       };
     }
 
-    // 2. 點擊 V2 / V1 / A1 選取片段
+    // 2. 點擊 V2 / V1 / A1 選取片段（含文字分段）
+    stage.querySelectorAll('.nle-v2-sub').forEach((el) => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        emitAction({
+          type: 'select_text_seg',
+          section: el.dataset.sec,
+          idx: Number(el.dataset.idx),
+          seg_idx: Number(el.dataset.seg),
+        });
+      };
+    });
     stage.querySelectorAll('.nle-v2-block, .nle-a1-block').forEach((el) => {
       el.onclick = () => emitAction({ type: 'select', section: el.dataset.sec, idx: Number(el.dataset.idx) });
     });
@@ -653,7 +709,30 @@ _nle_timeline_component = st_v2.component(
 )
 
 
-def build_nle_timeline_payload(video_config: dict, sel_section: str, sel_idx: int) -> dict:
+def _serialize_text_segments(item: dict) -> list:
+    raw_segs = item.get("text_segments")
+    if not isinstance(raw_segs, list) or not raw_segs:
+        return []
+    out = []
+    for sg in raw_segs:
+        s = max(0, int(sg.get("start") or 0))
+        e = max(s + 1, int(sg.get("end") or (s + 1)))
+        txt = str(sg.get("text") or "").replace("\n", " ").strip()
+        out.append({
+            "start": s,
+            "end": e,
+            "dur": max(1, e - s),
+            "text_preview": txt[:16],
+        })
+    return out
+
+
+def build_nle_timeline_payload(
+    video_config: dict,
+    sel_section: str,
+    sel_idx: int,
+    sel_text_seg_idx: int = 0,
+) -> dict:
     """將 video_config 精簡序列化為水平多軌時間軸元件所需資料。"""
     def _oped_list(sec: str) -> list:
         out = []
@@ -664,6 +743,7 @@ def build_nle_timeline_payload(video_config: dict, sel_section: str, sel_idx: in
                 "sub": "Intro" if sec == "intro" else "Ending",
                 "duration": max(1, int(pg.get("duration") or 10)),
                 "text_preview": raw_txt[:22],
+                "text_segments": _serialize_text_segments(pg),
                 "no_sound": bool(pg.get("no_sound")),
                 "no_overlay": bool(pg.get("no_overlay")),
             })
@@ -683,6 +763,7 @@ def build_nle_timeline_payload(video_config: dict, sel_section: str, sel_idx: in
             "start": int(mc.get("start") or 0),
             "end": int(mc.get("end") or 10),
             "text_preview": raw_txt[:22],
+            "text_segments": _serialize_text_segments(mc),
             "has_image": bool(img_path and is_artifact_valid(img_path)),
             "has_video": bool(vid_path and is_artifact_valid(vid_path)),
             "no_sound": False,
@@ -694,6 +775,7 @@ def build_nle_timeline_payload(video_config: dict, sel_section: str, sel_idx: in
         "ending": _oped_list("ending"),
         "sel_section": sel_section,
         "sel_idx": int(sel_idx),
+        "sel_text_seg_idx": int(sel_text_seg_idx),
         "ts": time.time(),
     }
 
@@ -702,10 +784,11 @@ def render_nle_timeline(
     video_config: dict,
     sel_section: str,
     sel_idx: int,
+    sel_text_seg_idx: int = 0,
     key: str = "nle_timeline",
 ) -> Optional[dict]:
     """掛載水平多軌時間軸元件並對單次觸發事件去重，回傳 action 字典或 None。"""
-    payload = build_nle_timeline_payload(video_config, sel_section, sel_idx)
+    payload = build_nle_timeline_payload(video_config, sel_section, sel_idx, sel_text_seg_idx=sel_text_seg_idx)
     result = _nle_timeline_component(
         data=payload,
         key=key,
