@@ -10,8 +10,7 @@ from utils.PathUtils import *
 from utils.DataUtils import (_process_b50_data, st_init_cache_pathes, update_b50_data,
                              build_cn_pool, cn_filter_assets, cn_filter_options, fetch_cn_pool_raw,
                              POOL_BRIEF, POOL_FULL, MODE_SERVER, MODE_LOCAL, PART_BEST, PART_NEW,
-                             PART_ORDER, EmptyFilterResult, music_data_state, MUSIC_DATA_FILTER_ONLY,
-                             start_music_data_update)
+                             PART_ORDER, EmptyFilterResult, music_data_state, MUSIC_DATA_FILTER_ONLY)
 from utils.FilterUtils import FIELD_LABELS
 from utils.Variables import (jp_music_info_path, music_info_path, image_root_path, CN_FILTER_RANGES,
                              CHUNI_LEVEL_NAMES, CHUNI_FULL_CHAIN_TYPES, CHUNI_CLEAR_TYPES,
@@ -309,34 +308,116 @@ def _missing_meta_titles(records):
     return missing
 
 
+def _repair_missing_meta(data_file):
+    """一鍵修復：更新曲庫 → 補回曲師／三服定數 → 重算缺的 rating。
+
+    只補曲庫派生欄位，成績、順序、clip_id 與手工加的行都不動。
+    """
+    from utils.SheetConstantSync import sync_constants_from_sheet
+    from utils.DataUtils import backfill_pool_fields
+
+    result = {"sync_ok": False, "sync_error": None, "backfilled": 0, "rating_fixed": 0,
+              "remaining": [], "backfill_error": None}
+    try:
+        sync_constants_from_sheet(refresh_jp_from_chunirec=True)
+        result["sync_ok"] = True
+    except Exception as exc:
+        result["sync_error"] = str(exc)
+
+    records = load_config(data_file) or []
+    try:
+        records, changes, _skipped = backfill_pool_fields(data_file, apply_changes=True)
+        result["backfilled"] = len(changes or [])
+    except Exception as exc:
+        result["backfill_error"] = str(exc)
+
+    fixed = 0
+    for rec in records or []:
+        if not isinstance(rec, dict):
+            continue
+        try:
+            rating = float(rec.get("rating") or 0)
+        except (TypeError, ValueError):
+            rating = 0
+        if rating > 0:
+            continue
+        try:
+            const = float(rec.get("level") or 0)
+        except (TypeError, ValueError):
+            const = 0
+        try:
+            score = int(rec.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0
+        if const > 0 and score > 0:
+            rec["rating"] = calculate_rating(score, const)
+            fixed += 1
+    if fixed:
+        save_config(data_file, records)
+    result["rating_fixed"] = fixed
+    result["remaining"] = _missing_meta_titles(records)
+    return result
+
+
 @st.dialog("有曲目没对上曲库")
-def _missing_meta_dialog(save_id, missing):
+def _missing_meta_dialog(save_id, missing, data_file=None):
     st.warning(
-        f"这份存档（{save_id}）有 {len(missing)} 首曲目在本地曲库里查不到曲师／定数，"
-        f"底图文字与评分会不完整：",
+        f"这份存档（{save_id}）有 {len(missing)} 首曲目在本地曲库里查不到曲师／定数。",
         icon="⚠️",
     )
     st.code("\n".join(missing[:12]) + ("\n…" if len(missing) > 12 else ""), language=None)
-    st.info(
-        "通常是建檔时曲库还没收进这几首歌。先更新曲库，再回来重新建立一次存档即可补上。",
-        icon="ℹ️",
+    st.markdown(
+        """
+**这个弹窗是做什么的**
+
+刚建立的这份存档里，上面这几首歌在建档时的曲库里还没有记录，所以：
+
+- **成绩图**：这几首的曲师、定数字样会是空白
+- **评分**：缺定数就算不出 rating，排名会偏低
+
+**「一键修复」会做三件事**（不会改动成绩、顺序、clip_id，也不会动你手工加的 PickUp 行）
+
+1. 更新本地曲库（日服／国际服曲库＋定数表）
+2. 把这份存档缺的曲师／三服定数补回去
+3. 用补到的定数重算缺的 rating
+
+通常 30–60 秒；更新曲库需要联网，没网时只会用现有曲库尽量补。
+        """
     )
-    col_update, col_dismiss = st.columns(2)
-    with col_update:
-        if st.button("更新曲库数据", type="primary", width="stretch", key=f"update_music_{save_id}"):
-            try:
-                started = start_music_data_update(force=True)
-                if started:
-                    st.toast("已在后台更新曲库；完成后回 Step 1 重新建立存档即可补上", icon="ℹ️")
-                else:
-                    st.toast("曲库更新已在执行，或目前无需更新", icon="ℹ️")
-                st.session_state.pop("_missing_meta_notice", None)
-            except Exception as exc:
-                st.error(f"启动曲库更新失败：{exc}", icon="❌")
+    col_fix, col_dismiss = st.columns(2)
+    with col_fix:
+        fix_clicked = st.button("一键修复（更新曲库并补回存档）", type="primary",
+                                width="stretch", key=f"repair_missing_{save_id}")
     with col_dismiss:
-        if st.button("知道了", width="stretch", key=f"dismiss_missing_{save_id}"):
-            st.session_state.pop("_missing_meta_notice", None)
-            st.rerun()
+        dismiss_clicked = st.button("知道了", width="stretch", key=f"dismiss_missing_{save_id}")
+
+    if dismiss_clicked:
+        st.session_state.pop("_missing_meta_notice", None)
+        st.rerun()
+
+    if fix_clicked:
+        if not data_file or not os.path.exists(data_file):
+            st.error("找不到这份存档的配置文件，无法修复。请重新建立一次存档。", icon="❌")
+            return
+        with st.spinner("正在更新曲库并补回存档，可能要 30–60 秒…"):
+            res = _repair_missing_meta(data_file)
+        if res["sync_error"]:
+            st.warning(f"曲库更新失败（会用现有曲库继续补）：{res['sync_error'][:160]}", icon="⚠️")
+        if res["backfill_error"]:
+            st.warning(f"回填时出错：{res['backfill_error'][:160]}", icon="⚠️")
+        st.success(
+            f"修复完成：补回曲库字段 {res['backfilled']} 首，重算 rating {res['rating_fixed']} 首。",
+            icon="✅",
+        )
+        if res["remaining"]:
+            st.warning(
+                f"仍有 {len(res['remaining'])} 首查不到（曲库里确实还没有这几首，或曲名/id 对不上）："
+                + "、".join(res["remaining"][:8]),
+                icon="⚠️",
+            )
+        else:
+            st.info("所有曲目都已对上曲库。可以关掉这个窗口继续下一步；若成绩图是之前生成的，重跑一次生成即可。", icon="ℹ️")
+        st.session_state.pop("_missing_meta_notice", None)
 
     
 # ========== 新增：自动加载用户配置 ==========
@@ -1088,7 +1169,7 @@ if st.session_state.get('config_saved', False):
                                         st.session_state.config_saved = True
                                         _miss = _missing_meta_titles(_processed)
                                         if _miss:
-                                            st.session_state["_missing_meta_notice"] = (_save_id, _miss)
+                                            st.session_state["_missing_meta_notice"] = (_save_id, _miss, _paths['data_file'])
                                         st.toast(f"成功建立存档：{len(_processed)} 首曲目（B30 {len(_filtered.get('best') or [])}／N20 {len(_filtered.get('new') or [])}）", icon="✅")
                             except Exception as _e:
                                 st.error(f"建档失败：{_e}", icon="❌")
@@ -1226,7 +1307,7 @@ if st.session_state.get('config_saved', False):
                                     # 成功
                                     _miss = _missing_meta_titles(processed_data)
                                     if _miss:
-                                        st.session_state["_missing_meta_notice"] = (save_id, _miss)
+                                        st.session_state["_missing_meta_notice"] = (save_id, _miss, current_paths['data_file'])
                                     st.toast(f"成功解析 {len(processed_data)} 首曲目", icon="✅")
                                     st.session_state.data_updated_step1 = True
                                     st.session_state.config_saved = True
@@ -1407,7 +1488,11 @@ if st.session_state.get('config_saved', False):
         # 建檔後若發現曲目在曲庫裡查不到，彈窗提醒並提供更新曲庫入口
         _pending_missing = st.session_state.get("_missing_meta_notice")
         if _pending_missing:
-            _missing_meta_dialog(_pending_missing[0], _pending_missing[1])
+            _missing_meta_dialog(
+                _pending_missing[0],
+                _pending_missing[1],
+                _pending_missing[2] if len(_pending_missing) > 2 else None,
+            )
 
         if st.session_state.get('data_updated_step1', False):
             st.divider()
