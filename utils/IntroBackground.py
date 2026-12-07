@@ -43,7 +43,12 @@ def ensure_intro_bg_video(theme: str, duration: float = _DEFAULT_DURATION) -> st
         return ""
     out = os.path.join(bgclips_path, f"bg_intro_{theme_name(theme)}.mp4")
     if is_artifact_valid(out):
-        return out
+        # 背景圖換過就要重生成，否則會一直吃舊快取影片
+        try:
+            if os.path.getmtime(still) <= os.path.getmtime(out):
+                return out
+        except OSError:
+            return out
 
     staged = out + ".part.mp4"
     try:
