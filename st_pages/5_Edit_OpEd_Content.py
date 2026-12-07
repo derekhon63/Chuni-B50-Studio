@@ -43,7 +43,7 @@ def edit_context_widget(name, config, config_file_path):
     with container:
         # 为每个元素创建编辑组件
         for idx, item in enumerate(items):
-            with st.expander(f"{name} 展示：第 {idx + 1} 页", expanded=True, icon="⏮️" if name == "intro" else "⏭️"):
+            with st.expander(f"{name} 展示：第 {idx + 1} 页", expanded=True, icon="|◀" if name == "intro" else "▶|"):
                 # 文本编辑框（内联标记就写在文本里，保留可见、可随时增删，
                 # 点保存时解析生效）
                 new_text = render_rich_comment_editor(
@@ -83,7 +83,7 @@ def edit_context_widget(name, config, config_file_path):
             # 用 len(items) 而不是循环里剩下来的 idx：两者在这个位置恒等（enumerate 跑到
             # 最后 idx 就是 len-1），但 idx 是循环变量，items 为空时它根本没绑定 ——
             # 静态检查报"可能未绑定"，读的人也得先确认循环跑过几次才敢用。
-            if st.button(f"删除第 {len(items)} 页", key=f"delete_{name}", icon="🗑️", width='stretch'):
+            if st.button(f"删除第 {len(items)} 页", key=f"delete_{name}", width='stretch'):
                 items.pop()
                 st.session_state[f"{name}_items"] = items
                 st.rerun(scope="fragment")
@@ -93,7 +93,7 @@ def edit_context_widget(name, config, config_file_path):
         col1, col2 = st.columns(2, vertical_alignment="bottom")
         with col1:
             # 添加新元素的按钮
-            if st.button(f"添加一页", key=f"add_{name}", icon="➕", width='stretch'):
+            if st.button(f"添加一页", key=f"add_{name}", width='stretch'):
                 new_item = {
                     "id": f"{name}_{len(items) + 1}",
                     "duration": 10,
@@ -109,7 +109,7 @@ def edit_context_widget(name, config, config_file_path):
 
         with col2:
             # 保存按钮
-            if st.button("保存", key=f"save_{name}", icon="💾", width='stretch'):
+            if st.button("保存", key=f"save_{name}", width='stretch'):
                 try:
                     # 内联标记 → 配置键：[静音]→no_sound，[无底图]→no_overlay。
                     # 标记保留在文本中（可见、可随时改），每次保存按当前文本重新解析
@@ -133,11 +133,11 @@ def edit_context_widget(name, config, config_file_path):
 def video_settings_widget(config_file_path):
     """视频参数设置组件"""
     config = load_config(config_file_path)
-    with st.expander("文本渲染参数", expanded=True, icon="📺"):
+    with st.expander("文本渲染参数", expanded=True):
         setting_area = st.selectbox("选择要修改的区域", ["intro", "content"],
                     key="video_setting_area", help="intro 为开头片尾，content 为谱面确认")
         style_config = config['styleConfig'][setting_area]
-        with st.expander("文本样式", icon="🔧", expanded=True):
+        with st.expander("文本样式", expanded=True):
             setting_col1, setting_col2, setting_col3 = st.columns(3)
             with setting_col1:
                 # 设置 UI
@@ -166,7 +166,7 @@ def video_settings_widget(config_file_path):
                 ]
             
             stroke_settings = style_config['stroke']
-            with st.expander("描边设置", icon="🖼️"):
+            with st.expander("描边设置"):
                 stroke_col1, stroke_col2, stroke_col3 = st.columns(3, vertical_alignment="center")
                 with stroke_col1:
                     stroke_status = st.checkbox("启用文字描边", key="stroke_status", value=stroke_settings["enable"])
@@ -191,7 +191,7 @@ def video_settings_widget(config_file_path):
                     stroke_settings["width"] = stroke_new_width
                     
         layout_config = config['layoutConfig'][setting_area]
-        with st.expander(f"文本布局", icon="🔧", expanded=True):
+        with st.expander(f"文本布局", expanded=True):
             # st.write(layout_config)
             layout_col1, layout_col2 = st.columns(2)
             with layout_col1:
@@ -256,7 +256,7 @@ def video_settings_widget(config_file_path):
                     align_settings['vertical'] = new_vertical_align
                     
         # 保存按钮
-        if st.button("保存到文件", key="save_video_config", icon="💾", use_container_width=True):
+        if st.button("保存到文件", key="save_video_config", use_container_width=True):
             try:
                 save_config(config_file_path, config)
                 st.toast("已保存到文件！", icon="✅")
@@ -413,7 +413,7 @@ def video_settings_widget(config_file_path):
 #         if new_count > 0:
 #             st.success(f"成功生成 {new_count} 张文字图 + {new_count} 张完整背景图", icon="✅")
 #         if skipped_count > 0:
-#             st.info(f"跳过已存在的 {skipped_count} 组图片", icon="⏭️")
+#             st.info(f"跳过已存在的 {skipped_count} 组图片")
         
 #         return text_files, fullbg_files
         
@@ -449,12 +449,12 @@ with st.container(border=True):
         info_col1, info_col2 = st.columns([1.15, .85])
         with info_col1:
             st.metric(
-                label="👤 当前用户",
+                label="当前用户",
                 value=username
             )
         with info_col2:
             st.metric(
-                label="⏰ 存档时间", 
+                label="存档时间",
                 value=save_id
             )
 
@@ -471,7 +471,7 @@ with st.container(border=True):
     else:
         st.warning("未索引到存档，请先加载存档数据！", icon="⚠️")
 
-    with st.expander("更换 Best50 存档", icon="💾"):
+    with st.expander("更换 Best50 存档"):
         st.info("要更换不同用户的存档，请回到存档管理页指定其他用户名。", icon="ℹ️")
         versions = get_user_versions(username)
         if versions:
@@ -482,7 +482,7 @@ with st.container(border=True):
                     format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
                 )
             with save_col2:
-                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch', icon="▶️"):
+                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch'):
                     if selected_save_id:
                         st.session_state.save_id = selected_save_id
                         st.rerun()
@@ -515,7 +515,7 @@ if config:
 # 能将节省下来的时间用于在最终的拼接视频步骤上添加转场过渡效果
     video_settings_widget(current_paths['custom_style'])  # 新增这一行
     # render_widget(video_config_file, current_paths['custom_style'], current_paths)
-    with st.expander("图像预览", expanded=False, icon="🖼️"):
+    with st.expander("图像预览", expanded=False):
         st.info("""
                 使用您当前存档的 Best #1 和片头图像作为预览，修改请在上方和上一页进行。
                 - 片头/尾若以背景板展示，则下方不会显示片头/尾图像
@@ -555,7 +555,7 @@ if config:
     with force_render_text:
         force_render = st.checkbox("强制重新生成", value=False, help="强制重新生成已存在的文件，无论其是否已存在。")
     with render_btn:
-        if st.button("生成评论图", width='stretch', icon="🖼️", help="如果上方没有文字版图像预览，也请使用此按钮生成"):
+        if st.button("生成评论图", width='stretch', help="如果上方没有文字版图像预览，也请使用此按钮生成"):
             st.toast("正在生成图像。", icon="⏳")
             # render_text(video_config_file, current_paths['custom_style'], current_paths, force_render)
             # 先清掉上一次的失败记录，否则这次成功也会挂着旧红条（页 6 同一口径）
@@ -567,7 +567,7 @@ if config:
     with col1:
         st.write("配置完毕后，即可准备生成您的 Best30 视频")
     with col2:
-        if st.button("下一步", width='stretch', icon="➡️"):
+        if st.button("下一步", width='stretch'):
             st.switch_page("st_pages/6_Compostie_Videos.py")
 else:
     st.warning("未找到视频生成生成配置！请检查是否完成了4-1！", icon="⚠️")

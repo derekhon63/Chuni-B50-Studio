@@ -165,7 +165,7 @@ def _render_toolbar(text_key: str, key_prefix: str, default_font_size: int) -> N
                 args=(text_key, snippet, is_block),
             )
     with tb_cols[8]:
-        with st.popover("🎨", type="tertiary", width="stretch", help="插入彩色、背景底色或局部字号标签"):
+        with st.popover("颜色", type="tertiary", width="stretch", help="插入彩色、背景底色或局部字号标签"):
             tag_fg = st.color_picker("文字颜色", "#FF6699", key=f"{key_prefix}_tag_fg")
             tag_bg = st.color_picker("背景底色", "#1E293B", key=f"{key_prefix}_tag_bg")
             tag_sz = st.slider("局部字号", 16, 60, max(30, default_font_size + 6), key=f"{key_prefix}_tag_sz")
@@ -278,7 +278,7 @@ def _render_style_controls(
         item["text_style"] = new_style
 
     if on_apply_all is not None:
-        if st.button("🪄 将此样式套用到全部曲目", key=f"{key_prefix}_apply_all_btn", width="stretch"):
+        if st.button("将此样式套用到全部曲目", key=f"{key_prefix}_apply_all_btn", width="stretch"):
             on_apply_all(dict(new_style))
 
     return new_style
@@ -294,7 +294,7 @@ def _render_live_preview_block(
 ) -> None:
     prev_bar1, prev_bar2 = st.columns([1.4, 2.6], vertical_alignment="center")
     with prev_bar1:
-        live_enabled = st.toggle("⚡ 自动实时预览出片效果", value=True, key=f"{key_prefix}_{toggle_suffix}")
+        live_enabled = st.toggle("自动实时预览出片效果", value=True, key=f"{key_prefix}_{toggle_suffix}")
     with prev_bar2:
         st.caption(
             "语法：`**粗体**` `*斜体*` `<u>下划线</u>` `~~删除线~~` `` `高亮` `` "
@@ -333,7 +333,7 @@ def _render_live_preview_block(
         eff["line_spacing"],
         eff["horizontal_align"],
     )
-    st.image(png_bytes, caption="⚡ 实时出片文字渲染预览（与 Step 5/6 出片完全一致）")
+    st.image(png_bytes, caption="实时出片文字渲染预览（与 Step 5/6 出片完全一致）")
 
 
 def render_nle_comment_tab(
@@ -367,7 +367,7 @@ def render_nle_comment_tab(
     if show_live_preview:
         _render_live_preview_block(item, text_val, key_prefix, default_width, default_font_size, "live_prev_c")
     else:
-        with st.expander("🔍 单独查看透明文字渲染图层", expanded=False):
+        with st.expander("单独查看透明文字渲染图层", expanded=False):
             _render_live_preview_block(item, text_val, key_prefix, default_width, default_font_size, "live_prev_c")
     return text_val
 
@@ -387,7 +387,7 @@ def render_nle_style_tab(
     if show_live_preview:
         _render_live_preview_block(item, txt, key_prefix, default_width, default_font_size, "live_prev_s")
     else:
-        with st.expander("🔍 单独查看透明文字渲染图层", expanded=False):
+        with st.expander("单独查看透明文字渲染图层", expanded=False):
             _render_live_preview_block(item, txt, key_prefix, default_width, default_font_size, "live_prev_s")
     return new_style
 
@@ -418,7 +418,7 @@ def render_rich_comment_editor(
     )
     item["text"] = text_val
 
-    with st.expander("🎨 评论样式编辑器（预设 / 字体 / 字号 / 描边 / 对齐）", expanded=False):
+    with st.expander("评论样式编辑器（预设 / 字体 / 字号 / 描边 / 对齐）", expanded=False):
         _render_style_controls(item, key_prefix, default_font_size, on_apply_all=on_apply_all)
 
     _render_live_preview_block(item, text_val, key_prefix, default_width, default_font_size, "live_preview")

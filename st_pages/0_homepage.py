@@ -151,13 +151,13 @@ with col1:
     st.write("准备好时，单击右边按钮开始")
 
 with col2:
-    if st.button("开始使用", icon="▶️", disabled=not music_state["core_ready"],
+    if st.button("开始使用", disabled=not music_state["core_ready"],
                  help="曲库就绪后即可进入" if not music_state["core_ready"] else None,
                  width='stretch'):
         st.switch_page("st_pages/1_Setup_Achivments.py")
 
 st.divider()
-with st.expander("（附加设置）更新谱面数据", icon="🔄️"):
+with st.expander("（附加设置）更新谱面数据"):
     st.markdown(library["table"])
     st.caption("「本地/云端数据版本」：日服/国际服已改用 chunirec + 官网版本检测 + Google 定数表（含新曲补充）；国服两行是内容哈希短码。")
     sheet_meta = read_sheet_sync_meta()
@@ -174,11 +174,11 @@ with st.expander("（附加设置）更新谱面数据", icon="🔄️"):
 
     col1, col2 = st.columns(2, vertical_alignment="center")
     with col1:
-        if st.button("强制更新全部谱面数据", icon="🔄️", width='stretch', help="同时更新国服（落雪/水鱼）与日/国际服（chunirec + 定数表）"):
+        if st.button("强制更新全部谱面数据", width='stretch', help="同时更新国服（落雪/水鱼）与日/国际服（chunirec + 定数表）"):
             DU.start_music_data_update(force=True)
             st.rerun()
     with col2:
-        if st.button("仅更新日/国际服（chunirec + 定数表）", icon="📊", width='stretch'):
+        if st.button("仅更新日/国际服（chunirec + 定数表）", width='stretch'):
             try:
                 with st.spinner("正在拉取 chunirec 日服曲库并同步定数表..."):
                     meta = sync_constants_from_sheet(refresh_jp_from_chunirec=True)

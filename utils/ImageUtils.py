@@ -1989,7 +1989,7 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
                 icon="⚠️",
             )
         if skipped_count > 0:
-            st.info(f"跳过未变化的 {skipped_count} 组图片", icon="⏭️")
+            st.info(f"跳过未变化的 {skipped_count} 组图片")
 
         failed_emojis = get_failed_emojis()
         if failed_emojis:

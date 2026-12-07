@@ -265,9 +265,9 @@ def gen_video_config(b50_data, images_path, videoes_path, output_file,
         end = start + duration
 
         if missing_img:
-            st.warning(f"图片不存在: {clip_tag}.png", icon="🖼️")
+            st.warning(f"图片不存在: {clip_tag}.png")
         if missing_vid:
-            st.warning(f"视频不存在: {video_tag}.mp4", icon="🎬")
+            st.warning(f"视频不存在: {video_tag}.mp4")
 
         lvls = record_levels(song)
         main_clip_data = {
@@ -1894,7 +1894,7 @@ def _fetch_music_data(name, url, filepath, transformer=None):
 
         raw_data = safe_decode(response.content)
         data = json.loads(raw_data)
-        # print(f"📦 （{name}）返回内容预览：\n{raw_data[:200]}")
+        # print(f"（{name}）返回内容预览：\n{raw_data[:200]}")
         if transformer:
             data = transformer(data)
         remote_hash = json_hash(data)   # 国服的版本身份：内容哈希（首页表格与日志 [md5] 同源）
@@ -2063,7 +2063,7 @@ def _fetch_json_etag(name, url, filepath, source=None, transformer=None, version
         os.utime(filepath, None)
         # 对端确认了我们手里的 etag 就是现役版本 → 版本记账直接对齐到 meta 的 written_at。
         # 不对齐的话，早前任何一轮"meta 读到了新版、产物却没取成"（镜像 403 是常态）都会
-        # 让一份其实已是最新的副本，从此永远挂着"⬇️ 有新版"。
+        # 让一份其实已是最新的副本，从此永远挂着"有新版"。
         if version_time:
             _record_data_version(filepath, version_time)
         print(f"[OK]［{name}］谱面元数据已是最新（304）")
@@ -2369,10 +2369,10 @@ def music_library_status(local_note=None):
     版本时间，内容哈希就是版本身份（与更新日志 [md5] 同源），云端列同理记"上次取数
     时对端返回的哈希"；mtime 只是新鲜度记账，304 和"内容没变"都会把它顶上去。
     镜像源两列同用 written_at 这一口钟：本地落后于云端现役版本时，同步状态给
-    "⬇️ 有新版"（不是故障 —— 16 天窗口内下次启动检查会自动拉平，不进 problems）。
+    "有新版"（不是故障 —— 16 天窗口内下次启动检查会自动拉平，不进 problems）。
     国服两行的"有新版"探测就是取数时的哈希比对本身（不同即当场下载），不存在
     挂着的待取状态。
-    "⚠️ 云端失联"用的是 checked_at（每轮都写），"⬇️ 有新版"用的是 written_at（只在产物
+    "⚠️ 云端失联"用的是 checked_at（每轮都写），"有新版"用的是 written_at（只在产物
     真的换版时写）：前者问"云端还在跑吗"，后者问"本地这份落后了吗"。少了前者，
     cron 没生效与上游这半月没动过数据在界面上完全同形。
     """
@@ -2434,11 +2434,11 @@ def music_library_status(local_note=None):
             # 同一口钟的对比：本地这份的版本落后于云端现役版本 → 有新版可拉。
             # 只在"正常"时覆盖 —— 缺失/偏旧/云端问题说的是更要紧的事。
             # 两侧都截到整秒再比：meta 的 written_at 带毫秒（…T20:01:04.853Z），记账归一时
-            # 只存到秒，不截的话同一个版本会因这零点几秒被永远判成"⬇️ 有新版"。
+            # 只存到秒，不截的话同一个版本会因这零点几秒被永远判成"有新版"。
             local_dt = _parse_stamp(_read_data_version(path))
             cloud_dt = _parse_stamp(job.get("written_at"))
             if local_dt and cloud_dt and local_dt.replace(microsecond=0) < cloud_dt.replace(microsecond=0):
-                state = "⬇️ 有新版"
+                state = "有新版"
         if job_key is None:
             # 国服这类源上游不发布版本时间，内容哈希就是版本身份 —— 与更新日志
             # [OK]［国服］谱面数据已是最新[md5] 的方括号同源；没有云端列可对比，

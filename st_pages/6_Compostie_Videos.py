@@ -82,7 +82,7 @@ quad_status_header()
 
 # 渲染进行中：提供「调出任务浮窗」的入口（浮窗可能因切窗口/刷新而消失）
 if RENDER_STATUS.running:
-    if st.button("🧪 打开渲染任务浮窗", key="quad_open_task",
+    if st.button("打开渲染任务浮窗", key="quad_open_task",
                  help="重新打开模态进度浮窗，查看实时进度并可在底部取消任务"):
         st.session_state.quad_show_task = True
 
@@ -128,19 +128,19 @@ with st.container(border=True):
         info_col1, info_col2 = st.columns([1.15, .85])
         with info_col1:
             st.metric(
-                label="👤 当前用户",
+                label="当前用户",
                 value=username
             )
         with info_col2:
             st.metric(
-                label="⏰ 存档时间", 
+                label="存档时间",
                 value=save_id
             )
             
     else:
         st.warning("未索引到存档，请先加载存档数据！", icon="⚠️")
 
-    with st.expander("更换 Best50 存档", icon="💾"):
+    with st.expander("更换 Best50 存档"):
         st.info("如果要更换不同用户的存档，请回到存档管理页指定其他用户名。", icon="ℹ️")
         versions = get_user_versions(username)
         if versions:
@@ -151,7 +151,7 @@ with st.container(border=True):
                     format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
                 )
             with save_col2:
-                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch', icon="▶️"):
+                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch'):
                     if selected_save_id:
                         st.session_state.save_id = selected_save_id
                         st.rerun()
@@ -173,7 +173,7 @@ def video_settings_widget(config, config_file_path):
     """视频参数设置组件"""
     styles = load_config(config_file_path)
     position = styles['position']['video']
-    with st.expander("视频画面参数", icon="📺"):
+    with st.expander("视频画面参数"):
         col1, col2, col3 = st.columns(3)
         with col1:
             # 背景压暗
@@ -202,7 +202,7 @@ def video_settings_widget(config, config_file_path):
             position["overlay"] = [new_overlay_x, new_overlay_y]
         
         # 保存按钮
-        if st.button("保存视频参数", key="save_video_config", icon="💾", use_container_width=True):
+        if st.button("保存视频参数", key="save_video_config", use_container_width=True):
             try:
                 save_config(config_file_path, styles)
                 st.toast("视频参数已保存！", icon="✅")
@@ -347,7 +347,7 @@ with st.container(border=True):
                      help="清除本进程已缓存的 AV1 硬解探测结果，下次渲染对每条 AV1 源"
                           "重新实探（约 0.2 秒/文件）。"):
             clear_av1_hw_decode_cache()
-            st.toast("已清除探测缓存，下次渲染会重新探测", icon="🔍")
+            st.toast("已清除探测缓存，下次渲染会重新探测")
     with decode_col2:
         st.caption("AV1 解码后端：自动——本机对该 AV1 流能硬解时用 MSMF，否则 FFMPEG；"
                    "H.264 始终 FFMPEG。")
@@ -451,12 +451,12 @@ st.error(f"""
 btn_col1, btn_col2 = st.columns(2)
 with btn_col1:
     abs_path = os.path.abspath(video_output_path)
-    if st.button("打开视频输出文件夹", help=abs_path, width='stretch', icon="📂"):
+    if st.button("打开视频输出文件夹", help=abs_path, width='stretch'):
         open_file_explorer(abs_path)
         st.toast(f"若没有跳转，请手动访问输出文件夹【鼠标指着“打开”就会显示】", icon="ℹ️")
 
     with btn_col2:
-        if st.button("开始渲染", "render", width='stretch', icon="▶️", disabled=button_disable_stat,
+        if st.button("开始渲染", "render", width='stretch', disabled=button_disable_stat,
                     help=f"""
                     您的参数（除路径和文件名外，其他参数请于上方调整）：
                     - 输出路径: `{video_output_path}`
@@ -477,7 +477,7 @@ with btn_col1:
 # Quadrants 上下文有线程亲和性，脚本线程探针会把上下文建错线程（实测就是「渲到 4-5 段死亡」的成因）。
 _gpu_ok, _gpu_reason = gpu_preflight()
 if st.button("Quadrants GPU 渲染（实验）", "quad_render", width='stretch',
-             icon="🧪", disabled=not _gpu_ok,
+             disabled=not _gpu_ok,
              help=f"""
              走 `utils/Quadrants` 的 Quadrants GPU 合成 + transition-island 低内存拼接。
              - 提交到常驻工作线程执行，刷新/关闭页面不影响渲染
@@ -496,10 +496,10 @@ if st.button("Quadrants GPU 渲染（实验）", "quad_render", width='stretch',
     st.rerun()
 
 if not _gpu_ok:
-    st.caption(f"🧪 GPU 渲染暂不可用：{_gpu_reason}")
+    st.caption(f"GPU 渲染暂不可用：{_gpu_reason}")
 else:
-    st.caption("🧪 Quadrants 后端在渲染线程内自动初始化：qd.gpu（CUDA/Metal/Vulkan/AMDGPU）"
-               "→ Vulkan → CPU；"
+    st.caption("Quadrants 后端在渲染线程内自动初始化：qd.gpu（CUDA/Metal/Vulkan/AMDGPU）"
+               "Vulkan → CPU；"
                "与上方编码器选择无关（软件编码只影响 FFmpeg 码流）。")
 
 
@@ -539,7 +539,7 @@ def _prepare_and_submit(prefer: str) -> bool:
 
 if st.session_state.pop('render_start_requested', False):
     if _prepare_and_submit('classic'):
-        st.toast("渲染已在后台启动，刷新页面不影响任务", icon="🚀")
+        st.toast("渲染已在后台启动，刷新页面不影响任务")
         st.session_state.quad_show_task = True
     st.rerun()
 
@@ -547,7 +547,7 @@ if st.session_state.pop('render_start_requested', False):
 _start_requested = st.session_state.pop('quad_start_requested', False)
 if _start_requested:
     if _prepare_and_submit('quadrants'):
-        st.toast("渲染已在后台启动，刷新页面不影响任务", icon="🚀")
+        st.toast("渲染已在后台启动，刷新页面不影响任务")
         # 提交成功：本轮结束时自动弹出一次任务浮窗（之后可用页首按钮调出）
         st.session_state.quad_show_task = True
     else:
@@ -599,12 +599,12 @@ def quad_progress_dialog():
         cancel_render(RENDER_STATUS.snapshot()['job_id'])
 
     if running:
-        st.button("取消当前任务", key="quad_cancel", icon="⏹️", type="secondary",
+        st.button("取消当前任务", key="quad_cancel", type="secondary",
                   width='stretch', on_click=_cancel_current_job,
                   disabled=s['cancel_requested'],
                   help="终止当前渲染任务：仅结束本任务登记的 ffmpeg 子进程，不影响其他程序")
         if s['cancel_requested']:
-            st.warning("正在取消：已向当前任务登记的子进程发送终止信号…", icon="⏹️")
+            st.warning("正在取消：已向当前任务登记的子进程发送终止信号…")
         time.sleep(1)
         st.rerun()  # 整页重跑：接续进度 + 处理排队的取消点击（app scope 在此合法）
 
@@ -630,7 +630,7 @@ def quad_progress_dialog():
         time.sleep(6 if _nothing else 2)   # 无片段可渲时多停几秒，让原因能看清
     elif _final['phase'] == '已取消':
         st.warning(f"任务已取消：{_final['error'] or '用户请求取消'}。已渲染的片段保留，"
-                   "重新点击渲染会跳过已完成部分续做。", icon="⏹️")
+                   "重新点击渲染会跳过已完成部分续做。")
         time.sleep(2)
     elif _final['phase'] == '失败':
         st.error(f"渲染失败：{_final['error'] or '详见控制台'}", icon="❌")

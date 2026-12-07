@@ -32,7 +32,7 @@ def bilibili_login_dialog(proxy=None):
 
     def status_text(state, message):
         preset = {
-            'waiting': '📱请使用哔哩哔哩客户端扫描此二维码',
+            'waiting': '请使用哔哩哔哩客户端扫描此二维码',
             'confirmed': '❓️已扫描，请在手机上确认登录',
         }
         return f"当前：[{preset.get(state) or message}]"
@@ -69,7 +69,7 @@ def bilibili_login_dialog(proxy=None):
         if state not in ('success', 'timeout', 'error'):
             status_slot.markdown(status_text(state, message) +
                                  "\n\n本轮自动检测到达时间上限。点下方按钮继续等待即可，二维码仍是同一张，无需重新扫码。")
-            if st.button("继续检测", use_container_width=True, icon="🔄"):
+            if st.button("继续检测", use_container_width=True):
                 st.rerun()
             return
 
@@ -105,13 +105,13 @@ def bilibili_login_dialog(proxy=None):
         st.rerun()
     elif state == 'timeout':
         st.error("当前二维码已过期，请【重新获取】", icon="❌")
-        if st.button("重新获取", use_container_width=True, icon="🔄", help="重新登入即可显示新的二维码"):
+        if st.button("重新获取", use_container_width=True, help="重新登入即可显示新的二维码"):
             reset_session()
             st.rerun()
     else:
         st.error(message, icon="❌")
         reset_session()
-        if st.button("重新获取", use_container_width=True, icon="🔄"):
+        if st.button("重新获取", use_container_width=True):
             st.rerun()
 
 
@@ -211,19 +211,19 @@ def render_fetch_settings(G_config, settings=None) -> dict:
                                    f"- 本地凭证文件未做任何改动，网络或依赖恢复后点「重新检测」", icon="⚠️")
                         check_col, logout_col = st.columns(2)
                         with check_col:
-                            if st.button("重新检测", key="bilibili_recheck", icon="🔄", width="stretch"):
+                            if st.button("重新检测", key="bilibili_recheck", width="stretch"):
                                 st.session_state.pop('bilibili_cred_state', None)
                                 st.rerun()
                         with logout_col:
-                            if st.button("登出", key="bilibili_logout", icon="🚪", width="stretch"):
+                            if st.button("登出", key="bilibili_logout", width="stretch"):
                                 bilibili_logout()
                     elif logged:
                         st.success("已登录 Bilibili 账号（如果您的显示状态有问题，请以控制台实际输出为准）", icon="✅")
-                        if st.button("登出", key="bilibili_logout", icon="🚪", width="stretch"):
+                        if st.button("登出", key="bilibili_logout", width="stretch"):
                             bilibili_logout()
                     else:
                         st.error("未登录 Bilibili 账号（本地凭证缺失或已失效），请扫码登录", icon="❎")
-                        if st.button("登入", key="bilibili_login_btn", type="primary", icon="🔐", width="stretch"):
+                        if st.button("登入", key="bilibili_login_btn", type="primary", width="stretch"):
                             # 用当前控件值而不是已保存的配置：刚填好代理还没点保存时，
                             # 登录也该走它（否则界面勾了代理、二维码仍直连）
                             bilibili_login_dialog(

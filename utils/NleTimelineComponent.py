@@ -15,17 +15,17 @@ _NLE_HTML = """
 <div class="nle-shell" id="nle-shell">
   <div class="nle-toolbar">
     <div class="nle-tb-group">
-      <button type="button" class="nle-btn" data-act="add_intro" title="在尾端新增片头页">⏮️ +片头</button>
-      <button type="button" class="nle-btn" data-act="add_ending" title="在尾端新增片尾页">⏭️ +片尾</button>
+      <button type="button" class="nle-btn" data-act="add_intro" title="在尾端新增片头页">|◀ +片头</button>
+      <button type="button" class="nle-btn" data-act="add_ending" title="在尾端新增片尾页">▶| +片尾</button>
       <span class="nle-sep"></span>
-      <button type="button" class="nle-btn" data-act="move_left" title="将选中片段左移一位">⬅️ 前移</button>
-      <button type="button" class="nle-btn" data-act="move_right" title="将选中片段右移一位">➡️ 后移</button>
-      <button type="button" class="nle-btn" data-act="split_clip" title="剃刀工具：将当前片段的视频与评论一起剪开成两段（可先点时间标尺指定切点，默认从中点剪开）">✂️ 剪开片段</button>
-      <button type="button" class="nle-btn" data-act="sort_countdown" title="一键按 N20 → N1 → B30 → B1 倒序重排曲目">↕️ N20→B1</button>
-      <button type="button" class="nle-btn nle-btn-danger" data-act="delete" title="从时间轴移除选中片段">🗑️ 移除</button>
+      <button type="button" class="nle-btn" data-act="move_left" title="将选中片段左移一位">◀ 前移</button>
+      <button type="button" class="nle-btn" data-act="move_right" title="将选中片段右移一位">▶ 后移</button>
+      <button type="button" class="nle-btn" data-act="split_clip" title="剃刀工具：将当前片段的视频与评论一起剪开成两段（可先点时间标尺指定切点，默认从中点剪开）">✂︎ 剪开片段</button>
+      <button type="button" class="nle-btn" data-act="sort_countdown" title="一键按 N20 → N1 → B30 → B1 倒序重排曲目">↕ N20→B1</button>
+      <button type="button" class="nle-btn nle-btn-danger" data-act="delete" title="从时间轴移除选中片段">✕ 移除</button>
     </div>
     <div class="nle-tb-group">
-      <label class="nle-zoom-label">🔍 缩放 <input type="range" id="nle-zoom" min="4" max="32" value="16" /></label>
+      <label class="nle-zoom-label">⇔ 缩放 <input type="range" id="nle-zoom" min="4" max="32" value="16" /></label>
       <span class="nle-tc" id="nle-tc">00:00 / 00:00</span>
       <span class="nle-sel-pill" id="nle-sel-pill">未选择</span>
     </div>
@@ -514,9 +514,9 @@ export default function(component) {
         ? `<div class="diff-stripe" style="background:${DIFF_COLORS[it.diff] || '#a855f7'}"></div>`
         : '';
       const statusDots = it.is_transition
-        ? '🎞️過渡'
+        ? '▧過渡'
         : (it.section === 'main'
-            ? `${it.has_image ? '🖼️' : '⚠️'}${it.has_video ? '🎬' : '⏳'}`
+            ? `${it.has_image ? '◫' : '⚠'}${it.has_video ? '▣' : '…'}`
             : (it.no_overlay ? '無底圖' : '介紹頁'));
       return `
         <div class="nle-v1-block ${secCls} ${selCls}" draggable="true" data-sec="${it.section}" data-idx="${it.idx}" data-dur="${it.dur}" style="width:${it.w}px" title="${esc(it.label)} (${it.dur}s) — 點擊選取 / 拖曳換位 / 拖拉右緣調時長">
@@ -540,7 +540,7 @@ export default function(component) {
       const selCls = it.isSel ? 'selected' : '';
       return `
         <div class="nle-a1-block ${muted ? 'muted-audio' : ''} ${selCls}" data-sec="${it.section}" data-idx="${it.idx}" style="width:${it.w}px">
-          ${muted ? '<span>🔇 靜音</span>' : '<span class="nle-wave"></span><span>BGM</span>'}
+          ${muted ? '<span>⊘ 靜音</span>' : '<span class="nle-wave"></span><span>BGM</span>'}
         </div>
       `;
     }).join('');
@@ -549,19 +549,19 @@ export default function(component) {
     stage.innerHTML = `
       <div class="nle-playhead" id="nle-playhead" style="left:${playheadX}px"></div>
       <div class="nle-row">
-        <div class="nle-hdr">⏱️ 时间轴<small>${fmtTime(totalSec)}</small></div>
+        <div class="nle-hdr">↔ 时间轴<small>${fmtTime(totalSec)}</small></div>
         <div class="nle-lane nle-ruler-lane" id="nle-ruler" style="width:${contentWidth}px">${ticksHtml}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">💬 评论<small>V2 文字</small></div>
+        <div class="nle-hdr">▭ 评论<small>V2 文字</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${v2Html}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">🎬 画面<small>V1 轨道</small></div>
+        <div class="nle-hdr">▣ 画面<small>V1 轨道</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${v1Html}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">🔊 音讯<small>A1 轨</small></div>
+        <div class="nle-hdr">♪ 音讯<small>A1 轨</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${a1Html}</div>
       </div>
     `;

@@ -186,7 +186,7 @@ export default function(component) {
       let moved = false;
 
       box.classList.add('selected');
-      showHud(`🖼️ ${ovObj.name || '貼圖'} · X:${Math.round(curX * 100)}% Y:${Math.round(curY * 100)}%`);
+      showHud(`◫ ${ovObj.name || '貼圖'} · X:${Math.round(curX * 100)}% Y:${Math.round(curY * 100)}%`);
 
       box.onpointermove = (mv) => {
         const dx = mv.clientX - startClientX;
@@ -196,7 +196,7 @@ export default function(component) {
         curY = Math.max(0.02, Math.min(0.98, origY + dy / Math.max(1, rect.height)));
         box.style.left = `${(curX * 100).toFixed(3)}%`;
         box.style.top = `${(curY * 100).toFixed(3)}%`;
-        showHud(`🖼️ ${ovObj.name || '貼圖'} · X:${Math.round(curX * 100)}% Y:${Math.round(curY * 100)}%`);
+        showHud(`◫ ${ovObj.name || '貼圖'} · X:${Math.round(curX * 100)}% Y:${Math.round(curY * 100)}%`);
       };
 
       const finishMove = () => {
@@ -238,14 +238,14 @@ export default function(component) {
       let curScale = origScale;
       let resized = false;
 
-      showHud(`📐 縮放 ${Math.round(curScale * 100)}%`);
+      showHud(`⇔ 縮放 ${Math.round(curScale * 100)}%`);
 
       handle.onpointermove = (mv) => {
         const dx = mv.clientX - startClientX;
         if (Math.abs(dx) > 2) resized = true;
         curScale = Math.max(0.05, Math.min(0.95, origScale + (dx * 2) / Math.max(1, rect.width)));
         box.style.width = `${(curScale * 100).toFixed(3)}%`;
-        showHud(`📐 縮放 ${Math.round(curScale * 100)}%`);
+        showHud(`⇔ 縮放 ${Math.round(curScale * 100)}%`);
       };
 
       const finishResize = () => {

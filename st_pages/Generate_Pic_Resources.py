@@ -222,12 +222,12 @@ with st.container(border=True):
         info_col1, info_col2 = st.columns([1.15, .85])
         with info_col1:
             st.metric(
-                label="👤 当前用户",
+                label="当前用户",
                 value=username
             )
         with info_col2:
             st.metric(
-                label="⏰ 存档时间", 
+                label="存档时间",
                 value=save_id
             )
 
@@ -245,7 +245,7 @@ with st.container(border=True):
                                f"（不影响底图 / 视频生成）。", icon="⚠️")
             with backfill_col2:
                 if pool_changes and st.button(
-                        "回填曲库字段", icon="✨", width='stretch',
+                        "回填曲库字段", width='stretch',
                         help="按 id 用当前曲库重算 artist / 三服定数，以及仍为空的 level、level_next；"
                              "不重建成绩列表，也不会去拉网络数据"):
                     _, applied, _ = backfill_pool_fields(current_paths['data_file'], apply_changes=True)
@@ -255,7 +255,7 @@ with st.container(border=True):
                     st.rerun()
 
             with st.expander(f"回填明细（{len(pool_changes)} 条待改动 / {len(pool_skipped)} 条跳过）",
-                             icon="🔍"):
+                             ):
                 for clip_id, updates in pool_changes:
                     st.caption(f"{clip_id}：" + "；".join(
                         f"{field} {old!r} → {new!r}" for field, (old, new) in updates.items()))
@@ -275,13 +275,13 @@ with st.container(border=True):
             st.caption(f"存档区域：{region_label}（{source_label}）")
         else:
             st.warning("这份存档看不出是国服、国际服还是日服（歌曲 id 都落在三服交集里）。选一次会记到"
-                       "存档目录的 save_meta.json，之后不再询问。", icon="🌍")
+                       "存档目录的 save_meta.json，之后不再询问。")
             pick_col, btn_col = st.columns([2, 1], vertical_alignment="center")
             with pick_col:
                 picked = st.radio("存档区域", ["国服", "国际服", "日服"], horizontal=True,
                                   label_visibility="collapsed", key=f"save_region_pick_{save_id}")
             with btn_col:
-                if st.button("记录区域", icon="💾", width='stretch'):
+                if st.button("记录区域", width='stretch'):
                     write_save_meta(current_paths['meta_file'], server=(meta or {}).get('server'),
                                     region={'国服': 'CN', '国际服': 'INT', '日服': 'JP'}[picked], source='user')
                     st.toast(f"已记录存档区域：{picked}", icon="✅")
@@ -289,7 +289,7 @@ with st.container(border=True):
     else:
         st.warning("未索引到存档，请在下方「更换 Best50 存档」中选择一份，或回到存档管理页重新获取！", icon="⚠️")
 
-    with st.expander("更换 Best50 存档", icon="💾"):
+    with st.expander("更换 Best50 存档"):
         st.info("""
                 要更换不同用户的存档，请回到存档管理页指定其他用户名
                 - 请确保编辑区域未加载任何数据。
@@ -303,7 +303,7 @@ with st.container(border=True):
                     format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
                 )
             with save_col2:
-                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch', icon="▶️"):
+                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch'):
                     if selected_save_id:
                         st.session_state.save_id = selected_save_id
                         st.session_state.viewing_data_loaded = False
@@ -328,7 +328,7 @@ if not os.path.exists(custom_dir):
 st.divider()
 with st.container(border=True):
     if data_loaded:
-        st.subheader("📊 查看 Best50 数据")
+        st.subheader("查看 Best50 数据")
         
         # 简化会话状态，只保留必要的数据加载状态
         if 'viewing_data_loaded' not in st.session_state:
@@ -338,12 +338,12 @@ with st.container(border=True):
         col1, col2 = st.columns(2)
         
         if not st.session_state.viewing_data_loaded:
-            if st.button("加载数据", width='stretch', type="primary", icon="📥", help="加载数据以供查看"):
+            if st.button("加载数据", width='stretch', type="primary", help="加载数据以供查看"):
                 st.session_state.viewing_data_loaded = True
                 st.rerun()
         else:
             with col1:
-                if st.button("卸载数据", width='stretch', icon="📤", help="卸载当前查看的数据"):
+                if st.button("卸载数据", width='stretch', help="卸载当前查看的数据"):
                     st.session_state.viewing_data_loaded = False
                     if 'viewing_b50_data' in st.session_state:
                         del st.session_state.viewing_b50_data
@@ -352,7 +352,7 @@ with st.container(border=True):
                     st.rerun()
             
             with col2:
-                if st.button("刷新数据", width='stretch', icon="🔄", help="从文件重新加载最新数据"):
+                if st.button("刷新数据", width='stretch', help="从文件重新加载最新数据"):
                     if 'viewing_b50_data' in st.session_state:
                         del st.session_state.viewing_b50_data
                     if 'processed_data' in st.session_state:
@@ -361,7 +361,7 @@ with st.container(border=True):
         
         # 状态提示
         if not st.session_state.viewing_data_loaded:
-            st.info("点击「加载数据」以查看当前存档的 Best50 数据。", icon="💡")
+            st.info("点击「加载数据」以查看当前存档的 Best50 数据。")
         
         # 只有在加载了数据时才显示表格
         if st.session_state.viewing_data_loaded:
@@ -374,7 +374,7 @@ with st.container(border=True):
                 b50_data = st.session_state.viewing_b50_data
                 
                 # ========== 数据查看表格（只读模式）==========
-                with st.expander("查看您的 Best50 数据", expanded=True, icon="📋"):
+                with st.expander("查看您的 Best50 数据", expanded=True):
                     st.info("""
                             以下是您当前存档的 Best50 数据，所有字段均为只读，无法修改，请前往「自定义 Best50 数据」页进行修改。
                             
@@ -422,7 +422,7 @@ with st.container(border=True):
                     )
                 
                 # 数据统计卡片（始终显示）
-                st.caption("📈 数据概览")
+                st.caption("数据概览")
                 current_data = st.session_state.processed_data
                 stats_col1, stats_col2, stats_col3, stats_col4, stats_col5, stats_col6 = st.columns(6)
                 
@@ -458,7 +458,7 @@ with st.container(border=True):
     if data_loaded:
     ### Version Selector Section - Start ###
         with st.container(border=True):
-            st.subheader("🎯 选择定数版本")
+            st.subheader("选择定数版本")
             st.caption("选择基准与对比版本：至少选一个对比版本后，默认模板右下「定数变动」区会按所选版本数等宽分栏渲染；仅选基准时保持当前/下版本两栏。")
 
             # 扫描数据中各版本覆盖情况。必须与真正渲染时的解析同一口径：
@@ -512,7 +512,7 @@ with st.container(border=True):
                     excluded = {st.session_state.get("version_cmp1"), st.session_state.get("version_cmp2")} - {None}
                     opts_ref = [v for v in available_versions if v not in excluded]
                     st.selectbox(
-                        "▶ 基准", opts_ref,
+                        "基准", opts_ref,
                         key="version_ref",
                         format_func=lambda v: version_labels[v],
                         help="用作比对基准的版本，必选。所有曲目以此版本的定数为基准进行对比。"
@@ -522,7 +522,7 @@ with st.container(border=True):
                     excluded = {st.session_state.get("version_ref"), st.session_state.get("version_cmp2")} - {None}
                     opts_cmp1 = [None] + [v for v in available_versions if v not in excluded]
                     st.selectbox(
-                        "▷ 对比 1", opts_cmp1,
+                        "对比 1", opts_cmp1,
                         key="version_cmp1",
                         format_func=lambda v: version_labels[v] if v else "— 不对比 —",
                         help="可选，选择第二个版本与基准进行对比。"
@@ -532,7 +532,7 @@ with st.container(border=True):
                     excluded = {st.session_state.get("version_ref"), st.session_state.get("version_cmp1")} - {None}
                     opts_cmp2 = [None] + [v for v in available_versions if v not in excluded]
                     st.selectbox(
-                        "▷ 对比 2", opts_cmp2,
+                        "对比 2", opts_cmp2,
                         key="version_cmp2",
                         format_func=lambda v: version_labels[v] if v else "— 不对比 —",
                         help="可选，选择第三个版本与基准进行对比。"
@@ -590,7 +590,7 @@ with st.container(border=True):
 
             col1, col2 = st.columns(2, vertical_alignment="center")
             with col1:
-                if st.button("生成成绩图底图", help="使用 1920 × 1080 生成", icon="🔄️", width='stretch'):
+                if st.button("生成成绩图底图", help="使用 1920 × 1080 生成", width='stretch'):
                     generate_info_placeholder = st.empty()
                     try:
                         if not os.path.exists(image_path):
@@ -606,7 +606,7 @@ with st.container(border=True):
                             help=f"""
                             {absolute_path}
                             - 图像均以 `clip_id` 命名，如 `Best_1`
-                            """, width='stretch', icon="📂"):
+                            """, width='stretch'):
                     open_file_explorer(absolute_path)
 
             col1, col2 = st.columns([2, 1], vertical_alignment="center")
@@ -614,5 +614,5 @@ with st.container(border=True):
                 st.info("如果已经生成过底图，且无需更新，可以跳过。", icon="ℹ️")
             
             with col2:
-                if st.button("下一步", icon="➡️", width='stretch'):
+                if st.button("下一步", width='stretch'):
                     st.switch_page("st_pages/3_Confirm_Videos.py")

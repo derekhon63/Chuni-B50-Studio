@@ -137,18 +137,18 @@ with st.container(border=True):
         info_col1, info_col2 = st.columns([1.15, .85])
         with info_col1:
             st.metric(
-                label="👤 当前用户",
+                label="当前用户",
                 value=username
             )
         with info_col2:
             st.metric(
-                label="⏰ 存档时间", 
+                label="存档时间",
                 value=save_id
             )
     else:
         st.warning("未索引到存档，请先加载存档数据！", icon="⚠️")
 
-    with st.expander("更换 Best50 存档", icon="💾"):
+    with st.expander("更换 Best50 存档"):
         st.info("""
                 要更换不同用户的存档，请回到存档管理页指定其他用户名
                 - 请确保编辑区域未加载任何数据。
@@ -162,7 +162,7 @@ with st.container(border=True):
                     format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
                 )
             with save_col2:
-                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch', icon="▶️"):
+                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch'):
                     if selected_save_id:
                         st.session_state.save_id = selected_save_id
                         st.session_state.viewing_data_loaded = False
@@ -184,7 +184,7 @@ with st.container(border=True):
 st.divider()
 with st.container(border=True):
     if data_loaded:
-        st.subheader("📊 编辑 Best50 数据")
+        st.subheader("编辑 Best50 数据")
         
         # 初始化会话状态
         if 'editing_data_loaded' not in st.session_state:
@@ -198,14 +198,14 @@ with st.container(border=True):
         col1, col2, col3 = st.columns(3)
         
         if not st.session_state.editing_data_loaded:
-            if st.button("加载数据", width='stretch', type="primary", icon="📥", help="如果您需要修改，请「加载数据」"):
+            if st.button("加载数据", width='stretch', type="primary", help="如果您需要修改，请「加载数据」"):
                 st.session_state.editing_data_loaded = True
                 st.session_state.editing_enabled = False
                 st.session_state.sortable_items = []  # 重置 sortable_items
                 st.rerun()
         else:
             with col1:
-                if st.button("卸载数据", width='stretch', icon="📤", help="如果您已修改完成或不需要修改，请「卸载数据」"):
+                if st.button("卸载数据", width='stretch', help="如果您已修改完成或不需要修改，请「卸载数据」"):
                     st.session_state.editing_data_loaded = False
                     st.session_state.editing_enabled = False
                     # 排序控件也要一起清：只清 sort_signature 的话，sort_field 还留着上次选的字段，
@@ -218,17 +218,17 @@ with st.container(border=True):
         
         with col2:
             if st.session_state.editing_data_loaded and st.session_state.editing_enabled:
-                if st.button("锁定", width='stretch', icon="🔒", help="将表格设置为只读，防止误修改"):
+                if st.button("锁定", width='stretch', help="将表格设置为只读，防止误修改"):
                     st.session_state.editing_enabled = False
                     st.rerun()
             elif st.session_state.editing_data_loaded and not st.session_state.editing_enabled:
-                if st.button("解锁", width='stretch', icon="🔓", help="解除只读状态"):
+                if st.button("解锁", width='stretch', help="解除只读状态"):
                     st.session_state.editing_enabled = True
                     st.rerun()
         
         with col3:
             if st.session_state.editing_data_loaded:
-                if st.button("重新加载", width='stretch', icon="🔄", help="（如果您的数据已更新或显示异常）"):
+                if st.button("重新加载", width='stretch', help="（如果您的数据已更新或显示异常）"):
                     # viewing_b50_data 也一起作废：图页拿它当自己的缓存，留着就还在显示旧内容
                     for k in ['editing_b50_data', 'processed_data', 'viewing_b50_data',
                               'data_editor', 'sort_signature',
@@ -241,10 +241,10 @@ with st.container(border=True):
         if not st.session_state.editing_data_loaded:
             st.info("""
                     「加载数据」以查看和编辑【只读保护数据不被修改】
-                    - 请确定您确实需要修改时「解锁」""", icon="💡")
+                    - 请确定您确实需要修改时「解锁」""")
         
         elif not st.session_state.editing_enabled:
-            st.warning("当前处于只读模式，任何修改（包括排序）需「解锁」后才能保存", icon="🔒")
+            st.warning("当前处于只读模式，任何修改（包括排序）需「解锁」后才能保存")
         
         # 只有在加载了编辑数据时才显示编辑器
         if st.session_state.editing_data_loaded:
@@ -256,7 +256,7 @@ with st.container(border=True):
                 b50_data = st.session_state.editing_b50_data
                 
                 # ========== 排序控制器（结果直接写入存档文件）==========
-                with st.expander("排序设置", expanded=False, icon="↕️"):
+                with st.expander("排序设置", expanded=False):
                     st.info("""
                             列表顺序就是图像与视频的生成顺序（从下到上）。
                             排序会**立即写入存档文件**，只改变本存档内成绩的先后。
@@ -326,10 +326,10 @@ with st.container(border=True):
                         # 拿它自己跟自己比永远相等（旧代码就是这么失效的）。
                         signature = (sort_field, sort_direction, group_by_prefix)
                         if sort_disabled:
-                            st.error("排序设置当前已被禁用，如需修改请「解锁」", icon="🚫")
+                            st.error("排序设置当前已被禁用，如需修改请「解锁」")
                         elif sort_field == "默认（不排序）":
                             st.session_state.sort_signature = signature
-                            st.caption("💡 保持存档文件里的当前顺序（不进行排序）")
+                            st.caption("保持存档文件里的当前顺序（不进行排序）")
                         elif signature != st.session_state.get('sort_signature'):
                             if save_song_data(
                                     sort_b50_rows(b50_data, sort_field, sort_direction == "降序", group_by_prefix),
@@ -342,7 +342,7 @@ with st.container(border=True):
                         else:
                             col_stat1, col_stat2 = st.columns([1, .65], gap="large")
                             with col_stat1:
-                                st.caption(f"💡 存档当前顺序：以 [{sort_field}] 进行 "
+                                st.caption(f"存档当前顺序：以 [{sort_field}] 进行 "
                                            f"{'[前缀分组] ' if group_by_prefix else ''}{sort_direction}")
                             with col_stat2:
                                 if group_by_prefix:
@@ -357,10 +357,10 @@ with st.container(border=True):
                 if sort_method == "手动拖拽" and not st.session_state.editing_enabled:
                     # 这个分支原本不存在：面板要求已解锁，而下面的编辑器只认"预设排序"，
                     # 锁定 + 手动拖拽 两个条件都不成立，整块编辑器就凭空消失了
-                    st.info("拖拽排序属于修改，需要先「解锁」才能使用。", icon="🔒")
+                    st.info("拖拽排序属于修改，需要先「解锁」才能使用。")
                 elif sort_method == "手动拖拽":
                     with st.container(border=True):
-                        st.subheader("🧩 拖拽排序面板", divider="rainbow")
+                        st.subheader("拖拽排序面板", divider="rainbow")
                         
                         st.info("""
                                 **拖拽排序模式**
@@ -457,13 +457,13 @@ with st.container(border=True):
                                 if len(sorted_records) != len(b50_data):
                                     # 有条目没解析回来的话，"应用"就是拿一份少了曲目的列表去覆盖存档
                                     st.error(f"拖拽结果只有 {len(sorted_records)} 条，与存档的 {len(b50_data)} 条对不上，"
-                                             f"已拒绝保存。请点「重置拖拽排序」后重试。", icon="🚫")
+                                             f"已拒绝保存。请点「重置拖拽排序」后重试。")
                                 else:
                                     # 拖拽排序操作按钮
                                     col_drag1, col_drag2 = st.columns([1, 1])
                                     with col_drag1:
                                         if st.button("应用并保存拖拽排序", width='stretch', type="primary", 
-                                                help="将拖拽排序结果应用到数据并保存到文件", icon="💾"):
+                                                help="将拖拽排序结果应用到数据并保存到文件"):
                                             save_song_data(sorted_records, current_paths, "拖拽顺序已保存到文件")
                                             # 现在存档的顺序就是刚拖好的顺序，预设排序那组控件要清回
                                             # "不排序"，否则下次进到这里会拿上次的字段选择把它冲掉
@@ -471,7 +471,7 @@ with st.container(border=True):
                                                 st.session_state.pop(k, None)
                                     
                                     with col_drag2:
-                                        if st.button("🔄 重置拖拽排序", width='stretch',
+                                        if st.button("重置拖拽排序", width='stretch',
                                                    help="放弃本次未保存的拖动，恢复成存档文件里的当前顺序"):
                                             st.session_state.sortable_items = []
                                             st.rerun()
@@ -496,11 +496,11 @@ with st.container(border=True):
                             要编辑数据内容：
                             1. 在上方"排序设置"中选择"预设排序"
                             2. 然后即可在下方编辑数据
-                            """, icon="💡")
+                            """)
                 
                 # ========== 数据编辑器（只在预设排序模式下显示）==========
                 elif sort_method == "预设排序":
-                    with st.expander("编辑您的 Best50 数据", icon="📝"):
+                    with st.expander("编辑您的 Best50 数据"):
                         simple_edit, advanced_edit = st.tabs(["简单编辑", "高级编辑"])
                         with simple_edit:
 
@@ -512,12 +512,12 @@ with st.container(border=True):
                                         "或在「更换 Best50 存档」里选一份有成绩的存档。", icon="ℹ️")
                             else:
                                 # ========== 1. 添加新曲目（简化版）==========
-                                with st.expander("添加新曲目", expanded=False, icon="➕"):
+                                with st.expander("添加新曲目", expanded=False):
                                     songs_db = load_config(music_info_path, use_cache=True)
                                     jp_songs_db = load_config(jp_music_info_path, use_cache=True)
                                     intl_songs_db = _load_optional_json(intl_music_info_path) or []
 
-                                    st.markdown("##### 🎯 从数据库选择曲目")
+                                    st.markdown("##### 从数据库选择曲目")
                                     db_source = st.segmented_control(
                                         "数据源", ["国服", "国际服", "日服"], default="国服", key="add_db_source",
                                         help="从不同服务器的数据库中搜索曲目，查看定数对比", width="stretch",
@@ -706,7 +706,7 @@ with st.container(border=True):
                                             dups = duplicate_clip_ids(current_data + [new_song])
                                             if dups:
                                                 st.error(f"剪辑 ID {'、'.join(dups)} 已被其他曲目占用，"
-                                                         f"换一个未占用的序号再添加。", icon="🚫")
+                                                         f"换一个未占用的序号再添加。")
                                             else:
                                                 current_data.append(new_song)
                                                 save_song_data(
@@ -715,7 +715,7 @@ with st.container(border=True):
                                                 )
                                 
                                 # ========== 2. 修改曲目 ==========
-                                with st.expander("修改曲目", expanded=False, icon="✏️"):
+                                with st.expander("修改曲目", expanded=False):
                                     # 创建曲目选择器
                                     song_options = [f"《{item.get('song_name', '未知')}》 - {item.get('artist', '未知')} (难度：{difficulty_label(item.get('level_index'))})" 
                                                 for item in current_data]
@@ -774,7 +774,7 @@ with st.container(border=True):
 
                                             e_rating = calculate_rating(e_sc, e_lv)
 
-                                            if st.button("💾 保存修改", type="primary", width='stretch', help=f"Rating = **{e_rating:.2f} @ Lv.{e_lv}**",
+                                            if st.button("保存修改", type="primary", width='stretch', help=f"Rating = **{e_rating:.2f} @ Lv.{e_lv}**",
                                                     disabled=not st.session_state.editing_enabled):
                                                 edited_song = {
                                                     "id": selected_song.get("id", 9999),
@@ -795,7 +795,7 @@ with st.container(border=True):
                                                            + current_data[selected_song_idx + 1:])
                                                 dups = duplicate_clip_ids(preview)
                                                 if dups:
-                                                    st.error(f"剪辑 ID {'、'.join(dups)} 与其他曲目重复，请改成一个未占用的。", icon="🚫")
+                                                    st.error(f"剪辑 ID {'、'.join(dups)} 与其他曲目重复，请改成一个未占用的。")
                                                 else:
                                                     current_data[selected_song_idx] = edited_song
                                                     save_song_data(
@@ -806,7 +806,7 @@ with st.container(border=True):
                                         st.info("暂无曲目数据", icon="ℹ️")
 
                                 # ========== 3. 删除曲目 ==========
-                                with st.expander("删除曲目", expanded=False, icon="🗑️"):
+                                with st.expander("删除曲目", expanded=False):
                                     st.warning("删除操作不可撤销，请谨慎操作！", icon="⚠️")
                                     
                                     if song_options:
@@ -829,7 +829,7 @@ with st.container(border=True):
                                             # 删除按钮
                                             col_del_btn1, col_del_btn2, col_del_btn3 = st.columns([1, 2, 1])
                                             with col_del_btn2:
-                                                if st.button("确认删除", icon="🗑️", width='stretch', type="primary", disabled=not st.session_state.editing_enabled):
+                                                if st.button("确认删除", width='stretch', type="primary", disabled=not st.session_state.editing_enabled):
                                                     try:
                                                         # 从后往前删除，避免索引错误
                                                         valid_indices = [idx for idx in selected_delete_indices if 0 <= idx < len(current_data)]
@@ -907,7 +907,7 @@ with st.container(border=True):
                                 calc_btn, confirm, cancel = st.columns(3)
 
                                 with calc_btn:
-                                    if st.button("🧮 自动计算 Rating", width='stretch',
+                                    if st.button("自动计算 Rating", width='stretch',
                                             help="根据每首曲目的「分数」和「等级」重新计算 Rating 值"):
                                         if not edited_data:
                                             st.warning("没有可计算的数据", icon="⚠️")
@@ -927,7 +927,7 @@ with st.container(border=True):
                                             st.rerun()
 
                                 with confirm:
-                                    if st.button("保存修改", width='stretch', type="primary", icon="💾",
+                                    if st.button("保存修改", width='stretch', type="primary",
                                             help="保存表格里的数据，顺序按表格当前显示写入存档文件"):
                                         # 数据类型清理
                                         cleaned_data = []
@@ -947,13 +947,13 @@ with st.container(border=True):
                                         dups = duplicate_clip_ids(cleaned_data)
                                         if dups:
                                             st.error(f"剪辑 ID {'、'.join(dups)} 重复，两条成绩会指向同一张底图。"
-                                                     f"请改掉其中一个再保存。", icon="🚫")
+                                                     f"请改掉其中一个再保存。")
                                         else:
                                             # 保存数据
                                             save_song_data(cleaned_data, current_paths, "数据保存成功！")
                                 
                                 with cancel:
-                                    if st.button("放弃修改", width='stretch', icon="🗑️", 
+                                    if st.button("放弃修改", width='stretch',
                                             help="丢弃表格里尚未保存的改动，重新读取存档文件"):
                                         st.session_state.editing_b50_data = load_config_with_types(current_paths['data_file'])
                                         st.session_state.pop("data_editor", None)
@@ -969,11 +969,11 @@ with st.container(border=True):
 # st.divider()
 col_nav1, col_nav2 = st.columns(2)
 with col_nav1:
-    if st.button("⬅️ 返回首页", width='stretch'):
+    if st.button("返回首页", width='stretch'):
         st.switch_page("st_pages/0_homepage.py")
 
 with col_nav2:
-    if st.button("🎬 继续视频生成", width='stretch'):
+    if st.button("继续视频生成", width='stretch'):
         # 根据当前流程决定跳转到哪个页面
         if st.session_state.get('data_updated_step1', False):
             st.switch_page("st_pages/Generate_Pic_Resources.py")

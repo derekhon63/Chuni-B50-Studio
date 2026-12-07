@@ -49,18 +49,18 @@ with st.container(border=True):
         info_col1, info_col2 = st.columns([1.15, .85])
         with info_col1:
             st.metric(
-                label="👤 当前用户",
+                label="当前用户",
                 value=username
             )
         with info_col2:
             st.metric(
-                label="⏰ 存档时间", 
+                label="存档时间",
                 value=save_id
             )
     else:
         st.warning("未索引到存档，请先加载存档数据！")
 
-    with st.expander("更换 Best50 存档", icon="💾"):
+    with st.expander("更换 Best50 存档"):
         st.info("如果要更换不同用户的存档，请回到存档管理页指定其他用户名。", icon="ℹ️")
         versions = get_user_versions(username)
         if versions:
@@ -71,7 +71,7 @@ with st.container(border=True):
                     format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
                 )
             with save_col2:
-                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch', icon="▶️"):
+                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch'):
                     if selected_save_id:
                         st.session_state.save_id = selected_save_id
                         # 清除旧的匹配状态，强制重新初始化。控件的会话键必须一起清：
@@ -130,7 +130,7 @@ def change_video_page(cur_song_data, cur_p_index):
             label_visibility="collapsed"
         )
 
-        if st.button("更新", key=f"confirm_selected_page_{cur_song_data['clip_id']}", width='stretch', icon="🔄️"):
+        if st.button("更新", key=f"confirm_selected_page_{cur_song_data['clip_id']}", width='stretch'):
             cur_song_data['video_info_match']['p_index'] = selected_p_index
             cur_song_data['video_info_match']['page_count'] = len(page_info)
             save_config(b30_config_file, b30_config)
@@ -159,28 +159,28 @@ def update_match_info(placeholder, video_info, source_desc=None):
         cache_label = (source_desc or {}).get('cache_status_label', '')
 
         st.markdown(
-            f"**📺 视频标题：** {title} &nbsp;&nbsp;|&nbsp;&nbsp; "
-            f"**📡 当前下载源：** `{source_label}` (`{vid_id or '—'}`)"
-            + (f" &nbsp;&nbsp;|&nbsp;&nbsp; **📦 状态：** {cache_label}" if cache_label else "")
+            f"**视频标题：** {title} &nbsp;&nbsp;|&nbsp;&nbsp; "
+            f"**当前下载源：** `{source_label}` (`{vid_id or '—'}`)"
+            + (f" &nbsp;&nbsp;|&nbsp;&nbsp; **状态：** {cache_label}" if cache_label else "")
         )
 
         p_index = video_info.get('p_index', 0)
         info_col1, info_col2, info_col3 = st.columns(3)
         with info_col1:
-            st.markdown(f"**⏱️ 总时长：** {video_info.get('duration', 0)} 秒")
+            st.markdown(f"**总时长：** {video_info.get('duration', 0)} 秒")
         with info_col2:
             if source_type == 'local':
-                st.markdown(f"**🎞️ 本地来源：** `{escape_markdown_text(video_info.get('local_origin') or vid_id)}`")
+                st.markdown(f"**本地来源：** `{escape_markdown_text(video_info.get('local_origin') or vid_id)}`")
             else:
                 page_count = video_info.get('page_count') or 0
-                st.markdown(f"**📑 分P序号：** p{p_index + 1}" + (f" / 共 {page_count} P" if page_count > 1 else ""))
+                st.markdown(f"**分P序号：** p{p_index + 1}" + (f" / 共 {page_count} P" if page_count > 1 else ""))
         with info_col3:
             if source_type == 'local':
                 clip_file = (source_desc or {}).get('clip_file', '')
-                st.markdown(f"**📁 目标文件：** `videos/downloads/{clip_file}`")
+                st.markdown(f"**目标文件：** `videos/downloads/{clip_file}`")
             else:
                 link_url, link_label = video_part_link(video_info)
-                st.markdown(f"**🔗 视频链接：** [{link_label}]({link_url})")
+                st.markdown(f"**视频链接：** [{link_label}]({link_url})")
 
         if source_type == 'bilibili':
             if st.button("修改分P视频", key=f"change_p_{vid_id}", width='stretch'):
@@ -339,7 +339,7 @@ def st_search_all_videos(dl_instance, placeholder, search_wait_time, config_file
 
             for i, song in enumerate(b30_config, 1):
                 if song.get('video_info_match'):
-                    st.write(f"☑️［{i}/{total_songs}］已跳过 →  {song['song_name']}（已有视频信息）")
+                    st.write(f"［{i}/{total_songs}］已跳过 →  {song['song_name']}（已有视频信息）")
                     done_count += 1
                 else:
                     pending.append((i, song))
@@ -357,7 +357,7 @@ def st_search_all_videos(dl_instance, placeholder, search_wait_time, config_file
                                                    f" [{REVERSE_LEVEL_LABELS.get(song['level_index'])}]")
                         _, output_info = search_one_video(dl_instance, song)
                         done_count += 1
-                        st.write(f"🔍［{i}/{total_songs}］{output_info}")
+                        st.write(f"［{i}/{total_songs}］{output_info}")
                         save_config(config_file, b30_config)
                         polite_wait(search_wait_time, True)
                 else:
@@ -378,7 +378,7 @@ def st_search_all_videos(dl_instance, placeholder, search_wait_time, config_file
                             except Exception as exc:
                                 output_info = f"错误：{song['song_name']} 搜索异常 - {exc}"
                             done_count += 1
-                            st.write(f"🔍［{i}/{total_songs}］{output_info}")
+                            st.write(f"［{i}/{total_songs}］{output_info}")
                             save_config(config_file, b30_config)
                             progress_bar.progress(min(done_count / total_songs, 1.0),
                                                   text=f"搜索进度［{done_count}/{total_songs}］ →  {song['song_name']}")
@@ -405,7 +405,7 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
         song = config[current_index]
         
         # 改进的快速跳转UI
-        st.markdown("### 🎵 当前曲目")
+        st.markdown("### 当前曲目")
         # st.warning("如果您不同存档间曲目数量不同，请先回到 Best#1 后再切换存档", icon="⚠️")
         col1, col2 = st.columns([3, 1])
         with col1:
@@ -417,7 +417,7 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
                 label_visibility="collapsed"
             )
         with col2:
-            if st.button("跳转", width='stretch', icon="🚀"):
+            if st.button("跳转", width='stretch'):
                 target_index = record_ids.index(clip_selector)
                 if target_index != current_index:
                     st.session_state.current_index = target_index
@@ -430,11 +430,11 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
         cache_index = load_video_cache_index()
         src_desc = describe_video_source(song, DOWNLOADS_DIR, cache_index)
         st.info(
-            f"**🎯 正在编辑下载源：【{song['clip_id']} · {escape_markdown_text(song['song_name'])} [{diff_lbl}]】**  \n"
-            f"**📡 当前来源：** `{src_desc['source_label']}` (`{src_desc['source_id'] or '—'}`) &nbsp;|&nbsp; "
-            f"**📦 本地状态：** {src_desc['cache_status_label']} &nbsp;|&nbsp; "
-            f"**📁 目标文件：** `{src_desc['clip_file']}` &nbsp;|&nbsp; "
-            f"**⚙️ 全局下载器：** `{downloader_type}`"
+            f"**正在编辑下载源：【{song['clip_id']} · {escape_markdown_text(song['song_name'])} [{diff_lbl}]】**  \n"
+            f"**当前来源：** `{src_desc['source_label']}` (`{src_desc['source_id'] or '—'}`) &nbsp;|&nbsp; "
+            f"**本地状态：** {src_desc['cache_status_label']} &nbsp;|&nbsp; "
+            f"**目标文件：** `{src_desc['clip_file']}` &nbsp;|&nbsp; "
+            f"**全局下载器：** `{downloader_type}`"
         )
 
         match_info_placeholder = st.empty()
@@ -444,7 +444,7 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
             update_match_info(match_info_placeholder, video_info, source_desc=src_desc)
             if src_desc['source_type'] == 'local' and src_desc['cache_status'] == 'local_ok':
                 local_vid_file = os.path.join(DOWNLOADS_DIR, src_desc['clip_file'])
-                with st.expander("🎥 预览当前本地手元影片", expanded=False):
+                with st.expander("预览当前本地手元影片", expanded=False):
                     st.video(local_vid_file)
         else:
             match_info_placeholder.warning("未找到匹配的视频信息，请使用下方的手动搜索或本地手元功能添加视频信息", icon="⚠️")
@@ -453,9 +453,9 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
         st.divider()
         option_col1, option_col2 = st.columns([3, 1], vertical_alignment="center")
         with option_col1:
-            st.markdown("### 🔄 备选视频")
+            st.markdown("### 备选视频")
         with option_col2:
-            if st.button("重新搜索本曲", key=f"research_{song['clip_id']}", width='stretch', icon="🔍",
+            if st.button("重新搜索本曲", key=f"research_{song['clip_id']}", width='stretch',
                          help="按当前抓取设置重搜该曲目；曲名与难度都对得上的才会自动选中，否则只列出候选等你确认"):
                 try:
                     with st.spinner("正在搜索..."):
@@ -472,7 +472,7 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
         if to_match_videos and not current_match:
             reason = (video_match_warning(ranked_candidates[0][1]) if ranked_candidates
                       else '标题未出现曲名，或除曲名外缺少谱面/难度语境')
-            st.caption(f"🔎 已列出 {len(to_match_videos)} 条候选，但未自动匹配（{reason}）："
+            st.caption(f"已列出 {len(to_match_videos)} 条候选，但未自动匹配（{reason}）："
                        f"请在下方选定后点「确认使用此视频」")
         elif len(ranked_candidates) > 1:
             best_score, best_flags, best_video = ranked_candidates[0]
@@ -488,7 +488,7 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
             for i, video in enumerate(to_match_videos):
                 link_url, link_label = video_part_link(video)
                 video_options.append(
-                    f"🎬 {i+1}. {escape_markdown_text(video['title'])} "
+                    f"{i+1}. {escape_markdown_text(video['title'])} "
                     f"({video['duration']}秒) [{link_label}]({link_url})"
                 )
             
@@ -515,7 +515,7 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
 
         # 手动搜索 / 替换下载源区域
         st.divider()
-        st.markdown("### 🔍 手动搜索 / 更换下载源")
+        st.markdown("### 手动搜索 / 更换下载源")
 
         search_url = get_web_search_url(song, downloader_type)
         st.info(
@@ -535,7 +535,7 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
             if search_mode == "本地手元影片":
                 search_platform = "Local"
                 st.markdown("**来源类型**")
-                st.caption("🎥 本机手元影片（直接保存为目标 mp4，不经过平台下载）")
+                st.caption("本机手元影片（直接保存为目标 mp4，不经过平台下载）")
             else:
                 search_platform = st.radio(
                     "选择视频所在的平台",
@@ -628,17 +628,17 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
                 btn_disabled = (handcam_upload is None) and (not (handcam_path or "").strip())
                 btn_label = "使用此手元影片"
                 btn_help = "将上传或指定的本机手元影片设为本曲视频源"
-                btn_icon = "🎥"
+                btn_icon = None
             elif is_list_mode:
                 btn_disabled = not selected_lists
                 btn_label = "执行批量匹配"
                 btn_help = "批量匹配选中的难度等级"
-                btn_icon = "📋"
+                btn_icon = None
             else:
                 btn_disabled = not replace_id
                 btn_label = "替换当前选项"
                 btn_help = "替换当前选项的视频 ID 为输入的 ID"
-                btn_icon = "🔍"
+                btn_icon = None
             search_btn = st.button(btn_label,
                                    help=btn_help,
                                 key=f"search_replace_id_{song['clip_id']}",
@@ -649,14 +649,14 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
         # 导航按钮区域
         col1, col2, col3 = st.columns([1, 1, 1])
         with col1:
-            if st.button("上一个", width='stretch', icon="⏮️"):
+            if st.button("上一个", width='stretch'):
                 if st.session_state.current_index > 0:
                     st.session_state.current_index -= 1
                     st.rerun()
                 else:
                     st.toast("到顶啦！", icon="❗")
         with col2:
-            if st.button("下一个", width='stretch', icon="⏭️"):
+            if st.button("下一个", width='stretch'):
                 if st.session_state.current_index < len(record_ids) - 1:
                     st.session_state.current_index += 1
                     st.rerun()
@@ -664,7 +664,7 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
                     st.toast("到底啦！", icon="❗")
         with col3: 
             # 保存配置按钮
-            if st.button("保存配置", width='stretch', icon="💾"):
+            if st.button("保存配置", width='stretch'):
                 save_config(b30_config_file, b30_config)
                 # 更新匹配状态
                 matched_count, unmatched_count, _ = check_matched_songs(b30_config)
@@ -691,7 +691,7 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
                         st.session_state.matched_count = matched_count
                         st.session_state.unmatched_count = unmatched_count
                         st.success(f"已绑定本地手元影片：{video_info['title']}（{video_info['duration']} 秒）", icon="✅")
-                        st.toast("本地手元影片已保存！", icon="🎥")
+                        st.toast("本地手元影片已保存！")
                         time.sleep(0.6)
                         st.rerun()
                     except Exception as e:
@@ -805,7 +805,7 @@ st.divider()
 fetch_settings = render_fetch_settings(G_config)
 saved_settings = settings_from_config(G_config)
 
-if st.button("保存配置", key="save_fetch_settings", width='stretch', icon="💾"):
+if st.button("保存配置", key="save_fetch_settings", width='stretch'):
     try:
         apply_fetch_settings(G_config, fetch_settings)
         st.session_state.downloader = init_downloader(fetch_settings)
@@ -890,7 +890,7 @@ if update_count > 0 or len(merged_b30_config) != len(old_index):
         st.toast(f"已加载 {downloader_type} 的 Best50 索引，共更新 {update_count} 条数据", icon="✅")
 
 ### 批量搜索（原 Step 2 主操作降级为工具）###
-batch_search_area = st.expander("批量搜索全部未匹配曲目", icon="🔍")
+batch_search_area = st.expander("批量搜索全部未匹配曲目")
 with batch_search_area:
     st.caption("单曲重搜请直接用下方编辑器内的「重新搜索本曲」；这里用于整批补齐还缺视频信息的曲目。")
     st.warning("""
@@ -914,7 +914,7 @@ with batch_search_area:
             help="YouTube 默认 3 路并行；B 站搜索风控较严建议保持 1 路，遇到风控可随时调回 1",
         )
     with sr_col2:
-        start_search_clicked = st.button("开始批量搜索", width='stretch', type="primary", icon="🔍")
+        start_search_clicked = st.button("开始批量搜索", width='stretch', type="primary")
 
     if start_search_clicked:
         try:
@@ -940,7 +940,7 @@ st.session_state.total_songs = len(b30_config)
 if b30_config:
     # 显示进度信息
     progress_text = f"进度: {st.session_state.matched_count}/{st.session_state.total_songs} 首曲目已匹配视频信息"
-    st.info(progress_text, icon="📊")
+    st.info(progress_text)
     
     # 如果有未匹配的歌曲，显示警告
     if st.session_state.unmatched_count > 0:
@@ -993,7 +993,7 @@ if b30_config:
             "确认并开始下载视频",
             disabled=not dl_instance or not has_video_info,
             width='stretch',
-            icon="⏬",
+            
         )
 
     if start_download_clicked:
@@ -1013,14 +1013,14 @@ if b30_config:
 
     # 下一步按钮
     st.markdown("---")
-    if st.button("下一步", disabled=not st.session_state.download_completed, width='stretch', icon="▶️"):
+    if st.button("下一步", disabled=not st.session_state.download_completed, width='stretch'):
         st.switch_page("st_pages/4_Edit_Video_Content.py")
     
     with st.expander("附加设置（搜索数据）", icon="ℹ️"):
-        st.info("可以从其他搜索文件内导入已完成的搜索数据，方法请悬停在操作按钮上查看", icon="💬")
+        st.info("可以从其他搜索文件内导入已完成的搜索数据，方法请悬停在操作按钮上查看")
         col1, col2 = st.columns(2)
         with col1:
-            if st.button("迁移存档搜索数据", width='stretch', icon="📥",
+            if st.button("迁移存档搜索数据", width='stretch',
                             help=f"""
                             请按照以下操作后，再点击此按钮：
                             - 下载其他人的搜索数据（`exported_b30_search_config.json`）
@@ -1042,7 +1042,7 @@ if b30_config:
                     st.error(f"迁移失败：{e}", icon="❌")
         
         with col2:
-            if st.button("导出存档搜索数据", width='stretch', icon="📤",
+            if st.button("导出存档搜索数据", width='stretch',
                             help=f"""
                             导出的搜索数据文件不要改名（`exported_b30_search_config.json`）
                             - 生成器使用此名称进行数据导入
@@ -1063,8 +1063,8 @@ if b30_config:
         # 上一次迁移的结果要能撑过 st.rerun()：否则用户点完按钮只看到 3 秒 toast，
         # 之后"到底导入了几条"无处可查
         if st.session_state.get('migrate_report'):
-            st.info(f"上次迁移结果：{st.session_state.migrate_report}", icon="📥")
-            if st.button("清掉这条结果", key="clear_migrate_report", icon="🧹"):
+            st.info(f"上次迁移结果：{st.session_state.migrate_report}")
+            if st.button("清掉这条结果", key="clear_migrate_report"):
                 del st.session_state.migrate_report
                 st.rerun()
 else:

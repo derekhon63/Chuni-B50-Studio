@@ -72,7 +72,7 @@ def oauth_wait_status(server, name, auth_url, started_at, icon=None):
             _close_oauth_dialog()
         st.info(f"正在等待 {name} 返回授权结果（还剩 {left} 秒）", icon="ℹ️")
         # 不接返回值：点浮窗内的控件本身就触发一次本片段重跑，等于立刻再轮询一次，不用等下一跳
-        st.button("立即刷新状态", width="stretch", icon="🔄️")
+        st.button("立即刷新状态", width="stretch")
     else:
         st.warning(f"超过 {OAuthUtils.OAUTH_WAIT_SECONDS} 秒未收到授权结果，该授权链接已失效。", icon="⚠️")
 
@@ -141,7 +141,7 @@ def open_auth_tab_button(auth_url, label, icon=None, disabled=False):
     )
 
 
-@st.dialog("完成授权", icon="🔑", width="small", dismissible=False)
+@st.dialog("完成授权", width="small", dismissible=False)
 def oauth_auth_dialog(server, name, auth_url, started_at, icon=None):
     """
     授权进行中的浮窗。设为不可手动关闭：点掉浮窗会连带停掉里面的轮询，
@@ -203,7 +203,7 @@ with st.container(border=True):
     )
     
     # 显示"确定"按钮
-    if st.button("确定", width='stretch', icon="✔️"):
+    if st.button("确定", width='stretch'):
         # 留空不再报红：直接落到默认名 "player"，避免第一次打开就被卡住
         input_username = (input_username or "").strip() or "player"
         if input_username:
@@ -398,7 +398,7 @@ def cn_filter_panel(server, name, assets, options, pool_source, best_or_new,
         spec["title_keyword"] = [keyword.strip()]
 
     # --- 更多条件：查分器界面上没有的这些，默认收起来 ---
-    with st.expander("更多条件（查分器界面没有，多为完整历史那一路准备）", icon="⚙️"):
+    with st.expander("更多条件（查分器界面没有，多为完整历史那一路准备）"):
         st.caption("落雪 / 水鱼的筛选面板都提供不到这些条件；标灰的是该数据源根本不返回这个字段。")
         row = st.columns(2)
         with row[0]:
@@ -521,7 +521,7 @@ def cn_pool_preview(server, name, best_or_new, pool_source, panel, assets, can_f
 
     col_btn, col_hint = st.columns([0.3, 0.7], vertical_alignment="center")
     with col_btn:
-        if st.button("重新拉取候选池" if cache else "拉取候选池", icon="🔎", width="stretch",
+        if st.button("重新拉取候选池" if cache else "拉取候选池", width="stretch",
                      disabled=not can_fetch):
             with st.spinner(f"正在向{name}拉取未筛选的成绩…"):
                 raw, error = fetch_cn_pool_raw(server, pool_source)
@@ -609,7 +609,7 @@ def _discard_save_dir(save_paths):
         try:
             import shutil
             shutil.rmtree(save_dir)
-            st.toast("已删除本次获取的存档文件夹", icon="🗑️")
+            st.toast("已删除本次获取的存档文件夹")
         except Exception as rm_error:
             print(f"删除存档文件夹失败: {rm_error}")
 
@@ -658,7 +658,7 @@ def update_b50(update_function, local_username, save_paths, query_param):
         st.error(f"没有成绩满足这些条件：{e}\n\n"
                  f"- 可以先「拉取候选池」看看实际有哪些成绩，再放宽条件\n"
                  f"- 提示「因缺信息被排除」的条目，通常是曲库落后于线上，等曲库自动补齐（或到首页强制更新一次）即可",
-                 icon="🔍")
+                 )
         return None
 
     except Exception as e:
@@ -701,7 +701,7 @@ def delete_save_data(username, save_id):
                """, icon="⚠️")
     col1, col2 = st.columns(2)
     with col1:
-        if st.button("是的！我要删除它！", icon="✔️", width='stretch'):
+        if st.button("是的！我要删除它！", width='stretch'):
             # 迭代地删除文件夹version_dir下的所有文件和子文件夹
             for root, dirs, files in os.walk(version_dir, topdown=False):
                 for name in files:
@@ -712,7 +712,7 @@ def delete_save_data(username, save_id):
             st.toast(f"已删除存档【{username} - {save_id}】", icon="✅")
             st.rerun()
     with col2:
-        if st.button("不了，也许哪天会用？", icon="✖️", width='stretch'):
+        if st.button("不了，也许哪天会用？", width='stretch'):
             st.rerun()
 
 def load_user_info(username):
@@ -747,7 +747,7 @@ if st.session_state.get('config_saved', False):
             )
             col1, col2, col3 = st.columns(3, gap="small")
             with col1:
-                if st.button("加载此存档", icon="▶️", width='stretch'):
+                if st.button("加载此存档", width='stretch'):
                     if selected_save_id:
                         st.session_state.save_id = selected_save_id
                         if load_user_info(username):
@@ -762,14 +762,14 @@ if st.session_state.get('config_saved', False):
                         st.error("未指定有效的存档路径！", icon="❌")
             with col2:
                 version_dir = get_user_version_dir(username, selected_save_id)
-                if st.button("打开文件夹", icon="📂", help=version_dir, width='stretch'):
+                if st.button("打开文件夹", help=version_dir, width='stretch'):
                     if os.path.exists(version_dir):
                         absolute_path = os.path.abspath(version_dir)
                     else:
                         absolute_path = os.path.abspath(os.path.dirname(version_dir))
                     open_file_explorer(absolute_path)
             with col3:
-                if st.button("删除存档", icon="🗑️", width='stretch'):
+                if st.button("删除存档", width='stretch'):
                     delete_save_data(username, selected_save_id)
 
     else:
@@ -804,7 +804,7 @@ if st.session_state.get('config_saved', False):
         )
 
         if selected_region is None:
-            st.info("请先在上方选择区服（国服 / 国际服 / 日服），再创建 Best50 存档。", icon="👆")
+            st.info("请先在上方选择区服（国服 / 国际服 / 日服），再创建 Best50 存档。")
         elif selected_region in ("INT", "JP"):
             region_name = "国际服" if selected_region == "INT" else "日服"
             st.subheader(f"{region_name} · 上传 CHUNITHM-NET 导出的 JSON 建档", divider="gray")
@@ -837,7 +837,7 @@ if st.session_state.get('config_saved', False):
                         if converted["best"]:
                             raw_data = converted
                             st.info(f"已按所选区服（{selected_region}）定数与版本划分："
-                                    f"Best30 {len(converted['best'])} 首，New20 {len(converted['new'])} 首。", icon="🔢")
+                                    f"Best30 {len(converted['best'])} 首，New20 {len(converted['new'])} 首。")
                         else:
                             st.warning("抓包档里没有可用的成绩记录，请确认脚本跑在成绩页。", icon="⚠️")
 
@@ -909,7 +909,7 @@ if st.session_state.get('config_saved', False):
                     save_id = os.path.basename(save_dir)
                     
                     with intr_act_col2:
-                        if st.button("解析并创建存档", use_container_width=True, icon="🔄", disabled=not metadata_status):
+                        if st.button("解析并创建存档", use_container_width=True, disabled=not metadata_status):
                             try:
                                 os.makedirs(save_dir, exist_ok=True)
                                 st.session_state.save_id = save_id
@@ -972,15 +972,15 @@ if st.session_state.get('config_saved', False):
             oauth_col1, oauth_col2 = st.columns([0.68, 0.32], vertical_alignment="center")
             with oauth_col1:
                 if authorized:
-                    st.success(f"✅ 已授权{provider['name']}账号，数据走官方 OAuth 接口（令牌过期自动续期）", icon="🔓")
+                    st.success(f"✅ 已授权{provider['name']}账号，数据走官方 OAuth 接口（令牌过期自动续期）")
                 else:
                     st.warning(f"尚未授权{provider['name']}账号，请先完成授权再获取数据。", icon="⚠️")
             with oauth_col2:
                 if authorized:
-                    if st.button("断开连接", icon="🚪", width="stretch",
+                    if st.button("断开连接", width="stretch",
                                  help=f"仅删除本地的{provider['name']}令牌（断开连接）。如需彻底撤销授权，请到{provider['name']}官网账号设置中管理已授权应用。"):
                         provider["clear_token"]()
-                        st.toast(f"已断开{provider['name']}授权连接。彻底撤销授权请前往{provider['name']}官网账号设置。", icon="🔌")
+                        st.toast(f"已断开{provider['name']}授权连接。彻底撤销授权请前往{provider['name']}官网账号设置。")
                         st.rerun()
                 elif st.button(f"授权{provider['name']}账号", icon=provider["icon"], width="stretch"):
                     # 起本地回环监听并生成 PKCE 参数；回调由监听线程完成换票，本页面不跳转
@@ -1031,7 +1031,7 @@ if st.session_state.get('config_saved', False):
             assets = cn_filter_assets(provider["server"]) if metadata_status else None
             options = cn_filter_options(provider["server"], assets) if assets else None
 
-            with st.expander("筛选条件（仅在本次建存档时生效）", icon="🔎"):
+            with st.expander("筛选条件（仅在本次建存档时生效）"):
                 st.caption("筛完的结果直接固化进这份存档，之后不再有重筛入口——要换条件就再建一份。")
                 panel = cn_filter_panel(provider["server"], provider["name"], assets, options,
                                         pool_source, best_or_new, grouped, flat_cap)
@@ -1058,7 +1058,7 @@ if st.session_state.get('config_saved', False):
             if reuse_cache and cached_raw is not None:
                 data_params["raw"] = cached_raw
 
-            if st.button("获取数据", icon="🔻", width='stretch',
+            if st.button("获取数据", width='stretch',
                          disabled=not metadata_status or not authorized):
                 try:
                     fetch_and_create_save(username, data_params)
@@ -1072,7 +1072,7 @@ if st.session_state.get('config_saved', False):
                 st.markdown("或者，您也可以")
 
             with col2:
-                if st.button("新建空白存档", key="int_create_new_save", icon="📄", width='stretch', disabled=not metadata_status,
+                if st.button("新建空白存档", key="int_create_new_save", width='stretch', disabled=not metadata_status,
                              help="您的包体（目前）未拥有谱面数据，请回到首页下载！" if not metadata_status else "如果您目前没有可用于生成存档的数据，可生成空白存档（作为占位）"):
                     current_paths = get_data_paths(username, timestamp=None)
                     save_dir = os.path.dirname(current_paths['data_file'])
@@ -1119,7 +1119,7 @@ if st.session_state.get('config_saved', False):
             st.write("确认数据无误后，前往下一步准备生成底图。")
         
         with col2:
-            if st.button("下一步", icon="➡️", help="您需要获取谱面数据后才能继续，因为您的存档依靠此数据生成" if not metadata_status else "", width='stretch', disabled=not metadata_status):
+            if st.button("下一步", help="您需要获取谱面数据后才能继续，因为您的存档依靠此数据生成" if not metadata_status else "", width='stretch', disabled=not metadata_status):
                 st.switch_page("st_pages/Generate_Pic_Resources.py")
 else:
-    st.info("在上面的框里确认一下存档名，点「确定」就能继续。", icon="👆")
+    st.info("在上面的框里确认一下存档名，点「确定」就能继续。")

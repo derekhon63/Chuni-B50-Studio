@@ -1218,7 +1218,7 @@ def streamlit_login_bilibili(credential_path="cred_datas/bilibili_cred.pkl"):
     
     session = st.session_state.bilibili_login_session
     
-    with st.expander("Bilibili 扫码登录", expanded=False, icon="📱"):
+    with st.expander("Bilibili 扫码登录", expanded=False):
         # 显示二维码
         qr_placeholder = st.empty()
         status_placeholder = st.empty()
@@ -1236,7 +1236,7 @@ def streamlit_login_bilibili(credential_path="cred_datas/bilibili_cred.pkl"):
         
         # 检查登录状态
         state, message = session.check_state()
-        status_placeholder.info(message, icon="📱")
+        status_placeholder.info(message)
         
         if state == 'success':
             # 登录成功

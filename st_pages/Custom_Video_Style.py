@@ -12,7 +12,7 @@ st.set_page_config(
 
 G_config = read_global_config()  # 读取全局配置
 
-st.title("🎨 自定义视频样式")
+st.title("自定义视频样式")
 
 ### Savefile Management - Start ###
 if "username" in st.session_state:
@@ -45,19 +45,19 @@ with st.container(border=True):
         info_col1, info_col2 = st.columns([1.15, .85])
         with info_col1:
             st.metric(
-                label="👤 当前用户",
+                label="当前用户",
                 value=username
             )
         with info_col2:
             st.metric(
-                label="⏰ 存档时间", 
+                label="存档时间",
                 value=save_id
             )
             
     else:
         st.warning("未索引到存档，请先加载存档数据！", icon="⚠️")
 
-    with st.expander("更换 Best50 存档", icon="💾"):
+    with st.expander("更换 Best50 存档"):
         st.info("如果要更换不同用户的存档，请回到存档管理页指定其他用户名。", icon="ℹ️")
         versions = get_user_versions(username)
         if versions:
@@ -69,7 +69,7 @@ with st.container(border=True):
                     format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
                 )
             with save_col2:
-                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch', icon="▶️"):
+                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch'):
                     if selected_save_id:
                         st.session_state.save_id = selected_save_id
                         st.rerun()
@@ -278,14 +278,14 @@ with preset_col2:
 with preset_col3:
     if has_style:
         if is_custom:
-            st.button("自定义模板", icon="🎨", width="stretch", disabled=True,
+            st.button("自定义模板", width="stretch", disabled=True,
                       help="当前已处于自定义模式（可编辑）")
         else:
-            if st.button("删除模板", icon="🗑️", width="stretch",
+            if st.button("删除模板", width="stretch",
                          help="删除存档内的样式文件，回到未应用模板状态"):
                 _delete_style_file()
     else:
-        if st.button("自定义模板", icon="🎨", width="stretch",
+        if st.button("自定义模板", width="stretch",
                      help="将所选模板复制到存档并开放编辑功能"):
             _apply_preset_theme(template_choice, customize=True)
 
@@ -299,8 +299,8 @@ if os.path.exists(custom_dir):
     custom_col1, custom_col2 = st.columns(2)
     with custom_col1:
         # 背景素材上传区域（用于替换曲目背景图和难度框图像）
-        with st.expander("前景素材", icon="🖼️"):
-                tab_bg, tab_frames = st.tabs(["🎨 谱面确认框架", "🖼️ 难度框"])
+        with st.expander("前景素材"):
+                tab_bg, tab_frames = st.tabs(["谱面确认框架", "难度框"])
                 with tab_bg:
                     if themes in ("default", "custom_default"):
                         st.info("上传谱面确认框架（.png，分辨率 1920 × 1080）")
@@ -333,7 +333,7 @@ if os.path.exists(custom_dir):
                             with bg_col1:
                                 st.success(f"✅ 图片已更新为：{st.session_state.bg_image_upload_info['name']}")
                             with bg_col2:
-                                if st.button("上传新图片", key="upload_new_bg_image", icon="📤", width='stretch'):
+                                if st.button("上传新图片", key="upload_new_bg_image", width='stretch'):
                                     st.session_state.bg_image_upload_info = None
                                     # 清掉上传控件残留的旧文件，避免弹回旧确认卡
                                     st.session_state.pop("bg_image_uploader", None)
@@ -341,7 +341,7 @@ if os.path.exists(custom_dir):
                             with bg_col3:
                                 # 只有存在备份文件时才显示还原按钮
                                 if has_bg_image_backup:
-                                    if st.button("还原图片", key="restore_bg_image", icon="🔄️", width='stretch'):
+                                    if st.button("还原图片", key="restore_bg_image", width='stretch'):
                                         try:
                                             # 还原操作：用备份文件替换当前文件
                                             if current_bg_image_path:
@@ -357,7 +357,7 @@ if os.path.exists(custom_dir):
                                         except Exception as e:
                                             st.error(f"还原失败：{str(e)}", icon="❌")
                                 else:
-                                    st.button("还原背景图片", key="restore_bg_image_disabled", icon="🔄️", 
+                                    st.button("还原背景图片", key="restore_bg_image_disabled",
                                             width='stretch', disabled=True, 
                                             help="没有找到原始备份文件")
                         else:
@@ -373,8 +373,8 @@ if os.path.exists(custom_dir):
                                     st.write("**上传文件信息**")
                                     col1, col2 = st.columns(2)
                                     with col1:
-                                        st.write(f"📁 文件名：{bg_image_file.name}")
-                                        st.write(f"📊 大小：{bg_image_file.size / (1024 * 1024):.2f} MB")
+                                        st.write(f"文件名：{bg_image_file.name}")
+                                        st.write(f"大小：{bg_image_file.size / (1024 * 1024):.2f} MB")
                                     
                                     with col2:
                                         confirm_col1, confirm_col2 = st.columns(2)
@@ -497,7 +497,7 @@ if os.path.exists(custom_dir):
                         with frame_col1:
                             st.success(f"{frame_levels[selected_level]} 边框已更新为：{st.session_state[frame_state_key]['name']}", icon="✅")
                         with frame_col2:
-                            if st.button("上传新边框", key=f"upload_new_frame_{selected_level}", icon="📤", width='stretch'):
+                            if st.button("上传新边框", key=f"upload_new_frame_{selected_level}", width='stretch'):
                                 st.session_state[frame_state_key] = None
                                 # 清掉上传控件残留的旧文件，避免弹回旧确认卡
                                 st.session_state.pop(f"frame_uploader_{selected_level}", None)
@@ -505,7 +505,7 @@ if os.path.exists(custom_dir):
                         with frame_col3:
                             # 只有存在备份文件时才显示还原按钮
                             if has_frame_backup:
-                                if st.button("还原边框图片", key=f"restore_frame_{selected_level}", icon="🔄️", width='stretch'):
+                                if st.button("还原边框图片", key=f"restore_frame_{selected_level}", width='stretch'):
                                     try:
                                         # 还原操作：用备份文件替换当前文件
                                         if current_frame_path:
@@ -521,7 +521,7 @@ if os.path.exists(custom_dir):
                                     except Exception as e:
                                         st.error(f"还原失败：{str(e)}", icon="❌")
                             else:
-                                st.button("还原边框图片", key=f"restore_frame_{selected_level}_disabled", icon="🔄️", 
+                                st.button("还原边框图片", key=f"restore_frame_{selected_level}_disabled",
                                         width='stretch', disabled=True, 
                                         help="没有找到原始备份文件")
                     else:
@@ -538,8 +538,8 @@ if os.path.exists(custom_dir):
                                 st.write("**上传文件信息**")
                                 col1, col2 = st.columns(2)
                                 with col1:
-                                    st.write(f"📁 文件名：{frame_file.name}")
-                                    st.write(f"📊 大小：{frame_file.size / 1024:.2f} KB")
+                                    st.write(f"文件名：{frame_file.name}")
+                                    st.write(f"大小：{frame_file.size / 1024:.2f} KB")
                                 
                                 with col2:
                                     confirm_col1, confirm_col2 = st.columns(2)
@@ -574,8 +574,8 @@ if os.path.exists(custom_dir):
 
     with custom_col2:
         # 背景素材上传区域（用于替换）
-        with st.expander("背景素材", icon="🪟"):
-            tab_video, tab_audio = st.tabs(["🎬 背景视频", "🎵 背景音乐"])
+        with st.expander("背景素材"):
+            tab_video, tab_audio = st.tabs(["背景视频", "背景音乐"])
             # 添加悬停效果CSS（和上面共用）
             with tab_video:
                 st.info("上传视频背景素材（.mp4，分辨率推荐 1080p）", icon="ℹ️")
@@ -625,7 +625,7 @@ if os.path.exists(custom_dir):
                     with bg_col1:
                         st.success(f"✅ 视频已更新为：{st.session_state.video_upload_info['name']}")
                     with bg_col2:
-                        if st.button("上传新视频", key="upload_new_video", icon="📤", width='stretch'):
+                        if st.button("上传新视频", key="upload_new_video", width='stretch'):
                             st.session_state.video_upload_info = None
                             # 清掉上传控件残留的旧文件，避免弹回旧确认卡
                             st.session_state.pop("bg_video_uploader", None)
@@ -633,7 +633,7 @@ if os.path.exists(custom_dir):
                     with bg_col3:
                         # 只有存在备份文件时才显示还原按钮
                         if has_video_backup:
-                            if st.button("还原背景素材", key="restore_video", icon="🔄️", width='stretch'):
+                            if st.button("还原背景素材", key="restore_video", width='stretch'):
                                 try:
                                     # 还原操作：用备份文件替换当前文件
                                     if current_video_path:
@@ -649,7 +649,7 @@ if os.path.exists(custom_dir):
                                 except Exception as e:
                                     st.error(f"还原失败：{str(e)}", icon="❌")
                         else:
-                            st.button("还原背景素材", key="restore_video_disabled", icon="🔄️", 
+                            st.button("还原背景素材", key="restore_video_disabled",
                                     width='stretch', disabled=True, 
                                     help="没有找到原始备份文件")
                 else:
@@ -667,8 +667,8 @@ if os.path.exists(custom_dir):
                             st.write("**上传文件信息**")
                             col1, col2 = st.columns(2)
                             with col1:
-                                st.write(f"📁 文件名：{video_file.name}")
-                                st.write(f"📊 大小：{video_file.size / (1024 * 1024):.2f} MB")
+                                st.write(f"文件名：{video_file.name}")
+                                st.write(f"大小：{video_file.size / (1024 * 1024):.2f} MB")
                             
                             with col2:
                                 confirm_col1, confirm_col2 = st.columns(2)
@@ -745,7 +745,7 @@ if os.path.exists(custom_dir):
                     with bgm_col1:
                         st.success(f"✅ 音频已更新为：{st.session_state.audio_upload_info['name']}")
                     with bgm_col2:
-                        if st.button("上传新音频", key="upload_new_audio", icon="📤", width='stretch'):
+                        if st.button("上传新音频", key="upload_new_audio", width='stretch'):
                             st.session_state.audio_upload_info = None
                             # 清掉上传控件残留的旧文件，避免弹回旧确认卡
                             st.session_state.pop("bgm_audio_uploader", None)
@@ -753,7 +753,7 @@ if os.path.exists(custom_dir):
                     with bgm_col3:
                         # 只有存在备份文件时才显示还原按钮
                         if has_audio_backup:
-                            if st.button("还原背景音乐", key="restore_audio", icon="🔄️", width='stretch', help="如果自动还原失败，请手动复制 bgm_bak.mp4 修改为 bgm.mp4 还原"):
+                            if st.button("还原背景音乐", key="restore_audio", width='stretch', help="如果自动还原失败，请手动复制 bgm_bak.mp4 修改为 bgm.mp4 还原"):
                                 try:
                                     # 还原操作
                                     if current_audio_path:
@@ -769,7 +769,7 @@ if os.path.exists(custom_dir):
                                 except Exception as e:
                                     st.error(f"还原失败：{str(e)}", icon="❌")
                         else:
-                            st.button("还原背景音乐", key="restore_audio_disabled", icon="🔄️", 
+                            st.button("还原背景音乐", key="restore_audio_disabled",
                                     width='stretch', disabled=True,
                                     help="没有找到原始备份文件")
                 else:
@@ -787,8 +787,8 @@ if os.path.exists(custom_dir):
                             st.write("**上传文件信息**")
                             col1, col2 = st.columns(2)
                             with col1:
-                                st.write(f"📁 文件名：{audio_file.name}")
-                                st.write(f"📊 大小：{audio_file.size / (1024 * 1024):.2f} MB")
+                                st.write(f"文件名：{audio_file.name}")
+                                st.write(f"大小：{audio_file.size / (1024 * 1024):.2f} MB")
                             
                             with col2:
                                 confirm_col1, confirm_col2 = st.columns(2)
@@ -1057,7 +1057,7 @@ def render_simple_config(data, config_type, display_names, columns_per_row=4, se
 
 if os.path.exists(current_paths['custom_style']):
     # 在调用时指定要解析的标签和名称映射
-    with st.expander("画面参数", icon="📝"):
+    with st.expander("画面参数"):
         # 定义名称映射
         image_name_mapping = {
             "frame": "难度边框",
@@ -1117,7 +1117,7 @@ if os.path.exists(current_paths['custom_style']):
         
     col1, col2, col3, col4 = st.columns(4, vertical_alignment="center")
     with col1:
-        if st.button("保存所有修改", icon="💾", width='stretch', disabled=sel_preset_style != "自定义"):
+        if st.button("保存所有修改", width='stretch', disabled=sel_preset_style != "自定义"):
             try:
                 # 保存新配置
                 save_config(custom_dir, custom_data)
@@ -1129,7 +1129,7 @@ if os.path.exists(current_paths['custom_style']):
                 st.error(f"保存失败：{str(e)}", icon="❌")
 
     with col2:
-        if st.button("清除配置数据", icon="🔄", width='stretch', help="将删除您的 customization.json 文件"):
+        if st.button("清除配置数据", width='stretch', help="将删除您的 customization.json 文件"):
             os.remove(current_paths['custom_style'])
             # 重置模式标记，避免下次进入仍停留在"自定义"状态
             st.session_state.preset_style = "default"
@@ -1137,7 +1137,7 @@ if os.path.exists(current_paths['custom_style']):
             time.sleep(3)
             st.rerun()
     with col3:
-        if st.button("刷新坐标数据", width='stretch', icon="🔄"):
+        if st.button("刷新坐标数据", width='stretch'):
             try:
                 # 1. 清理所有相关的 session_state 键（这些是输入框存储的值）
                 keys_to_clear = []
@@ -1173,7 +1173,7 @@ if os.path.exists(current_paths['custom_style']):
                 st.error(f"刷新失败：{str(e)}", icon="❌")
         
     with col4:
-        preview_btn = st.button("生成预览图", type="primary", help="⚠️ 修改配置后，需要先保存，再重新生成 Best50 图像才能看到效果", width='stretch', icon="🖼️")
+        preview_btn = st.button("生成预览图", type="primary", help="⚠️ 修改配置后，需要先保存，再重新生成 Best50 图像才能看到效果", width='stretch')
 
         # test_str = """
         # 啊🤪～啊🤪～啊咦😬啊咦😬啊→啊↑啊↓😨啊😰～嗯💥哎哎🤗哎哦哎嗯😋～哦哎🥳爱爱爱爱爱😍
@@ -1213,11 +1213,11 @@ st.info("""
 # st.divider()
 col_nav1, col_nav2 = st.columns(2)
 with col_nav1:
-    if st.button("⬅️ 返回首页", width='stretch'):
+    if st.button("返回首页", width='stretch'):
         st.switch_page("st_pages/0_homepage.py")
 
 with col_nav2:
-    if st.button("🎬 继续视频生成", width='stretch'):
+    if st.button("继续视频生成", width='stretch'):
         # 根据当前流程决定跳转到哪个页面
         if st.session_state.get('data_updated_step1', False):
             st.switch_page("st_pages/Generate_Pic_Resources.py")
