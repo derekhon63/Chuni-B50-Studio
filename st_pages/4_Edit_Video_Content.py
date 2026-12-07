@@ -8,6 +8,7 @@ from utils.PageUtils import read_save_meta
 from utils.CommentEditorUI import render_nle_comment_tab, render_nle_style_tab
 from utils.NleTimelineComponent import render_nle_timeline
 from utils.ProgramMonitorComponent import compose_program_frame, render_program_monitor
+from utils.NlePlayerComponent import build_player_payload, render_nle_player
 from utils.TimelineUtils import (
     ensure_oped_sections,
     apply_oped_markers,
@@ -395,6 +396,16 @@ if video_config:
         st.session_state.current_index = 0
     if 'editor_selection' not in st.session_state:
         st.session_state.editor_selection = ("main", st.session_state.current_index)
+
+    # 播放器方向鍵要求「上一個／下一個片段」：元件 action 觸發的重跑裡直接改
+    # editor_selection 會被 Streamlit 的 widget 狀態同步沖回原值（實測 probe 保留、
+    # editor_selection 卻回到舊值），所以改成先記一個 pending 索引，下一趟開頭再套用。
+    _nav_pending = st.session_state.pop("_nle_nav_pending", None)
+    if _nav_pending is not None:
+        _main_list = video_config.get("main") or []
+        _nav_i = max(0, min(int(_nav_pending), max(0, len(_main_list) - 1)))
+        st.session_state.editor_selection = ("main", _nav_i)
+        st.session_state.current_index = _nav_i
 
     sel_sec, sel_idx = st.session_state.editor_selection
     if sel_sec not in ("intro", "main", "ending"):
@@ -1044,8 +1055,36 @@ if video_config:
                     )
                 cur_s_preview = int(st.session_state[range_key][0])
 
-                # 顶部 PR 监视器选段列
-                mh1, mh2 = st.columns([1.8, 1.2], vertical_alignment="center")
+                # 顶部 PR 监视器选段列：片段跳转／檔案操作／快速時長收進「⋯」，
+                # 監視器下方只留 播放 / 入點 / 出點（依使用者要求）
+                def _set_quick_dur(dur_sec: int):
+                    cur_s = int(st.session_state[range_key][0])
+                    new_e = min(video_duration, cur_s + dur_sec)
+                    if new_e <= cur_s:
+                        cur_s = max(0, new_e - dur_sec)
+                    st.session_state[range_key] = (cur_s, new_e)
+
+                def _goto_clip(delta: int):
+                    new_i = max(0, min(sel_idx + delta, len(video_config["main"]) - 1))
+                    if new_i == sel_idx:
+                        return
+                    _save_all_and_apply(video_config)
+                    st.session_state["_nle_nav_pending"] = int(new_i)
+                    st.rerun()
+
+                @st.dialog("删除视频确认")
+                def _delete_video_dialog():
+                    st.warning("真的要删除这个本地视频文件吗？此操作不可撤销！", icon="⚠️")
+                    st.success(f"目标文件：`{os.path.basename(video_path)}`")
+                    if st.button("确定删除", key=f"confirm_del_vid_{sel_idx}", width="stretch"):
+                        try:
+                            os.remove(video_path)
+                            st.toast("本地视频已删除！", icon="✅")
+                            st.rerun()
+                        except Exception:
+                            st.error(f"删除失败：{traceback.format_exc()}")
+
+                mh1, mh2, mh3 = st.columns([1.62, 1.3, 0.4], vertical_alignment="center")
                 with mh1:
                     st.markdown(f"**`{active_item.get('clip_id')}` · {active_item.get('song_name', '')}** `[{diff_lbl}]`")
                 with mh2:
@@ -1064,37 +1103,58 @@ if video_config:
                         st.session_state.current_index = picked
                         st.session_state.editor_selection = ("main", picked)
                         st.rerun()
+                with mh3:
+                    with st.popover("⋯", width="stretch", help="片段跳转、打开目录、删除视频、快速时长"):
+                        pn1, pn2 = st.columns(2, gap="small")
+                        with pn1:
+                            if st.button("上一段", key="mon_prev_main", width="stretch",
+                                         disabled=(sel_idx == 0)):
+                                _goto_clip(-1)
+                        with pn2:
+                            if st.button("下一段", key="mon_next_main", width="stretch",
+                                         disabled=(sel_idx >= len(video_config["main"]) - 1)):
+                                _goto_clip(1)
+                        st.caption("快速设定本段时长")
+                        qcols = st.columns(4, gap="small")
+                        for qc, d_sec in zip(qcols, (8, 10, 12, 15)):
+                            with qc:
+                                st.button(f"{d_sec}s", key=f"qdur_{d_sec}_{sel_idx}", width="stretch",
+                                          on_click=_set_quick_dur, args=(d_sec,))
+                        vid_dir = os.path.abspath(os.path.dirname(video_path)) if video_path else os.path.abspath(video_download_path)
+                        if st.button("打开影片目录", key="mon_open_dir", width="stretch"):
+                            open_file_explorer(vid_dir)
+                        if st.button("删除本地视频", key="mon_del_vid", width="stretch",
+                                     disabled=not has_vid):
+                            _delete_video_dialog()
 
                 tab_prog, tab_src = st.tabs([
                     f"Program: 合成预览 ({active_item.get('clip_id')})",
                     f"Source: {os.path.basename(video_path) if video_path else '原素材'}",
                 ])
                 with tab_prog:
-                    base_jpeg, _, _ = compose_program_frame(
-                        active_item,
-                        "main",
-                        style_cfg,
-                        active_text_val,
-                        preview_sec=cur_s_preview,
+                    # Program 監視器＝播放器：靜止時顯示當前片段合成畫面（影片幀＋成績底圖＋文字＋貼圖），
+                    # 中央 ▶ 只播本段；頁面下方「播放全序列」跨片段連播。圖層座標與出片參數同一套。
+                    autoplay_cmd = st.session_state.pop("_nle_autoplay", None)
+                    player_payload = build_player_payload(
+                        video_config, "main", sel_idx, style_cfg, autoplay=autoplay_cmd
                     )
-                    pm_action = render_program_monitor(
-                        base_jpeg,
-                        active_item.get("overlay_images") or [],
-                        selected_overlay_id=st.session_state.get("selected_overlay_id"),
-                        key="chugen_prog_mon",
-                    )
-                    if pm_action:
-                        pm_type = pm_action.get("type")
-                        if pm_type == "select_overlay":
-                            st.session_state["selected_overlay_id"] = pm_action.get("id")
+                    paction = render_nle_player(player_payload, key="chugen_nle_player")
+                    if paction:
+                        pa_type = paction.get("type")
+                        if pa_type == "select_step":
+                            delta = int(paction.get("delta") or 0)
+                            if delta:
+                                _goto_clip(delta)
+                        elif pa_type == "select_overlay":
+                            st.session_state["selected_overlay_id"] = paction.get("id")
                             st.rerun()
-                        elif pm_type == "update_overlay":
-                            tid = pm_action.get("id")
+                        elif pa_type == "update_overlay":
+                            tid = paction.get("id")
                             for ov in active_item.get("overlay_images") or []:
                                 if str(ov.get("id")) == str(tid):
-                                    ov["x"] = float(pm_action.get("x", ov.get("x", 0.5)))
-                                    ov["y"] = float(pm_action.get("y", ov.get("y", 0.5)))
-                                    ov["scale"] = float(pm_action.get("scale", ov.get("scale", 0.25)))
+                                    ov["x"] = float(paction.get("x", ov.get("x", 0.5)))
+                                    ov["y"] = float(paction.get("y", ov.get("y", 0.5)))
+                                    ov["scale"] = float(paction.get("scale", ov.get("scale", 0.25)))
                                     break
                             st.session_state["selected_overlay_id"] = tid
                             _save_all_and_apply(video_config)
@@ -1113,13 +1173,16 @@ if video_config:
                         else:
                             st.info("暂无成绩底图")
 
-                # 紧凑 PR 走带与裁剪栏
-                def _set_quick_dur(dur_sec: int):
-                    cur_s = int(st.session_state[range_key][0])
-                    new_e = min(video_duration, cur_s + dur_sec)
-                    if new_e <= cur_s:
-                        cur_s = max(0, new_e - dur_sec)
-                    st.session_state[range_key] = (cur_s, new_e)
+                # 緊湊走帶：只留 播放全序列 / 入點 / 出點（其餘操作收進上方「⋯」）
+                nc1, nc2 = st.columns([1.05, 2.95], vertical_alignment="center")
+                with nc1:
+                    if st.button("播放全序列", key=f"play_all_{sel_idx}", type="primary", width="stretch",
+                                 help="從當前片段開始，跨片段連續播放到序列尾；要停就按空白鍵"):
+                        _save_all_and_apply(video_config)
+                        st.session_state["_nle_autoplay"] = {"mode": "sequence", "nonce": time.time()}
+                        st.rerun()
+                with nc2:
+                    st.caption(f"片段 {sel_idx + 1}/{len(video_config['main'])} · 中央 ▶ 播本段 · 空白/←→ 快捷鍵")
 
                 trim_s, trim_e = st.slider(
                     "入点 In ～ 出点 Out（秒）",
@@ -1134,55 +1197,6 @@ if video_config:
                 active_item["start"] = int(trim_s)
                 active_item["end"] = int(trim_e)
                 active_item["duration"] = max(1, int(trim_e - trim_s))
-
-                @st.dialog("删除视频确认")
-                def _delete_video_dialog():
-                    st.warning("真的要删除这个本地视频文件吗？此操作不可撤销！", icon="⚠️")
-                    st.success(f"目标文件：`{os.path.basename(video_path)}`")
-                    if st.button("确定删除", key=f"confirm_del_vid_{sel_idx}", width="stretch"):
-                        try:
-                            os.remove(video_path)
-                            st.toast("本地视频已删除！", icon="✅")
-                            st.rerun()
-                        except Exception:
-                            st.error(f"删除失败：{traceback.format_exc()}")
-
-                tc1, tc2, tc3, tc4, tc5, tc6, tc7, tc8, tc9 = st.columns(
-                    [1.55, 0.48, 0.48, 0.56, 0.56, 0.56, 0.56, 0.48, 0.48],
-                    vertical_alignment="center",
-                )
-                with tc1:
-                    st.caption(f"`{trim_s//60:02d}:{trim_s%60:02d}` ~ `{trim_e//60:02d}:{trim_e%60:02d}` (**{active_item['duration']}s**)")
-                with tc2:
-                    if st.button("|◀", key="mon_prev_main", type="tertiary", help="上一段", width="stretch", disabled=(sel_idx == 0)):
-                        _save_all_and_apply(video_config)
-                        st.session_state.current_index = sel_idx - 1
-                        st.session_state.editor_selection = ("main", sel_idx - 1)
-                        st.rerun()
-                with tc3:
-                    if st.button("|", key="mon_next_main", type="tertiary", help="下一段", width="stretch", disabled=(sel_idx >= len(video_config["main"]) - 1)):
-                        _save_all_and_apply(video_config)
-                        st.session_state.current_index = sel_idx + 1
-                        st.session_state.editor_selection = ("main", sel_idx + 1)
-                        st.rerun()
-                for col, d_sec in zip((tc4, tc5, tc6, tc7), (8, 10, 12, 15)):
-                    with col:
-                        st.button(
-                            f"{d_sec}s",
-                            key=f"qdur_{d_sec}_{sel_idx}",
-                            type="tertiary",
-                            help=f"快速设为 {d_sec} 秒",
-                            width="stretch",
-                            on_click=_set_quick_dur,
-                            args=(d_sec,),
-                        )
-                with tc8:
-                    vid_dir = os.path.abspath(os.path.dirname(video_path)) if video_path else os.path.abspath(video_download_path)
-                    if st.button("▤", key="mon_open_dir", type="tertiary", help=f"打开目录 {vid_dir}", width="stretch"):
-                        open_file_explorer(vid_dir)
-                with tc9:
-                    if st.button("✕", key="mon_del_vid", type="tertiary", help="删除本地视频文件", width="stretch", disabled=not has_vid):
-                        _delete_video_dialog()
             else:
                 sec_title = "片头" if sel_sec == "intro" else "片尾"
                 apply_oped_markers(active_item)
