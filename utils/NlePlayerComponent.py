@@ -662,6 +662,7 @@ export default function(component) {
 
   function stopPlayback(seekToIn) {
     S.playing = false;
+    S.escapeOut = false;
     if (S.raf) { cancelAnimationFrame(S.raf); S.raf = null; }
     if (S.timer) { clearTimeout(S.timer); S.timer = null; }
     try { video.pause(); } catch (e) {}
@@ -685,6 +686,7 @@ export default function(component) {
     opts = opts || {};
     cur = i;
     S.cur = i;
+    S.escapeOut = false;
     applyLayout(clip);
     renderLayers(clip);
     setHud(clip, Number(clip.in || 0));
@@ -716,12 +718,12 @@ export default function(component) {
 
   function resumeTime(clip) {
     if (!isVideoClip(clip)) return Number(clip.in || 0);
-    const t = Number(video.currentTime || 0);
+    const dur = Number(video.duration || 0);
+    const raw = Number(video.currentTime || 0);
+    const t = dur > 0 ? clamp(raw, 0, Math.max(0, dur - 0.05)) : raw;
     const inS = Number(clip.in || 0);
-    const outS = Number(clip.out || (inS + playDur(clip)));
-    // 播放頭在入出點之外時，直接跳到最接近的入／出點再播（使用者要求）
+    // 入點之前 → 跳到入點；出點之外不貼齊，照目前位置播到影片本身結束
     if (t < inS) return inS;
-    if (t > outS) return outS;
     return t;
   }
 
@@ -756,7 +758,11 @@ export default function(component) {
       if (el >= playDur(clip)) { advance(); return; }
     } else {
       const t = Number(video.currentTime || 0);
-      if (t >= outS - 0.05) { advance(); return; }
+      const dur = Number(video.duration || 0);
+      const hardEnd = dur > 0 ? dur - 0.05 : outS;
+      // 正常情況播到出點停；若是在出點之外起播（escapeOut），一路播到影片本身結束
+      const limit = S.escapeOut ? hardEnd : (outS - 0.05);
+      if (t >= limit) { advance(); return; }
       setHud(clip, Math.max(inS, t));
       updateScrub();
       pushPlayhead(false);
@@ -768,10 +774,15 @@ export default function(component) {
     const clip = currentClip();
     if (!clip) { stopPlayback(false); return; }
     if (S.mode === 'sequence' && S.cur < clips.length - 1) {
-      applyClip(S.cur + 1, { play: true });
-    } else {
-      stopPlayback(true);
+      const nextIdx = S.cur + 1;
+      S.escapeOut = false;
+      applyClip(nextIdx, { play: true });
+      // 通知 Python：右側檢視器跟著正在播的片段走（標題/標題列不再跟畫面不一致）
+      const nc = clipAt(nextIdx);
+      if (nc) emit({ type: 'sync_clip', section: nc.section || 'main', idx: Number(nc.idx ?? 0) });
+      return;
     }
+    stopPlayback(true);
   }
 
   function startPlayback() {
@@ -814,20 +825,19 @@ export default function(component) {
       const t = Number(video.currentTime || 0);
       const inS = Number(clip.in || 0);
       const outS = Number(clip.out || (inS + playDur(clip)));
-      // 播放頭在入出點之外：先貼到最接近的入／出點；貼到出點就不再啟動本段播放，
-      // 但如果是「全序列」模式，出點之後自然要接下一段（PR 的連播手感）。
-      if (t > outS - 0.05) {
-        seekLocal(outS);
-        stopPlayback(false);
-        if (mode === 'sequence' && S.cur < clips.length - 1) {
-          S.mode = 'sequence';
-          applyClip(S.cur + 1, { play: true });
-          return;
-        }
-        setTip('播放头在出点之外，已跳到出点');
-        return;
+      if (t < inS - 0.05) {
+        // 入點之前 → 跳到入點再播
+        S.escapeOut = false;
+        seekLocal(inS);
+      } else if (t >= outS - 0.05) {
+        // 出點之後 → 不貼齊，直接播到影片本身結束（使用者要求）
+        S.escapeOut = true;
+        setTip('播放头在出点之外：将播到视频结尾');
+      } else {
+        S.escapeOut = false;
       }
-      if (t < inS - 0.05) seekLocal(inS);
+    } else {
+      S.escapeOut = false;
     }
     S.mode = mode || 'clip';
     startPlayback();
@@ -942,7 +952,12 @@ export default function(component) {
     setHud(clip, clipTime());
     updateScrub();
     pushPlayhead(true);
-    if (S.playing && !S.raf) S.raf = requestAnimationFrame(tick);
+    // 跨片段同步會讓 Streamlit 重跑一次（右側檢視器跟上）；重跑後影片可能被重置，
+    // 這裡自動續播，避免全序列連播在每段交界停住。
+    if (S.playing) {
+      if (video.paused) { startPlayback(); return; }
+      if (!S.raf) S.raf = requestAnimationFrame(tick);
+    }
   }
 
   // 影片載入後才知道實際長度，用來校正播放條

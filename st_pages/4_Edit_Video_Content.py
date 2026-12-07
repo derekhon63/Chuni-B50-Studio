@@ -402,10 +402,17 @@ if video_config:
     # editor_selection 卻回到舊值），所以改成先記一個 pending 索引，下一趟開頭再套用。
     _nav_pending = st.session_state.pop("_nle_nav_pending", None)
     if _nav_pending is not None:
-        _main_list = video_config.get("main") or []
-        _nav_i = max(0, min(int(_nav_pending), max(0, len(_main_list) - 1)))
-        st.session_state.editor_selection = ("main", _nav_i)
-        st.session_state.current_index = _nav_i
+        if isinstance(_nav_pending, (list, tuple)) and len(_nav_pending) == 2:
+            _p_sec, _p_idx = str(_nav_pending[0]), int(_nav_pending[1])
+        else:
+            _p_sec, _p_idx = "main", int(_nav_pending)
+        if _p_sec not in ("intro", "main", "ending"):
+            _p_sec, _p_idx = "main", 0
+        _p_list = video_config.get(_p_sec) or []
+        _p_idx = max(0, min(_p_idx, max(0, len(_p_list) - 1)))
+        st.session_state.editor_selection = (_p_sec, _p_idx)
+        if _p_sec == "main":
+            st.session_state.current_index = _p_idx
 
     sel_sec, sel_idx = st.session_state.editor_selection
     if sel_sec not in ("intro", "main", "ending"):
@@ -624,10 +631,10 @@ if video_config:
         s_col1, s_col2, s_col4, s_col5 = st.columns([2.6, 0.7, 0.7, 0.9], vertical_alignment="center")
         with s_col1:
             st.markdown(
-                f"**序列：** 片头 `{summary['intro_count']}` ｜ 曲目 `{summary['main_count']}` ｜ 片尾 `{summary['ending_count']}`"
+                f"**序列：** 片头 {summary['intro_count']} ｜ 曲目 {summary['main_count']} ｜ 片尾 {summary['ending_count']}"
             )
         with s_col2:
-            st.markdown(f"**** `{tot_min:02d}:{tot_sec:02d}`")
+            st.markdown(f"**总长** {tot_min:02d}:{tot_sec:02d}")
         with s_col4:
             if st.button("保存", key="timeline_save_all", type="primary", width="stretch"):
                 _save_all_and_apply(video_config)
@@ -725,7 +732,6 @@ if video_config:
                         )
 
                     # PS 式图片图层管理（位于文本前方，支持在左侧监视器直接拖曳移动）
-                    st.divider()
                     ov_list = active_item.setdefault("overlay_images", [])
                     ov_up_key = f"ov_up_{key_prefix}"
                     uploaded_ov = st.file_uploader(
@@ -1132,6 +1138,12 @@ if video_config:
                             delta = int(paction.get("delta") or 0)
                             if delta:
                                 _goto_clip(delta)
+                        elif pa_type == "sync_clip":
+                            # 全序列播放跨到下一段時，右側檢視器／標題跟著正在播的片段走
+                            _sync_sec = str(paction.get("section") or "main")
+                            _sync_idx = int(paction.get("idx") or 0)
+                            st.session_state["_nle_nav_pending"] = (_sync_sec, _sync_idx)
+                            st.rerun()
                         elif pa_type == "set_trim":
                             which = str(paction.get("which") or "")
                             t = float(paction.get("time") or 0)
