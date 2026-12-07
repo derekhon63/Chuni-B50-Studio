@@ -562,89 +562,122 @@ def quad_progress_dialog():
     两条渲染路径（页 6 的经典路 / Quadrants 实验路）共用这一个浮窗——它们现在
     都跑在同一个常驻工作线程里，状态统一走 RENDER_STATUS。
 
-    进度更新采用 **整页每秒重跑** 模型：每趟渲染一次状态快照，running 时
-    sleep(1) 后 st.rerun()（app scope）。之所以不用 fragment 自重跑——
-    st.rerun(scope="fragment") 只在 fragment rerun 中合法，而本浮窗是页面
-    主脚本（full-app rerun）调用的，第一趟就会抛 StreamlitAPIException，
-    这正是此前「看不到取消按钮」的原因。整页重跑的附带好处：按钮点击在
-    下一趟开头被处理（on_click → cancel_render），取消延迟 ≤1s；页面很轻
-    （配置有缓存），每秒重跑无感。
+    进度刷新走 @st.fragment(run_every=1)：每秒只重跑浮窗里的进度区，页面其他
+    部分原地不动。早先用的是「每秒整页重跑」，整页元素（组件、表格、iframe、
+    浮窗本身）每秒重建一次，视觉上就是整页不停跳出跳入；fragment 把重绘范围
+    收窄到这一块，浮窗不再闪、页面也不跳。取消按钮的 on_click 在下一趟
+    fragment 重跑前被处理（→ cancel_render），延迟 ≤1s。
+
+    终态（完成 / 已取消 / 失败）停留 _terminal_hold_seconds() 秒展示结果，
+    然后由 fragment 自己清标记并触发整页重跑，浮窗随之关闭。
     """
-    s = RENDER_STATUS.snapshot()
-    st.caption(f"任务 {s['job_id'][:12] or '…'} · 后端 {_backend_label(s['backend'])} · "
-               "渲染在常驻工作线程执行；本浮窗期间页面已锁定，"
-               "刷新不会中断渲染，重新进入会自动接续进度。")
+    _term_since_key = "_render_dialog_terminal_since"
+    _term_toast_key = "_render_dialog_terminal_toast"
 
-    running = RENDER_STATUS.running
-    if running:
-        # 同上：经典路只有段级进度，total_frames 恒为 0，不能让百分比算式把它当必要条件
-        # （实测浮窗整场停在「总体 0.0%」「当前片段 0/0 帧」，像卡住一样）
-        overall_pct = s['clip_idx'] / s['total_clips'] if s['total_clips'] else 0.0
-        if s['total_clips'] and s['total_frames']:
-            overall_pct = (s['clip_idx'] + s['frame'] / s['total_frames']) / s['total_clips']
-        clip_pct = (s['frame'] / s['total_frames'] if s['total_frames'] else 0.0)
-        st.progress(min(max(overall_pct, 0.0), 1.0),
-                    text=f"总体 {overall_pct:.1%} · [{s['clip_idx'] + 1}/{s['total_clips']}] {s['phase']}")
-        if s['total_frames']:
-            st.progress(min(max(clip_pct, 0.0), 1.0),
-                        text=f"当前片段 {clip_pct:.1%} · {s['clip_name']} · "
-                             f"{s['frame']}/{s['total_frames']} 帧")
-        else:
-            # CPU 逐段编码没有逐帧回调：这条不画假进度条，只报在渲哪一段
-            st.text(f"当前片段：{s['clip_name']}（CPU 逐段编码，完成一段才推进）")
+    def _elapsed_seconds(f: dict) -> int:
+        return max(0, int(f['end_ts'] - f['start_ts']))
 
-    # 取消按钮：按用户要求固定在浮窗最下面；on_click 回调在下一趟整页重跑
-    # 开头被处理（≤1s），cancel_render 只终止本 job 登记的子进程，不按名称查杀。
-    def _cancel_current_job():
-        cancel_render(RENDER_STATUS.snapshot()['job_id'])
-
-    if running:
-        st.button("取消当前任务", key="quad_cancel", type="secondary",
-                  width='stretch', on_click=_cancel_current_job,
-                  disabled=s['cancel_requested'],
-                  help="终止当前渲染任务：仅结束本任务登记的 ffmpeg 子进程，不影响其他程序")
-        if s['cancel_requested']:
-            st.warning("正在取消：已向当前任务登记的子进程发送终止信号…")
-        time.sleep(1)
-        st.rerun()  # 整页重跑：接续进度 + 处理排队的取消点击（app scope 在此合法）
-
-    # —— 运行结束：终态展示，停留片刻后浮窗自动关闭 ——
-    _final = RENDER_STATUS.snapshot()
-    if _final['phase'] == '完成':
-        _elapsed = max(_final['end_ts'] - _final['start_ts'], 0)
-        _mins, _secs = divmod(int(_elapsed), 60)
-        st.progress(1.0, text=f"渲染完成（后端 {_backend_label(_final['backend'])}），耗时 {_mins} 分 {_secs} 秒")
-        print(f"[Quad] 渲染完成，后端={_final['backend']}，总耗时 {_mins} 分 {_secs} 秒")
+    def _nothing_rendered(f: dict) -> bool:
         # 秒级「完成」= 没有片段需要渲染（片段文件都已存在且未勾选强制重渲）。
-        # 必须明确说明原因：否则浮窗一闪就关，看起来就像状态窗口坏了。
-        _note = _final.get('note') or ''
-        _nothing = _note.startswith("未渲染任何片段") or _elapsed < 3
-        if _nothing:
-            st.warning(_note or (f"任务在 {_secs} 秒内结束，没有片段需要渲染。"
-                                 "如需重新渲染，请勾选「强制重新渲染」。"), icon="⚠️")
-            st.toast("没有片段需要渲染（详见浮窗说明）", icon="⚠️")
-        else:
-            if _note:
-                st.caption(f"片段结果：{_note}")
-            st.toast(f"渲染完成（后端 {_backend_label(_final['backend'])}）！", icon="✅")
-        time.sleep(6 if _nothing else 2)   # 无片段可渲时多停几秒，让原因能看清
-    elif _final['phase'] == '已取消':
-        st.warning(f"任务已取消：{_final['error'] or '用户请求取消'}。已渲染的片段保留，"
-                   "重新点击渲染会跳过已完成部分续做。")
-        time.sleep(2)
-    elif _final['phase'] == '失败':
-        st.error(f"渲染失败：{_final['error'] or '详见控制台'}", icon="❌")
-        # 浮窗一关就没了，而失败原因必须留到用户回来看：worker 线程不能直接写
-        # st.session_state，所以在这里（页面线程）把快照里的错误转存一份
-        if _final['error']:
-            st.session_state.render_error = _final['error']
-        time.sleep(10)
-    # 浮窗对 RENDER_STATUS 只读——running 的生命周期归工作线程，这里绝不复位。
-    # 收尾：清掉打开标记再整页重跑，下一趟入口不再调用本浮窗 → 模态关闭。
-    # 三分终态展示完落到这里；phase 处于未知中间态（既非 running 也非终态，
-    # 如 worker 刚复位的空窗）也在此立即收口，避免模态无出口地卡死。
-    st.session_state.quad_show_task = False
-    st.rerun()  # 整页重跑：标记已清，浮窗不再被调用（app scope 在此合法）
+        return (str(f.get('note') or '').startswith("未渲染任何片段")) or _elapsed_seconds(f) < 3
+
+    def _terminal_hold_seconds(f: dict) -> float:
+        # 没有片段可渲或是失败时多停几秒，让原因能看清
+        if f['phase'] == '完成':
+            return 6.0 if _nothing_rendered(f) else 2.5
+        if f['phase'] == '失败':
+            return 8.0
+        return 2.5
+
+    @st.fragment(run_every=1.0)
+    def _progress_body() -> None:
+        # 浮窗打开期间浏览器标签页标题跟着进度走（与页面顶部 quad_status_header 同写法）
+        quad_status_header()
+
+        s = RENDER_STATUS.snapshot()
+        st.caption(f"任务 {s['job_id'][:12] or '…'} · 后端 {_backend_label(s['backend'])} · "
+                   "渲染在常驻工作线程执行；本浮窗期间页面已锁定，"
+                   "刷新不会中断渲染，重新进入会自动接续进度。")
+
+        running = RENDER_STATUS.running
+        if running:
+            st.session_state.pop(_term_since_key, None)
+            st.session_state.pop(_term_toast_key, None)
+            # 同上：经典路只有段级进度，total_frames 恒为 0，不能让百分比算式把它当必要条件
+            # （实测浮窗整场停在「总体 0.0%」「当前片段 0/0 帧」，像卡住一样）
+            overall_pct = s['clip_idx'] / s['total_clips'] if s['total_clips'] else 0.0
+            if s['total_clips'] and s['total_frames']:
+                overall_pct = (s['clip_idx'] + s['frame'] / s['total_frames']) / s['total_clips']
+            clip_pct = (s['frame'] / s['total_frames'] if s['total_frames'] else 0.0)
+            st.progress(min(max(overall_pct, 0.0), 1.0),
+                        text=f"总体 {overall_pct:.1%} · [{s['clip_idx'] + 1}/{s['total_clips']}] {s['phase']}")
+            if s['total_frames']:
+                st.progress(min(max(clip_pct, 0.0), 1.0),
+                            text=f"当前片段 {clip_pct:.1%} · {s['clip_name']} · "
+                                 f"{s['frame']}/{s['total_frames']} 帧")
+            else:
+                # CPU 逐段编码没有逐帧回调：这条不画假进度条，只报在渲哪一段
+                st.text(f"当前片段：{s['clip_name']}（CPU 逐段编码，完成一段才推进）")
+
+            # 取消按钮：按用户要求固定在浮窗最下面；on_click 在下一趟 fragment 重跑前处理
+            def _cancel_current_job():
+                cancel_render(RENDER_STATUS.snapshot()['job_id'])
+
+            st.button("取消当前任务", key="quad_cancel", type="secondary",
+                      width='stretch', on_click=_cancel_current_job,
+                      disabled=s['cancel_requested'],
+                      help="终止当前渲染任务：仅结束本任务登记的 ffmpeg 子进程，不影响其他程序")
+            if s['cancel_requested']:
+                st.warning("正在取消：已向当前任务登记的子进程发送终止信号…")
+            return  # 靠 fragment 每秒自重跑接续进度，不再 sleep(1) + 整页重跑
+
+        # —— 运行结束：终态展示，停留片刻后浮窗自动关闭 ——
+        _now = time.time()
+        if _term_since_key not in st.session_state:
+            st.session_state[_term_since_key] = _now
+        _left = max(0.0, _terminal_hold_seconds(s) - (_now - st.session_state[_term_since_key]))
+        _first_terminal_tick = _term_toast_key not in st.session_state
+        st.session_state[_term_toast_key] = True
+
+        if s['phase'] == '完成':
+            _mins, _secs = divmod(_elapsed_seconds(s), 60)
+            st.progress(1.0, text=f"渲染完成（后端 {_backend_label(s['backend'])}），耗时 {_mins} 分 {_secs} 秒")
+            if _first_terminal_tick:
+                print(f"[Quad] 渲染完成，后端={s['backend']}，总耗时 {_mins} 分 {_secs} 秒")
+            # 秒级「完成」= 没有片段需要渲染；必须明确说明原因，否则浮窗一闪就关，
+            # 看起来就像状态窗口坏了。
+            _note = s.get('note') or ''
+            if _nothing_rendered(s):
+                st.warning(_note or (f"任务在 {_secs} 秒内结束，没有片段需要渲染。"
+                                     "如需重新渲染，请勾选「强制重新渲染」。"), icon="⚠️")
+                if _first_terminal_tick:
+                    st.toast("没有片段需要渲染（详见浮窗说明）", icon="⚠️")
+            else:
+                if _note:
+                    st.caption(f"片段结果：{_note}")
+                if _first_terminal_tick:
+                    st.toast(f"渲染完成（后端 {_backend_label(s['backend'])}）！", icon="✅")
+        elif s['phase'] == '已取消':
+            st.warning(f"任务已取消：{s['error'] or '用户请求取消'}。已渲染的片段保留，"
+                       "重新点击渲染会跳过已完成部分续做。")
+        elif s['phase'] == '失败':
+            st.error(f"渲染失败：{s['error'] or '详见控制台'}", icon="❌")
+            # 浮窗一关就没了，而失败原因必须留到用户回来看：worker 线程不能直接写
+            # st.session_state，所以在这里（页面线程）把快照里的错误转存一份
+            if s['error']:
+                st.session_state.render_error = s['error']
+
+        st.caption(f"{max(1, int(round(_left)))} 秒后自动关闭浮窗")
+        if _left <= 0:
+            # 浮窗对 RENDER_STATUS 只读——running 的生命周期归工作线程，这里绝不复位。
+            # 收尾：清掉标记再整页重跑，下一趟入口不再调用本浮窗 → 模态关闭。
+            # （整页重跑之前只有这一小段：进度区由 fragment 自己收口，页面此前没重绘过。）
+            st.session_state.pop(_term_since_key, None)
+            st.session_state.pop(_term_toast_key, None)
+            st.session_state.quad_show_task = False
+            st.rerun(scope="app")
+
+    _progress_body()
 
 
 # 打开任务浮窗的两个入口：① 页首「打开渲染任务浮窗」按钮；② 提交成功后的

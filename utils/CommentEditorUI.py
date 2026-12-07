@@ -142,7 +142,8 @@ def _init_style_session(item: dict, key_prefix: str, default_font_size: int) -> 
 
 
 def _render_toolbar(text_key: str, key_prefix: str, default_font_size: int) -> None:
-    tb_cols = st.columns([0.52, 0.52, 0.52, 0.52, 0.58, 0.58, 0.52, 0.52, 0.62, 3.8], gap="small")
+    # 颜色按钮要容得下「颜色 + 折叠箭头」；以前给 0.62 单位（约 30px），标题被挤成「颜」
+    tb_cols = st.columns([0.52, 0.52, 0.52, 0.52, 0.58, 0.58, 0.52, 0.52, 1.6, 2.8], gap="small")
     toolbar_specs = [
         ("B", "**粗体文字**", False, "粗体 **...**"),
         ("I", "*斜体文字*", False, "斜体 *...*"),
