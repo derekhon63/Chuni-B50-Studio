@@ -138,16 +138,26 @@ def _render_rich_text_editor(
     height: int,
     help_text: Optional[str],
     default_font_size: int,
+    key_prefix: str = "",
     initial_text: Optional[str] = None,
     sync_item: bool = True,
 ) -> str:
     """掛載所見即所得富文本編輯器，並把值同步回 session_state 與 item["text"]。
 
-    簽名/回傳值與舊的 text_area 版本一致（回傳目前文字），呼叫端不需改動。
+    工具列右側的片段樣式控制（字體/字號/主色/描邊/對齊）回寫時，同步 *_sty_* session
+    state 與 item["text_style"]，讓預設 chips／套用到全部／預覽都共用同一份狀態。
     """
     if text_key not in st.session_state:
         st.session_state[text_key] = item.get("text", "") if initial_text is None else initial_text
-    text_val = _mount_rich_text_editor(
+    style_now = None
+    default_font_name = ""
+    if key_prefix:
+        fonts, default_font_name = _init_style_session(item, key_prefix, default_font_size)
+        style_now = _style_from_session(key_prefix, default_font_size)
+    else:
+        fonts = list_available_fonts(FONTS_DIR)
+        default_font_name = os.path.basename(ui_font_path)
+    text_val, style_act = _mount_rich_text_editor(
         str(st.session_state.get(text_key) or ""),
         key=text_key,
         label=label,
@@ -155,11 +165,27 @@ def _render_rich_text_editor(
         placeholder=placeholder,
         min_height=height,
         base_font_size=default_font_size,
+        current_style=style_now,
+        font_options=fonts,
     )
     st.session_state[text_key] = text_val
     if sync_item:
         item["text"] = text_val
+    if style_act and key_prefix:
+        _write_style_to_session(key_prefix, style_act)
+        _commit_style(item, dict(style_act), default_font_name, default_font_size)
     return text_val
+
+
+def _write_style_to_session(key_prefix: str, style: dict) -> None:
+    st.session_state[f"{key_prefix}_sty_font"] = str(style.get("font_name") or st.session_state.get(f"{key_prefix}_sty_font") or "")
+    st.session_state[f"{key_prefix}_sty_size"] = int(style.get("font_size") or st.session_state.get(f"{key_prefix}_sty_size") or 26)
+    st.session_state[f"{key_prefix}_sty_color"] = str(style.get("color") or "#FFFFFF")
+    st.session_state[f"{key_prefix}_sty_stroke_en"] = bool(style.get("stroke_enable", True))
+    st.session_state[f"{key_prefix}_sty_stroke_col"] = str(style.get("stroke_color") or "#111827")
+    st.session_state[f"{key_prefix}_sty_stroke_w"] = int(style.get("stroke_width", 2))
+    st.session_state[f"{key_prefix}_sty_lspace"] = int(style.get("line_spacing", 8))
+    st.session_state[f"{key_prefix}_sty_align"] = str(style.get("horizontal_align") or "left")
 
 
 def _commit_style(item: dict, style: dict, default_font_name: str, default_font_size: int) -> dict:
@@ -191,6 +217,11 @@ def _style_from_session(key_prefix: str, default_font_size: int) -> dict:
         "line_spacing": int(st.session_state.get(f"{key_prefix}_sty_lspace", 8)),
         "horizontal_align": str(st.session_state.get(f"{key_prefix}_sty_align") or "left"),
     }
+
+
+def get_current_style(key_prefix: str, default_font_size: int = 26) -> dict:
+    """外部（例如「套用到全部曲目」按鈕）讀取目前片段樣式。"""
+    return _style_from_session(key_prefix, default_font_size)
 
 
 def _render_presets_row(item: dict, key_prefix: str, default_font_size: int) -> None:
@@ -397,10 +428,8 @@ def render_nle_comment_tab(
     sync_item_text: bool = True,
     show_live_preview: bool = True,
 ) -> str:
-    """NLE 检视器分頁1：样式快捷列 + 内置工具栏的所見即所得富文本编辑框。"""
+    """NLE 检视器分頁1：工具栏内建样式控制（字体/字号/主色/描边/对齐）+ 富文本编辑框。"""
     _init_style_session(item, key_prefix, default_font_size)
-    # 原本在「樣式」分頁的設定搬到這裡，改字時不用切分頁
-    _render_compact_style_bar(item, key_prefix, default_font_size)
     text_val = _render_rich_text_editor(
         item,
         text_key,
@@ -409,6 +438,7 @@ def render_nle_comment_tab(
         height,
         help_text,
         default_font_size,
+        key_prefix=key_prefix,
         initial_text=initial_text,
         sync_item=sync_item_text,
     )
@@ -426,10 +456,10 @@ def render_nle_style_tab(
     show_live_preview: bool = True,
     preview_text: Optional[str] = None,
 ) -> dict:
-    """NLE 检视器分頁2：預設樣式 chips + 套用到全部（字體/字號/描邊等設定已移到評論分頁）。"""
+    """NLE 检视器分頁2：預設樣式 chips + 套用到全部（沙盒頁面以外仍可沿用）。"""
     _init_style_session(item, key_prefix, default_font_size)
     _render_presets_row(item, key_prefix, default_font_size)
-    st.caption("字体、字号、主文字色、描边与对齐已移到「评论 & 贴图」分页、评论输入框上方。")
+    st.caption("字体、字重、颜色、字号与描边都在「评论 & 贴图」分页的评论输入框工具栏里。")
     new_style = _style_from_session(key_prefix, default_font_size)
     if on_apply_all is not None:
         if st.button("将此样式套用到全部曲目", key=f"{key_prefix}_apply_all_btn", width="stretch"):
@@ -452,7 +482,7 @@ def render_rich_comment_editor(
     help_text: Optional[str] = None,
     on_apply_all: Optional[Callable[[dict], None]] = None,
 ) -> str:
-    """渲染富文本编辑框、单片段样式编辑器与自动实时预览。"""
+    """渲染富文本编辑框（工具栏内建字體/字重/顏色）、预设样式与自动实时预览。"""
     text_val = _render_rich_text_editor(
         item,
         text_key,
@@ -461,10 +491,14 @@ def render_rich_comment_editor(
         height,
         help_text,
         default_font_size,
+        key_prefix=key_prefix,
     )
 
-    with st.expander("评论样式编辑器（预设 / 字体 / 字号 / 描边 / 对齐）", expanded=False):
-        _render_style_controls(item, key_prefix, default_font_size, on_apply_all=on_apply_all)
+    with st.expander("预设样式", expanded=False):
+        _render_presets_row(item, key_prefix, default_font_size)
+        if on_apply_all is not None:
+            if st.button("将此样式套用到全部曲目", key=f"{key_prefix}_apply_all_btn", width="stretch"):
+                on_apply_all(dict(_style_from_session(key_prefix, default_font_size)))
 
     _render_live_preview_block(item, text_val, key_prefix, default_width, default_font_size, "live_preview")
     return text_val

@@ -726,7 +726,7 @@ if video_config:
                             placeholder="填写 Best50 评论，例如：**手感极佳** / <color:#ff6699>15.1 必推</color>",
                             default_width=default_w,
                             default_font_size=default_fs,
-                            height=270,
+                            height=320,
                             sync_item_text=True,
                             show_live_preview=False,
                         )
