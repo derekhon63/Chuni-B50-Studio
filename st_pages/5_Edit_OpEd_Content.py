@@ -43,7 +43,13 @@ def edit_context_widget(name, config, config_file_path):
     with container:
         # 为每个元素创建编辑组件
         for idx, item in enumerate(items):
-            with st.expander(f"{name} 展示：第 {idx + 1} 页", expanded=True, icon="|◀" if name == "intro" else "▶|"):
+            # icon 只接受單一 emoji 或 Material 圖示短碼；先前改成純文字箭頭（|◀ / ▶|）
+            # 會讓 st.expander 直接拋 StreamlitAPIException，把整頁 4-2 打死。
+            with st.expander(
+                f"{name} 展示：第 {idx + 1} 页",
+                expanded=True,
+                icon=":material/first_page:" if name == "intro" else ":material/last_page:",
+            ):
                 # 文本编辑框（内联标记就写在文本里，保留可见、可随时增删，
                 # 点保存时解析生效）
                 new_text = render_rich_comment_editor(
