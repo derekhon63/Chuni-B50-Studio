@@ -121,7 +121,7 @@ def _text_layer_url(item: dict, section: str, style_cfg: Optional[dict]) -> str:
 
 def _bg_still_url(style_cfg: Optional[dict]) -> str:
     """全片背景影片的一幀（套出片 darkness），當作播放器最底層的背景圖。"""
-    key = {"kind": "bgstill", "v": 1, "cfg": style_cfg or {}}
+    key = {"kind": "bgstill", "v": 2, "cfg": style_cfg or {}}
 
     def _build():
         from utils.ProgramMonitorComponent import bg_frame_rgba
@@ -136,7 +136,8 @@ def _bg_still_url(style_cfg: Optional[dict]) -> str:
 
 
 def _still_url(item: dict, section: str, style_cfg: Optional[dict]) -> str:    # v3：片頭／片尾改成「主題背景圖＋文字底板」，舊快取（黑底／背景影片抽幀那幾版）作廢。
-    key = {"v": 3, "kind": "still", "text": item.get("text") or "", "style": item.get("text_style") or {},
+    # v4：底圖層改成模板專屬底圖（mmj 舞台圖），舊快取作廢。
+    key = {"v": 4, "kind": "still", "text": item.get("text") or "", "style": item.get("text_style") or {},
            "section": section, "no_overlay": bool(item.get("no_overlay")), "bg_page": bool(item.get("bg_page")),
            "cfg": style_cfg or {}}
     def _build():
