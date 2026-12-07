@@ -325,11 +325,11 @@ _TEMPLATE_CAPS = {
     "ra16": {
         "draw": "排名、曲名、难度与定数、游玩次数、分数、RATING、FC/AJ",
         "edit": "底图（替换文件，本页不上传）",
-        "no": "难度框、rating 新旧对比（B30 变化）、版本 Logo、曲绘",
+        "no": "难度框、rating 新旧对比（B30 变化）、版本 Logo、曲绘、背景视频（全屏底图会盖住它；文件仍沿用 default 的 bg.mp4）",
     },
     "mmj": {
         "draw": "Best/NEW 序号、曲名（多行）、难度与定数、游玩次数（PC 数）、分数、rating、FC/AJ、版本 Logo、曲绘",
-        "edit": "版本 Logo、曲绘（开关）",
+        "edit": "版本 Logo、曲绘（开关）、背景图片（可当背景视频用，底图带透明视频窗）",
         "no": "难度框、rating 新旧对比（B30 变化）、曲师",
     },
 }
@@ -343,8 +343,10 @@ if _caps:
         st.markdown(f"**{_caps_theme} 模板：有什么 / 没什么**")
         st.markdown(
             f"- **成绩图会画**：{_caps['draw']}\n"
-            f"- **本页可改**：{_caps['edit']}（背景视频 / 背景音乐所有模板共用，见右栏）\n"
-            f"- **不支援**：{_caps['no']}"
+            f"- **本页可改**：{_caps['edit']}\n"
+            f"- **不支援**：{_caps['no']}\n"
+            f"- **背景视频 / 背景音乐**：所有模板共用的全域素材，右栏随时能改；"
+            f"模板没有对应能力时沿用 default 的行为"
         )
 
 # 先绑定：custom_data/themes 只在下面的存在性分支里赋值，却在文件末尾的编辑区
@@ -727,12 +729,12 @@ if os.path.exists(custom_dir):
                                     width='stretch', disabled=True, 
                                     help="没有找到原始备份文件")
                 else:
-                    # 显示文件上传器
+                    # 显示文件上传器（背景視頻是所有模板共用的全域素材，不再限制「自定义」模式）
                     video_file = st.file_uploader(
                         "选择视频文件",
-                        type="mp4", disabled=sel_preset_style != "自定义",
+                        type="mp4",
                         key="bg_video_uploader",
-                        help="❌️ 仅自定义样式可修改" if sel_preset_style != "自定义" else "将替换现有的 bg.mp4 文件（将应用到整个分表视频）"
+                        help="替换 assets/BgClips/bg.mp4，所有模板共用；ra16 这类全屏底图会把它盖住，但文件仍然生效"
                     )
                     
                     # 如果选择了文件，显示文件信息和确认按钮
@@ -847,12 +849,12 @@ if os.path.exists(custom_dir):
                                     width='stretch', disabled=True,
                                     help="没有找到原始备份文件")
                 else:
-                    # 显示文件上传器
+                    # 显示文件上传器（背景音樂同樣是全域素材，所有模板共用）
                     audio_file = st.file_uploader(
                         "选择音频文件",
-                        type="mp3", disabled=sel_preset_style != "自定义",
+                        type="mp3",
                         key="bgm_audio_uploader",
-                        help="❌️ 仅自定义样式可修改" if sel_preset_style != "自定义" else "将替换现有的 bgm.mp3 文件（只影响开头结尾）"
+                        help="替换 assets/Audios/bgm.mp3，所有模板共用（只影响片头／片尾）"
                     )
                     
                     # 如果选择了文件，显示文件信息和确认按钮
