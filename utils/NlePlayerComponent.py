@@ -31,7 +31,7 @@ from utils.PreviewMedia import media_bytes_url, media_url, prune_cache
 from utils.ProgramMonitorComponent import _get_base_render_config, compose_program_frame
 from utils.SegmentUtils import board_has_transparency
 from utils.TextRenderer import render_text_to_image, resolve_text_style_params
-from utils.Variables import font_path as FONTS_DIR
+from utils.Variables import font_path as FONTS_DIR, image_root_path, bgclips_path
 
 # 注意：utils.Variables.root_path 是 ./assets（素材根），不是專案根；
 # 這裡要的是專案根的 cache/ 目錄（與 video cache 同一層），所以由本檔位置推算。
@@ -236,22 +236,41 @@ def _main_clip_payload(item: dict, idx: int, section: str, style_cfg: Optional[d
 
 
 def _oped_clip_payload(item: dict, idx: int, section: str, style_cfg: Optional[dict]) -> dict:
+    """片頭／片尾片段：成品＝背景影片 bg.mp4 ＋（依設定）片頭模板底圖 ＋ 文字層。
+
+    所以這裡給播放器真正的 video（bg.mp4），board 放模板、text 放即時文字圖，
+    預覽播放時背景是會動的，跟歌曲片段同一套走帶。
+    """
     dur = _clip_duration(item)
     label = f"{'片头' if section == 'intro' else '片尾'} #{idx + 1}"
+
+    bg_video = os.path.join(bgclips_path, "bg.mp4")
+    src = media_url(bg_video) if is_artifact_valid(bg_video) else ""
+
+    has_text = bool(str(item.get("text") or "").strip()) or bool(item.get("overlay_images"))
+    board_url = ""
+    if not item.get("no_overlay") and (bool(item.get("bg_page")) or has_text):
+        raw_theme = str((style_cfg or {}).get("themes") or "default")
+        intro_theme = raw_theme[7:] if raw_theme.startswith("custom_") else raw_theme
+        intro_bg = os.path.join(image_root_path, "Base", "intro", intro_theme, "IntroBase.png")
+        if is_artifact_valid(intro_bg):
+            board_url = media_url(intro_bg)
+
     return {
         "key": f"{section}:{idx}",
         "section": section,
         "idx": idx,
         "id": f"{section}_{idx}",
         "label": label,
-        "kind": "still",
-        "videoRect": _video_rect(style_cfg),
-        "boardAbove": False,
-        "board": "",
-        "text": "",
-        "overlays": [],
-        "src": "",
-        "still": _still_url(item, section, style_cfg),
+        "kind": "video" if src else "still",
+        # 片頭是整屏背景影片，不是歌曲那種小視窗；模板底圖要蓋在影片上面。
+        "videoRect": {"l": 0.0, "t": 0.0, "h": 1080},
+        "boardAbove": True,
+        "board": board_url,
+        "text": _text_layer_url(item, section, style_cfg),
+        "overlays": _overlays_payload(item),
+        "src": src,
+        "still": "" if src else _still_url(item, section, style_cfg),
         "dur": dur,
         "in": 0.0,
         "out": float(dur),
@@ -559,11 +578,13 @@ export default function(component) {
 
   function applyLayout(clip) {
     const isTransition = clip.kind === 'transition';
+    const isOped = clip.section === 'intro' || clip.section === 'ending';
     const v = clip.videoRect || { l: 0, t: 0, h: 742 };
-    if (isTransition) {
+    if (isTransition || isOped) {
+      // 過場與片頭／片尾都是整屏背景影片：cover 鋪滿，避免拉伸變形。
       video.style.left = '0%'; video.style.top = '0%';
       video.style.width = '100%'; video.style.height = '100%';
-      video.style.objectFit = 'contain';
+      video.style.objectFit = isOped ? 'cover' : 'contain';
     } else {
       video.style.left = (v.l * 100).toFixed(4) + '%';
       video.style.top = (v.t * 100).toFixed(4) + '%';
@@ -762,9 +783,10 @@ export default function(component) {
       const t = Number(video.currentTime || 0);
       const dur = Number(video.duration || 0);
       const hardEnd = dur > 0 ? dur - 0.05 : outS;
-      // 正常情況播到出點停；若是在出點之外起播（escapeOut），一路播到影片本身結束
+      // 正常情況播到出點停；若是在出點之外起播（escapeOut），一路播到影片本身結束。
+      // video.ended 也要算結束：片頭背景影片比設定時長短時，不能卡在最後一幀不動。
       const limit = S.escapeOut ? hardEnd : (outS - 0.05);
-      if (t >= limit) { advance(); return; }
+      if (t >= limit || video.ended) { advance(); return; }
       setHud(clip, Math.max(inS, t));
       updateScrub();
       pushPlayhead(false);
