@@ -36,10 +36,13 @@ _PM_CSS = """
   border: 1px solid #e2e8f0;
   border-radius: 6px;
   padding: 4px;
+  display: flex;
+  justify-content: center;
 }
 .pm-stage {
   position: relative;
   width: 100%;
+  max-width: min(100%, 840px, calc(48vh * 16 / 9));
   aspect-ratio: 16 / 9;
   background: #121620;
   border-radius: 4px;

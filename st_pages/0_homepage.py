@@ -63,8 +63,8 @@ with col2:
     .ruby-container {
         font-size: 24px;
         font-weight: bold;
-        text-align: center;
-        margin: 15px;
+        text-align: left;
+        margin: 10px 0 15px 0;
         animation: fadeInDown 1s ease-in-out 3.5s both;
     }
     
@@ -94,7 +94,7 @@ with col2:
     }
     </style>
 
-    <div style="text-align: center;">
+    <div style="text-align: left;">
         <div class="rt-text">chu-gen-videob30</div>
         <h2 class="ruby-container">中二节奏 Best30 生成器 v1.2.6b</h2>
     </div>
@@ -146,7 +146,7 @@ if library["problems"]:
 else:
     st.success(library["brief"], icon="✅")
 
-col1, col2 = st.columns([.45, 1], vertical_alignment="center")
+col1, col2, _ = st.columns([.65, .75, 1.0], vertical_alignment="center")
 with col1:
     st.write("准备好时，单击右边按钮开始")
 

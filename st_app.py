@@ -61,6 +61,11 @@ st.markdown(
     code, pre, kbd {
         font-family: "Cascadia Mono", Consolas, monospace !important;
     }
+    [data-testid="stMainBlockContainer"] {
+        max-width: min(1480px, 100%);
+        margin-left: auto;
+        margin-right: auto;
+    }
     </style>
     """,
     unsafe_allow_html=True,

@@ -417,7 +417,8 @@ with st.container(border=True):
                                       "level", "level_index", "level_next", "score", "rating",
                                       "full_combo", "full_chain", "clip_id", "play_count"],
                         hide_index=True,  # 不显示行号
-                        width='stretch'
+                        width='stretch',
+                        height=500,
                     )
                 
                 # 数据统计卡片（始终显示）
@@ -578,12 +579,17 @@ with st.container(border=True):
             with info_col2:
                 st.warning("如果您需要请提前添加 pickup 曲目，生成配置文件后将难于修改。", icon="⚠️")
             
-            col1, col2 = st.columns(2)
+            force_regen = st.checkbox(
+                "强制重新生成", value=False, key="force_regen_b30_images",
+                help="忽略已存在的底图，按当前样式重新生成全部图片。"
+            )
+            if os.path.exists(image_path):
+                absolute_path = os.path.abspath(image_path)
+            else:
+                absolute_path = os.path.abspath(os.path.dirname(image_path))
+
+            col1, col2 = st.columns(2, vertical_alignment="center")
             with col1:
-                force_regen = st.checkbox(
-                    "强制重新生成", value=False, key="force_regen_b30_images",
-                    help="忽略已存在的底图，按当前样式重新生成全部图片。"
-                )
                 if st.button("生成成绩图底图", help="使用 1920 × 1080 生成", icon="🔄️", width='stretch'):
                     generate_info_placeholder = st.empty()
                     try:
@@ -594,10 +600,6 @@ with st.container(border=True):
                     except Exception as e:
                         st.toast(f"生成时发生错误: {e}", icon="❌")
                         st.error(f"详细错误信息（请将这部分内容拷贝或截图发给开发者）：{traceback.format_exc()}", icon="❗")
-                if os.path.exists(image_path):
-                    absolute_path = os.path.abspath(image_path)
-                else:
-                    absolute_path = os.path.abspath(os.path.dirname(image_path))
 
             with col2:
                 if st.button("打开存储文件夹", key=f"open_folder_{username}",

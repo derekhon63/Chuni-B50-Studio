@@ -83,6 +83,14 @@ st.markdown(
         font-size: 0.82rem !important;
         font-weight: 600 !important;
     }
+    [data-testid="stMainBlockContainer"] {
+        max-width: min(1800px, 100%) !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+    }
+    div[data-testid="stVideo"] video {
+        max-height: 440px !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -502,7 +510,7 @@ if video_config:
             st.info("没有符合条件的曲目，请尝试更换关键词或切换难度筛选。")
             return
 
-        with st.container(height=380, border=True):
+        with st.container(height=460, border=True):
             for idx_item, rec in enumerate(filtered[:30]):
                 diff_name = REVERSE_LEVEL_LABELS.get(int(rec.get("level_index", 3)), "MASTER")
                 lvl_val = float(rec.get("level") or 0.0)
@@ -514,7 +522,7 @@ if video_config:
                 elif rec.get("full_combo") == "fullcombo":
                     fc_tag = " · `FC`"
 
-                r_col1, r_col2 = st.columns([3.8, 1.0], vertical_alignment="center")
+                r_col1, r_col2 = st.columns([4.5, 0.85], vertical_alignment="center")
                 with r_col1:
                     st.markdown(
                         f"**{rec.get('song_name', '')}** "
@@ -602,22 +610,13 @@ if video_config:
     summary = calc_timeline_summary(video_config)
     tot_min, tot_sec = summary["total_seconds"] // 60, summary["total_seconds"] % 60
     with st.container(border=True):
-        s_col1, s_col2, s_col3, s_col4, s_col5 = st.columns([2.1, 0.75, 0.9, 0.7, 0.85], vertical_alignment="center")
+        s_col1, s_col2, s_col4, s_col5 = st.columns([2.6, 0.7, 0.7, 0.9], vertical_alignment="center")
         with s_col1:
             st.markdown(
-                f"**🎞️ 序列：** 片頭 `{summary['intro_count']}` ｜ 曲目 `{summary['main_count']}` ｜ 片尾 `{summary['ending_count']}`"
+                f"**🎞️ 序列：** 片头 `{summary['intro_count']}` ｜ 曲目 `{summary['main_count']}` ｜ 片尾 `{summary['ending_count']}`"
             )
         with s_col2:
             st.markdown(f"**⏱️** `{tot_min:02d}:{tot_sec:02d}`")
-        with s_col3:
-            if st.button("↕️ N20→B1", key="bar_sort_countdown", type="tertiary", help="一鍵按 N20 → N1 → B30 → B1 倒序重排", width="stretch"):
-                video_config["main"] = sort_main_clips_countdown(video_config.get("main") or [])
-                _save_all_and_apply(video_config)
-                st.session_state.current_index = 0
-                st.session_state.editor_selection = ("main", 0)
-                st.session_state["sel_text_seg_idx"] = 0
-                st.toast("已按 N20 → N1 → B30 → B1 倒序排列！", icon="↕️")
-                st.rerun()
         with s_col4:
             if st.button("💾 保存", key="timeline_save_all", type="primary", width="stretch"):
                 _save_all_and_apply(video_config)
@@ -644,7 +643,7 @@ if video_config:
     active_text_val = active_item.get("text", "") if active_item else ""
 
     with col_inspector:
-        with st.container(border=True, height=580):
+        with st.container(border=True):
             tab_comment, tab_style, tab_media = st.tabs(["💬 评论 & 贴图", "🎨 样式", "➕ 素材库"])
 
             if active_item is None:
@@ -1020,7 +1019,7 @@ if video_config:
                                     st.error(f"生成模版卡失败：{exc}", icon="❌")
 
     with col_monitor:
-        with st.container(border=True, height=580):
+        with st.container(border=True):
             if active_item is None:
                 st.info("当前轨道为空，请在右侧或下方时间轴添加片段。")
             elif sel_sec == "main":

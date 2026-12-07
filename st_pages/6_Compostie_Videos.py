@@ -362,7 +362,7 @@ with st.container(border=True):
             'duration': G_config['VIDEO_TRANS_TIME']
         }
         st.write("片段过渡（仅渲染完整视频时有效）")
-        col1, col2, col3 = st.columns([1, 2, .15], vertical_alignment="center")
+        col1, col2, col3, _ = st.columns([0.9, 0.9, 0.25, 2.5], vertical_alignment="center")
         with col1:
             trans_enable = st.checkbox("启用，过渡时间为：", value=_trans_enable, help="勾选此设置但不自定义过渡效果时，默认使用 fade")
             trans_params["enabled"] = trans_enable

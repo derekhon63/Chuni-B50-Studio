@@ -142,7 +142,7 @@ def _init_style_session(item: dict, key_prefix: str, default_font_size: int) -> 
 
 
 def _render_toolbar(text_key: str, key_prefix: str, default_font_size: int) -> None:
-    tb_cols = st.columns([1, 1, 1, 1, 1, 1, 1, 1, 1.1], gap="small")
+    tb_cols = st.columns([0.52, 0.52, 0.52, 0.52, 0.58, 0.58, 0.52, 0.52, 0.62, 3.8], gap="small")
     toolbar_specs = [
         ("B", "**粗体文字**", False, "粗体 **...**"),
         ("I", "*斜体文字*", False, "斜体 *...*"),
@@ -205,8 +205,8 @@ def _render_style_controls(
 ) -> dict:
     fonts, default_font_name = _init_style_session(item, key_prefix, default_font_size)
 
-    preset_cols = st.columns(len(STYLE_PRESETS) + 1, gap="small")
-    for pcol, (pname, pvals) in zip(preset_cols[:-1], STYLE_PRESETS.items()):
+    preset_cols = st.columns([0.85] * (len(STYLE_PRESETS) + 1) + [3.6], gap="small")
+    for pcol, (pname, pvals) in zip(preset_cols[:len(STYLE_PRESETS)], STYLE_PRESETS.items()):
         with pcol:
             st.button(
                 pname,
@@ -217,7 +217,7 @@ def _render_style_controls(
                 on_click=_apply_preset_cb,
                 args=(key_prefix, pvals, item),
             )
-    with preset_cols[-1]:
+    with preset_cols[len(STYLE_PRESETS)]:
         st.button(
             "重设",
             key=f"{key_prefix}_preset_reset",

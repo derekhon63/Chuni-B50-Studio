@@ -15,19 +15,19 @@ _NLE_HTML = """
 <div class="nle-shell" id="nle-shell">
   <div class="nle-toolbar">
     <div class="nle-tb-group">
-      <button type="button" class="nle-btn" data-act="add_intro" title="在尾端新增片頭頁">⏮️ +片頭</button>
-      <button type="button" class="nle-btn" data-act="add_ending" title="在尾端新增片尾頁">⏭️ +片尾</button>
+      <button type="button" class="nle-btn" data-act="add_intro" title="在尾端新增片头页">⏮️ +片头</button>
+      <button type="button" class="nle-btn" data-act="add_ending" title="在尾端新增片尾页">⏭️ +片尾</button>
       <span class="nle-sep"></span>
-      <button type="button" class="nle-btn" data-act="move_left" title="將選中片段左移一位">⬅️ 前移</button>
-      <button type="button" class="nle-btn" data-act="move_right" title="將選中片段右移一位">➡️ 後移</button>
-      <button type="button" class="nle-btn" data-act="split_clip" title="剃刀工具：將目前片段的影片與評論一起剪開成兩段（可先點時間標尺指定切點，預設從中點剪開）">✂️ 剪開片段</button>
-      <button type="button" class="nle-btn" data-act="sort_countdown" title="一鍵按 N20 → N1 → B30 → B1 倒序重排曲目">↕️ N20→B1</button>
-      <button type="button" class="nle-btn nle-btn-danger" data-act="delete" title="從時間軸移除選中片段">🗑️ 移除</button>
+      <button type="button" class="nle-btn" data-act="move_left" title="将选中片段左移一位">⬅️ 前移</button>
+      <button type="button" class="nle-btn" data-act="move_right" title="将选中片段右移一位">➡️ 后移</button>
+      <button type="button" class="nle-btn" data-act="split_clip" title="剃刀工具：将当前片段的视频与评论一起剪开成两段（可先点时间标尺指定切点，默认从中点剪开）">✂️ 剪开片段</button>
+      <button type="button" class="nle-btn" data-act="sort_countdown" title="一键按 N20 → N1 → B30 → B1 倒序重排曲目">↕️ N20→B1</button>
+      <button type="button" class="nle-btn nle-btn-danger" data-act="delete" title="从时间轴移除选中片段">🗑️ 移除</button>
     </div>
     <div class="nle-tb-group">
-      <label class="nle-zoom-label">🔍 縮放 <input type="range" id="nle-zoom" min="10" max="32" value="16" /></label>
+      <label class="nle-zoom-label">🔍 缩放 <input type="range" id="nle-zoom" min="4" max="32" value="16" /></label>
       <span class="nle-tc" id="nle-tc">00:00 / 00:00</span>
-      <span class="nle-sel-pill" id="nle-sel-pill">未選擇</span>
+      <span class="nle-sel-pill" id="nle-sel-pill">未选择</span>
     </div>
   </div>
   <div class="nle-viewport" id="nle-viewport">
@@ -70,13 +70,18 @@ _NLE_CSS = """
   margin: 0 4px;
 }
 .nle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
   background: transparent;
   color: #334155;
   border: none;
   border-radius: 4px;
-  padding: 4px 8px;
+  padding: 0 8px;
   font-size: 11px;
   font-weight: 600;
+  line-height: 1;
   cursor: pointer;
   transition: background 0.12s, color 0.12s;
 }
@@ -89,7 +94,7 @@ _NLE_CSS = """
   color: #475569;
   font-size: 11px;
 }
-.nle-zoom-label input { width: 80px; accent-color: #2563eb; cursor: pointer; }
+.nle-zoom-label input { width: 110px; accent-color: #2563eb; cursor: pointer; }
 .nle-tc {
   font-family: Consolas, "Courier New", monospace;
   font-size: 11.5px;
@@ -544,19 +549,19 @@ export default function(component) {
     stage.innerHTML = `
       <div class="nle-playhead" id="nle-playhead" style="left:${playheadX}px"></div>
       <div class="nle-row">
-        <div class="nle-hdr">⏱️ 時間軸<small>${fmtTime(totalSec)}</small></div>
+        <div class="nle-hdr">⏱️ 时间轴<small>${fmtTime(totalSec)}</small></div>
         <div class="nle-lane nle-ruler-lane" id="nle-ruler" style="width:${contentWidth}px">${ticksHtml}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">💬 評論<small>V2 文字</small></div>
+        <div class="nle-hdr">💬 评论<small>V2 文字</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${v2Html}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">🎬 畫面<small>V1 軌道</small></div>
+        <div class="nle-hdr">🎬 画面<small>V1 轨道</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${v1Html}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">🔊 音訊<small>A1 軌</small></div>
+        <div class="nle-hdr">🔊 音讯<small>A1 轨</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${a1Html}</div>
       </div>
     `;
@@ -774,7 +779,7 @@ def build_nle_timeline_payload(
         for i, pg in enumerate(video_config.get(sec) or []):
             raw_txt = str(pg.get("text") or "").replace("\n", " ").strip()
             out.append({
-                "label": f"{'片頭' if sec == 'intro' else '片尾'} #{i + 1}",
+                "label": f"{'片头' if sec == 'intro' else '片尾'} #{i + 1}",
                 "sub": "Intro" if sec == "intro" else "Ending",
                 "duration": max(1, int(pg.get("duration") or 10)),
                 "text_preview": raw_txt[:22],
@@ -792,7 +797,7 @@ def build_nle_timeline_payload(
         vid_path = str(mc.get("video") or "")
         main_list.append({
             "label": str(mc.get("song_name") or mc.get("clip_id") or f"Clip {i + 1}"),
-            "sub": f"{i + 1:02d}·{'過渡' if mc.get('is_transition') else (mc.get('clip_id') or '')}",
+            "sub": f"{i + 1:02d}·{'过渡' if mc.get('is_transition') else (mc.get('clip_id') or '')}",
             "diff": diff,
             "is_transition": bool(mc.get("is_transition")),
             "duration": max(1, int(mc.get("duration") or 10)),
