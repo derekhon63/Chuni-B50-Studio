@@ -904,18 +904,27 @@ def _render_mmj_board(record_detail, style_config):
         combo_badge = None
     has_combo_badge = combo_badge is not None
 
+    def _composite_version_logo(canvas: Image.Image, path: str, badge_present: bool) -> None:
+        with Image.open(path) as raw_logo:
+            logo = raw_logo.convert("RGBA")
+            bbox = logo.getbbox()
+            if bbox:
+                logo = logo.crop(bbox)
+            max_w = 212.0 if badge_present else 232.0
+            max_h = 94.0 if badge_present else 116.0
+            center_y = 928.0 if badge_present else 950.0
+            scale = min(max_w / max(logo.width, 1), max_h / max(logo.height, 1), 1.15)
+            new_w = max(1, int(round(logo.width * scale)))
+            new_h = max(1, int(round(logo.height * scale)))
+            if new_w != logo.width or new_h != logo.height:
+                logo = logo.resize((new_w, new_h), Resampling.LANCZOS)
+            dest_x = int(round(1226.3 - new_w / 2))
+            dest_y = int(round(center_y - new_h / 2))
+            canvas.alpha_composite(logo, (dest_x, dest_y))
+
     ver_logo = os.path.join(logo_dir, f"{song_version}.png") if song_version else ""
     if ver_logo and is_artifact_valid(ver_logo):
-        with Image.open(ver_logo) as logo:
-            logo = logo.convert("RGBA")
-            # 只在圖比可用寬度大時縮小；wiki 那批只有 200px 寬，放大只會糊
-            max_w = 210.0 if has_combo_badge else 232.5
-            target_w = min(max_w, logo.width)
-            if target_w != logo.width:
-                scale = target_w / logo.width
-                logo = logo.resize((int(logo.width * scale), int(logo.height * scale)), Resampling.LANCZOS)
-            logo_y = 868 if has_combo_badge else 889
-            image.alpha_composite(logo, (int(1226.3 - logo.width / 2), int(logo_y)))
+        _composite_version_logo(image, ver_logo, has_combo_badge)
     elif version_title:
         _fs = 26
         _font = ImageFont.truetype(cn_font, _fs)
@@ -936,13 +945,7 @@ def _render_mmj_board(record_detail, style_config):
         else:
             _mmj_spaced(draw, version_title, (1226.3, 930 + _dy), _fs, (154, 101, 123), cn_font, "mm", 0.8)
     elif is_artifact_valid(logo_path):
-        with Image.open(logo_path) as logo:
-            logo = logo.convert("RGBA")
-            target_w = 210.0 if has_combo_badge else 232.5
-            scale = target_w / logo.width
-            logo = logo.resize((int(logo.width * scale), int(logo.height * scale)), Resampling.LANCZOS)
-            logo_y = 868 if has_combo_badge else 881.3
-            image.alpha_composite(logo, (int(1226.3 - logo.width / 2), int(logo_y)))
+        _composite_version_logo(image, logo_path, has_combo_badge)
 
     if combo_badge is not None:
         badge_text, badge_color = combo_badge
