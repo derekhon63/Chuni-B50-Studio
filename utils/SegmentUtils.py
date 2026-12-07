@@ -1061,7 +1061,8 @@ class VideoSegmentGenerator(VideoGenerator):
         final_stream = 'final_video'
         if top_img_idx is not None:
             # 影片先鋪好，再把帶透明洞的成績板壓上去：卡片上的裝飾才會蓋住影片
-            filter_parts.append(f'[final_video][{top_img_idx}:v]overlay=0:0[final_video_top];')
+            # _process_background 已把 [{img_idx}:v] 縮放成 [img]，直接消費 [img] 避免懸空輸出且保留縮放
+            filter_parts.append('[final_video][img]overlay=0:0[final_video_top];')
             final_stream = 'final_video_top'
         filter_parts.append(f'[{final_stream}]trim=duration={duration}{self._v_fx}[v_out];')
         # 起播位置已由输入侧 -ss 完成，音视频都只取 duration 长度（再 atrim=start=

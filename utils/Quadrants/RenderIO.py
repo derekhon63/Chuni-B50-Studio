@@ -527,7 +527,7 @@ class HWAccelFrameReader:
             cmd += ['-ss', str(seek)]
         cmd += ['-i', self.video_path]
         cmd += ['-f', 'rawvideo', '-pix_fmt',
-                INPUT_PIX_FMT, '-vsync', '0', 'pipe:1']
+                INPUT_PIX_FMT, '-fps_mode', 'passthrough', 'pipe:1']
 
         self.process, self._stderr_tail = _start_ffmpeg(
             cmd, capture_stdout=True, bufsize=self._frame_size * 4,
@@ -896,7 +896,7 @@ class FFmpegWriter:
         cmd += encoder_args
         cmd += ['-pix_fmt', 'yuv420p']
         cmd += ['-fflags', '+genpts', '-avoid_negative_ts',
-                'make_zero', '-vsync', 'cfr']
+                'make_zero', '-fps_mode', 'cfr']
         # 先写临时名、close 时原子替换成品名：成品路径不再经历"半写完"状态，
         # 临时后缀不带 .mp4，不会被 island 的片段扫描（^\d+_*.mp4）误收；
         # 成品名被其他程序占用（播放器/同步盘）时由 close 退让重试替换。
