@@ -77,6 +77,14 @@ flowchart LR
 ### 6. 遠端預覽支援（Antigravity MCP App）
 - 搭配獨立插件 `chugen-preview`，可直接透過 Antigravity MCP 遠端中繼預覽存檔狀態、成績圖、實測幀，並提供富文本工具列、單片段樣式編輯器與 350ms 防抖自動即時預覽（無需額外開放本機端口）。
 
+### 7. 剪輯工作台（Step 4-1）互動升級
+- **一行式富文本工具欄**（`utils/RichTextEditorComponent.py`）：字體下拉、字重菜單（正文 / 粗體 / 標題1-3 + 字號）、顏色菜單（主文字色＋描邊開關／顏色／寬度／行距），外加 B／I／U／S、引用／列表、整段左／中／右對齊。所有控制項固定一行；下拉菜單層級已修正，不會被左側監視器遮住。
+- **可播放的 Program 監視器**（`utils/NlePlayerComponent.py`）：靜止時顯示當前片段合成畫面（譜面影片＋成績底圖＋文字＋貼圖）；畫面中央 ▶ 只播本段（入點→出點）；工具列的播放鍵沿整條序列跨片段連續播放（PR 式），跨段時右側檢視器與下方多軌時間軸的播放頭同步跟隨。
+- **片段播放條**：監視器下方是「當前片段」的播放條，含播放頭與綠色入點、橙色出點標記；點擊或拖動只跳轉當前片段，不會改動入出點。
+- **走帶按鈕**：上一段／播放整條序列／下一段／設入點／設出點；快捷鍵空白＝播放暫停、←／→＝上／下一個片段、I／O＝設入點／出點（在輸入框打字時不攔截）。
+- **媒體供應**（`utils/PreviewMedia.py`）：播放器用的影片／底圖由程式內只綁 `127.0.0.1`、帶一次性 token 的只讀媒體服務提供（支援 Range），不佔用 Streamlit 的 `static` 目錄（超過 1GB 會讓整個靜態服務失效）；不複製大檔、不改系統設定。
+- **樣式分頁**：預設樣式 chips（白字／粉紫／金色／冰藍／無邊／重設）＋「將此樣式套用到全部曲目」；Step 4-2 則在「預設樣式」折疊區提供同一組預設。
+
 ---
 
 ## 快速開始
@@ -110,7 +118,7 @@ flowchart LR
 | **Step 1** | `1_Setup_Achivments.py` | 先選區服（CN / INT / JP）：國服走水魚／落雪 OAuth；日／國際服使用油猴 v5.3 匯出 JSON 上傳建檔（同步保留 `all_records_raw.json`）。 |
 | **Step 2** | `Generate_Pic_Resources.py` | 預覽與生成成績圖，支援三服定數切換與基準服同步。 |
 | **Step 3** | `3_Confirm_Videos.py` | 並行搜尋與人工校對下載源（YouTube / Bilibili / 本地手元影片），查看快取狀態後一鍵下載。 |
-| **Step 4-1 / 4-2** | `4_Edit_Video_Content.py` / `5_Edit_OpEd_Content.py` | 仿 PR 剪輯工作台（4K／1080P 自適應等高雙欄、PS 前景貼圖、`✂️ 剪開片段` 同步剪開影片與評論、歌名搜尋插 `OTHER` 卡＋背景下載、富文本與樣式編輯）。 |
+| **Step 4-1 / 4-2** | `4_Edit_Video_Content.py` / `5_Edit_OpEd_Content.py` | Step 4-1：仿 PR 剪輯工作台（一行式富文本工具欄、可播放監視器＋片段播放條、PS 前景貼圖、`✂️ 剪開片段`、歌名搜尋插 `OTHER` 卡＋背景下載）與「樣式」分頁。Step 4-2：片頭／片尾文字與預設樣式。 |
 | **Step 5 / 6** | `6_Compostie_Videos.py` | 一鍵烘焙含評論的完整底圖、選擇 CPU 或 GPU 加速逐段渲染，並最終拼接成片。 |
 
 ---
@@ -146,6 +154,9 @@ flowchart LR
 │   ├── SheetConstantSync.py       # 官網版本檢測、chunirec、定數表、變動歷史與別名
 │   ├── ImageUtils.py              # 成績圖繪製、官方封繪兜底、文字圖烘焙
 │   ├── TextRenderer.py            # 多語言分詞換行、富文本/色標/樣式覆寫與 Emoji 渲染
+│   ├── RichTextEditorComponent.py # 一行式所見即所得工具列（字體/字重/顏色/字號/描邊）
+│   ├── NlePlayerComponent.py      # Program 監視器播放器（本段／整條序列、播放條、入出點）
+│   ├── PreviewMedia.py            # 播放器用的 loopback 媒體服務（支援 Range，不佔 static）
 │   ├── TimelineUtils.py           # 時間軸重排/剪開文字/過渡匯入/B30 模版卡建構
 │   ├── CommentEditorUI.py         # 富文本快捷工具列、樣式編輯器與快取即時預覽
 │   ├── NleTimelineComponent.py    # Streamlit v2 水平多軌時間軸雙向元件
