@@ -1466,8 +1466,10 @@ if video_config:
                 ])
                 with tab_prog:
                     # 與曲目片段同一套播放器走帶：◀/▶ 換頁、播放整條序列、I/O 設點。
+                    # key 必須跟曲目片段那支完全相同：片頭→第一首跨段時若 key 不同，
+                    # Streamlit 會把整個播放器元件換掉，播放中斷、畫面停在黑底。
                     oped_payload = build_player_payload(video_config, sel_sec, sel_idx, style_cfg)
-                    opaction = render_nle_player(oped_payload, key="chugen_nle_player_oped")
+                    opaction = render_nle_player(oped_payload, key="chugen_nle_player")
                     if opaction:
                         oa_type = opaction.get("type")
                         if oa_type == "select_step":
