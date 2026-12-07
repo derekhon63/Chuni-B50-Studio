@@ -543,6 +543,9 @@ def _render_oped_style_settings(config_file_path):
 @st.fragment
 def _render_comment_image_tools(video_config, video_config_file, style_file, save_paths):
     """生成评论图 / 图像预览（自 Step 4-2 併入 4-1，可选的预先生成步骤）。"""
+    # 沒有配置時整頁只顯示「還沒有配置」提示；這個區塊不該出現（否則 video_config 是 None）。
+    if not isinstance(video_config, dict) or not video_config.get("main"):
+        return
     with st.expander("生成评论图 / 图像预览", expanded=False):
         st.info(
             "出片时文字会先「印」成透明文字图再贴到底图；这里可以先一次性印好，出片阶段更省时。"
@@ -1784,13 +1787,13 @@ if video_config:
                 st.toast("已从时间轴移除该曲目片段")
                 st.rerun()
 
-# ================= 生成评论图 / 图像预览（原 Step 4-2 搬入） =================
-_render_comment_image_tools(
-    video_config,
-    current_paths.get('video_config'),
-    current_paths.get('custom_style'),
-    current_paths,
-)
+    # ================= 生成评论图 / 图像预览（原 Step 4-2 搬入，需有配置才显示） =================
+    _render_comment_image_tools(
+        video_config,
+        current_paths.get('video_config'),
+        current_paths.get('custom_style'),
+        current_paths,
+    )
 
 # ================= 折叠高级设置 / 迁移 / 危险区域 =================
 with st.expander("高级设置 / 存档迁移 / 危险区域", expanded=False):
