@@ -702,7 +702,7 @@ if video_config:
                             placeholder="填写此分段评论文本…",
                             default_width=default_w,
                             default_font_size=default_fs,
-                            height=95,
+                            height=210,
                             initial_text=str(segs[sel_text_seg_idx].get("text") or ""),
                             sync_item_text=False,
                             show_live_preview=False,
@@ -719,7 +719,7 @@ if video_config:
                             placeholder="填写 Best50 评论，例如：**手感极佳** / <color:#ff6699>15.1 必推</color>",
                             default_width=default_w,
                             default_font_size=default_fs,
-                            height=105,
+                            height=340,
                             sync_item_text=True,
                             show_live_preview=False,
                         )
@@ -1043,26 +1043,23 @@ if video_config:
 
                 s_val = max(0, min(int(active_item.get("start", 0) or 0), video_duration - 1))
                 e_val = max(s_val + 1, min(int(active_item.get("end", min(s_val + 10, video_duration)) or 10), video_duration))
+                active_item["start"] = int(s_val)
+                active_item["end"] = int(e_val)
+                active_item["duration"] = max(1, int(e_val - s_val))
+                cur_s_preview = int(s_val)
 
-                range_key = f"nle_trim_range_{active_item.get('clip_id')}_{sel_idx}"
-                if range_key not in st.session_state:
-                    st.session_state[range_key] = (s_val, e_val)
-                else:
-                    cur_r = st.session_state[range_key]
-                    st.session_state[range_key] = (
-                        max(0, min(int(cur_r[0]), video_duration - 1)),
-                        max(1, min(int(cur_r[1]), video_duration)),
-                    )
-                cur_s_preview = int(st.session_state[range_key][0])
-
-                # 顶部 PR 监视器选段列：片段跳转／檔案操作／快速時長收進「⋯」，
-                # 監視器下方只留 播放 / 入點 / 出點（依使用者要求）
+                # 片段跳轉／檔案操作／快速時長收進標題列右側「⋯」，
+                # 走帶（播放、時間軸、入出點）已經整合進左側播放器元件。
                 def _set_quick_dur(dur_sec: int):
-                    cur_s = int(st.session_state[range_key][0])
-                    new_e = min(video_duration, cur_s + dur_sec)
-                    if new_e <= cur_s:
-                        cur_s = max(0, new_e - dur_sec)
-                    st.session_state[range_key] = (cur_s, new_e)
+                    new_s = int(active_item.get("start") or 0)
+                    new_e = min(video_duration, new_s + int(dur_sec))
+                    if new_e <= new_s:
+                        new_s = max(0, new_e - int(dur_sec))
+                    active_item["start"] = int(new_s)
+                    active_item["end"] = int(new_e)
+                    active_item["duration"] = max(1, int(new_e - new_s))
+                    _save_all_and_apply(video_config)
+                    st.rerun()
 
                 def _goto_clip(delta: int):
                     new_i = max(0, min(sel_idx + delta, len(video_config["main"]) - 1))
@@ -1104,22 +1101,13 @@ if video_config:
                         st.session_state.editor_selection = ("main", picked)
                         st.rerun()
                 with mh3:
-                    with st.popover("⋯", width="stretch", help="片段跳转、打开目录、删除视频、快速时长"):
-                        pn1, pn2 = st.columns(2, gap="small")
-                        with pn1:
-                            if st.button("上一段", key="mon_prev_main", width="stretch",
-                                         disabled=(sel_idx == 0)):
-                                _goto_clip(-1)
-                        with pn2:
-                            if st.button("下一段", key="mon_next_main", width="stretch",
-                                         disabled=(sel_idx >= len(video_config["main"]) - 1)):
-                                _goto_clip(1)
+                    with st.popover("⋯", width="stretch", help="快速時長、打开目录、删除视频"):
                         st.caption("快速设定本段时长")
                         qcols = st.columns(4, gap="small")
                         for qc, d_sec in zip(qcols, (8, 10, 12, 15)):
                             with qc:
-                                st.button(f"{d_sec}s", key=f"qdur_{d_sec}_{sel_idx}", width="stretch",
-                                          on_click=_set_quick_dur, args=(d_sec,))
+                                if st.button(f"{d_sec}s", key=f"qdur_{d_sec}_{sel_idx}", width="stretch"):
+                                    _set_quick_dur(d_sec)
                         vid_dir = os.path.abspath(os.path.dirname(video_path)) if video_path else os.path.abspath(video_download_path)
                         if st.button("打开影片目录", key="mon_open_dir", width="stretch"):
                             open_file_explorer(vid_dir)
@@ -1132,11 +1120,10 @@ if video_config:
                     f"Source: {os.path.basename(video_path) if video_path else '原素材'}",
                 ])
                 with tab_prog:
-                    # Program 監視器＝播放器：靜止時顯示當前片段合成畫面（影片幀＋成績底圖＋文字＋貼圖），
-                    # 中央 ▶ 只播本段；頁面下方「播放全序列」跨片段連播。圖層座標與出片參數同一套。
-                    autoplay_cmd = st.session_state.pop("_nle_autoplay", None)
+                    # Program 監視器＝播放器：監視器＋走帶／時間軸在同一個元件裡。
+                    # 監視器上的 ▶＝只播本段；走帶的 ▶＝整條序列（PR 式）。
                     player_payload = build_player_payload(
-                        video_config, "main", sel_idx, style_cfg, autoplay=autoplay_cmd
+                        video_config, "main", sel_idx, style_cfg
                     )
                     paction = render_nle_player(player_payload, key="chugen_nle_player")
                     if paction:
@@ -1145,6 +1132,27 @@ if video_config:
                             delta = int(paction.get("delta") or 0)
                             if delta:
                                 _goto_clip(delta)
+                        elif pa_type == "set_trim":
+                            which = str(paction.get("which") or "")
+                            t = float(paction.get("time") or 0)
+                            t = max(0.0, min(t, float(video_duration)))
+                            cur_s = int(active_item.get("start") or 0)
+                            cur_e = int(active_item.get("end") or (cur_s + 10))
+                            if which == "in":
+                                # 入點拖到出點之後就一起把出點往後推（PR 手感），而不是把入點夾回出點前
+                                new_s = int(t)
+                                new_e = int(max(new_s + 1, cur_e))
+                                if new_e > video_duration:
+                                    new_e = video_duration
+                                    new_s = max(0, new_e - 1)
+                            else:
+                                new_e = int(t)
+                                new_s = int(min(cur_s, max(0, new_e - 1)))
+                            active_item["start"] = new_s
+                            active_item["end"] = max(new_s + 1, new_e)
+                            active_item["duration"] = max(1, active_item["end"] - new_s)
+                            _save_all_and_apply(video_config)
+                            st.rerun()
                         elif pa_type == "select_overlay":
                             st.session_state["selected_overlay_id"] = paction.get("id")
                             st.rerun()
@@ -1172,31 +1180,6 @@ if video_config:
                             st.image(active_item["main_image"], caption="成绩底图")
                         else:
                             st.info("暂无成绩底图")
-
-                # 緊湊走帶：只留 播放全序列 / 入點 / 出點（其餘操作收進上方「⋯」）
-                nc1, nc2 = st.columns([1.05, 2.95], vertical_alignment="center")
-                with nc1:
-                    if st.button("播放全序列", key=f"play_all_{sel_idx}", type="primary", width="stretch",
-                                 help="從當前片段開始，跨片段連續播放到序列尾；要停就按空白鍵"):
-                        _save_all_and_apply(video_config)
-                        st.session_state["_nle_autoplay"] = {"mode": "sequence", "nonce": time.time()}
-                        st.rerun()
-                with nc2:
-                    st.caption(f"片段 {sel_idx + 1}/{len(video_config['main'])} · 中央 ▶ 播本段 · 空白/←→ 快捷鍵")
-
-                trim_s, trim_e = st.slider(
-                    "入点 In ～ 出点 Out（秒）",
-                    min_value=0,
-                    max_value=video_duration,
-                    key=range_key,
-                    format="%ds",
-                )
-                if trim_e <= trim_s:
-                    trim_e = min(trim_s + 1, video_duration)
-
-                active_item["start"] = int(trim_s)
-                active_item["end"] = int(trim_e)
-                active_item["duration"] = max(1, int(trim_e - trim_s))
             else:
                 sec_title = "片头" if sel_sec == "intro" else "片尾"
                 apply_oped_markers(active_item)

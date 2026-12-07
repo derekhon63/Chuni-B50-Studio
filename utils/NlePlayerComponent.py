@@ -301,10 +301,28 @@ _PLAYER_HTML = """
     <img class="pl-text" id="pl-text" alt="" />
     <img class="pl-still" id="pl-still" alt="" />
     <div class="pl-layers" id="pl-layers"></div>
-    <button class="pl-play" id="pl-play" type="button" title="播放本段（入点→出点）">▶</button>
+    <button class="pl-play" id="pl-play" type="button" title="只播本段（入点→出点）">▶</button>
     <div class="pl-hud"><span id="pl-time">00:00 / 00:00</span><span id="pl-mode"></span></div>
     <div class="pl-badge" id="pl-badge"></div>
     <div class="pl-tip" id="pl-tip" hidden></div>
+  </div>
+  <div class="pl-transport">
+    <button class="pl-tb" id="pl-prev" type="button" title="上一个片段（←）">⏮</button>
+    <button class="pl-tb pl-tb-main" id="pl-playall" type="button" title="播放／暂停整条序列（PR 式；監視器上的 ▶ 才是只播本段）">▶</button>
+    <button class="pl-tb" id="pl-next" type="button" title="下一个片段（→）">⏭</button>
+    <span class="pl-clock" id="pl-clock">00:00 / 00:00</span>
+    <span class="pl-spacer"></span>
+    <span class="pl-trim" id="pl-trim"></span>
+    <button class="pl-tb" id="pl-mark-in" type="button" title="把当前帧设为入点（快捷键 I）">设入点</button>
+    <button class="pl-tb" id="pl-mark-out" type="button" title="把当前帧设为出点（快捷键 O）">设出点</button>
+  </div>
+  <div class="pl-scrub" id="pl-scrub" title="点击或拖动跳转（只作用在当前这段视频，不改入出点）">
+    <div class="pl-scrub-track" id="pl-scrub-track">
+      <div class="pl-scrub-trim" id="pl-scrub-trim"></div>
+      <div class="pl-mark pl-mark-in" id="pl-mark-in-line" title="入点"><span>入</span></div>
+      <div class="pl-mark pl-mark-out" id="pl-mark-out-line" title="出点"><span>出</span></div>
+      <div class="pl-playhead" id="pl-playhead"></div>
+    </div>
   </div>
 </div>
 """
@@ -318,7 +336,8 @@ _PLAYER_CSS = """
   border-radius: 6px;
   padding: 4px;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: stretch;
 }
 .pl-stage {
   position: relative;
@@ -329,6 +348,7 @@ _PLAYER_CSS = """
   border-radius: 4px;
   overflow: hidden;
   user-select: none;
+  margin: 0 auto;
 }
 .pl-video, .pl-board, .pl-text, .pl-still {
   position: absolute;
@@ -378,6 +398,47 @@ _PLAYER_CSS = """
   z-index: 90; background: rgba(190, 18, 60, .92); color: #fff;
   border-radius: 4px; padding: 3px 10px; font-size: 11px;
 }
+/* ---- 走帶 / 時間軸（與監視器同一個元件，PR 式） ---- */
+.pl-transport {
+  display: flex; align-items: center; gap: .35rem;
+  margin-top: 4px; padding: 0 2px;
+}
+.pl-tb {
+  border: 1px solid #cbd5e1; background: #ffffff; color: #334155;
+  border-radius: 4px; height: 24px; min-width: 26px; padding: 0 7px;
+  font-size: 12px; line-height: 1; cursor: pointer;
+}
+.pl-tb:hover { border-color: #38bdf8; color: #0f172a; background: #f1f5f9; }
+.pl-tb-main { min-width: 34px; font-size: 13px; }
+.pl-clock { font-family: Consolas, monospace; font-size: 11px; color: #475569; margin-left: 4px; }
+.pl-spacer { flex: 1 1 auto; }
+.pl-trim { font-family: Consolas, monospace; font-size: 11px; color: #64748b; }
+.pl-scrub { padding: 6px 8px 16px; cursor: pointer; }
+.pl-scrub-track {
+  position: relative; height: 16px; background: #e2e8f0;
+  border-radius: 3px; overflow: visible;
+}
+.pl-scrub-trim {
+  position: absolute; top: 0; bottom: 0; background: rgba(217, 79, 116, .28);
+  pointer-events: none; border-radius: 2px;
+}
+.pl-mark {
+  position: absolute; top: -4px; bottom: -4px; width: 2px;
+  pointer-events: none;
+}
+.pl-mark span {
+  position: absolute; bottom: -14px; left: 50%; transform: translateX(-50%);
+  font-size: 9px; line-height: 1; padding: 1px 3px; border-radius: 2px;
+  color: #fff; white-space: nowrap;
+}
+.pl-mark-in { background: #16a34a; }
+.pl-mark-in span { background: #16a34a; }
+.pl-mark-out { background: #d97706; }
+.pl-mark-out span { background: #d97706; }
+.pl-playhead {
+  position: absolute; top: -2px; bottom: -2px; width: 2px;
+  background: #d94f74; pointer-events: none;
+}
 """
 
 _PLAYER_JS = r"""
@@ -396,19 +457,35 @@ export default function(component) {
   const hudMode = parentElement.querySelector('#pl-mode');
   const badge = parentElement.querySelector('#pl-badge');
   const tip = parentElement.querySelector('#pl-tip');
+  const btnPrev = parentElement.querySelector('#pl-prev');
+  const btnNext = parentElement.querySelector('#pl-next');
+  const btnPlayAll = parentElement.querySelector('#pl-playall');
+  const btnIn = parentElement.querySelector('#pl-mark-in');
+  const btnOut = parentElement.querySelector('#pl-mark-out');
+  const clock = parentElement.querySelector('#pl-clock');
+  const trimLabel = parentElement.querySelector('#pl-trim');
+  const scrub = parentElement.querySelector('#pl-scrub');
+  const scrubTrack = parentElement.querySelector('#pl-scrub-track');
+  const scrubTrim = parentElement.querySelector('#pl-scrub-trim');
+  const markInLine = parentElement.querySelector('#pl-mark-in-line');
+  const markOutLine = parentElement.querySelector('#pl-mark-out-line');
+  const playhead = parentElement.querySelector('#pl-playhead');
   if (!stage || !video) return;
 
   const doc = parentElement.ownerDocument;
   const win = doc.defaultView;
   const S = win.__nlePlayer || (win.__nlePlayer = {
     cur: -1, playing: false, mode: 'clip', timer: null, raf: null,
-    keyBound: false, lastCmdNonce: null, playingKey: '',
+    keyBound: false, keyDispatch: null, lastCmdNonce: null, playingKey: '',
+    scrubDrag: false, stillStart: 0,
   });
 
   const clips = data.clips;
+  const pyCurrent = Math.max(0, Math.min(Number(data.current) || 0, clips.length - 1));
   let cur = Math.max(0, Math.min(Number(data.current) || 0, clips.length - 1));
   const clipAt = (i) => clips[i] || null;
 
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const fmt = (s) => {
     s = Math.max(0, Math.floor(Number(s) || 0));
     return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
@@ -427,12 +504,55 @@ export default function(component) {
     if (msg) S.tipTimer = setTimeout(() => { tip.hidden = true; }, 4000);
   };
 
+  function currentClip() { return clipAt(S.cur); }
+  function clipSrc(clip) { return (clip && clip.src) || ''; }
+  function isVideoClip(clip) { return !!clip && (clip.kind === 'video' || clip.kind === 'transition'); }
+  function playDur(clip) {
+    if (!clip) return 0.2;
+    if (clip.kind === 'still') return Math.max(0.4, Number(clip.dur || 10));
+    return Math.max(0.4, Number(clip.out || 10) - Number(clip.in || 0));
+  }
+  // 播放條長度＝這條影片的實際長度（靜態頁用它的時長）
+  function clipLength() {
+    const clip = currentClip();
+    if (!clip) return 1;
+    if (clip.kind === 'still') return Math.max(0.4, Number(clip.dur || 10));
+    const d = Number(video.duration || 0);
+    if (isFinite(d) && d > 0.05) return d;
+    return Math.max(Number(clip.out || 10) + 1, Number(clip.dur || 10), 10);
+  }
+  function clipTime() {
+    const clip = currentClip();
+    if (!clip) return 0;
+    if (isVideoClip(clip)) return Number(video.currentTime || 0);
+    return Number(clip.in || 0);
+  }
+  const pct = (v, len) => (clamp(Number(v) / Math.max(0.001, len), 0, 1) * 100).toFixed(3) + '%';
+
+  function updateScrub() {
+    const clip = currentClip();
+    if (!clip) return;
+    const len = clipLength();
+    const t = clipTime();
+    const inS = Number(clip.in || 0);
+    const outS = Number(clip.out || (inS + playDur(clip)));
+    if (playhead) playhead.style.left = pct(t, len);
+    if (markInLine) markInLine.style.left = pct(inS, len);
+    if (markOutLine) markOutLine.style.left = pct(outS, len);
+    if (scrubTrim) {
+      scrubTrim.style.left = pct(inS, len);
+      scrubTrim.style.width = ('calc(' + pct(outS, len) + ' - ' + pct(inS, len) + ')');
+    }
+    if (clock) clock.textContent = fmt(t) + ' / ' + fmt(len);
+    if (trimLabel) trimLabel.textContent = '入 ' + fmt(inS) + ' · 出 ' + fmt(outS) + ' · 本段 ' + Math.max(0, Math.round(outS - inS)) + 's';
+  }
+
   function setHud(clip, tNow) {
     const inS = Number(clip.in || 0);
     const outS = Number(clip.out || clip.dur || 0);
     hudTime.textContent = fmt(Math.max(0, (tNow || 0) - inS)) + ' / ' + fmt(Math.max(0, outS - inS));
     hudMode.textContent = S.mode === 'sequence' ? '全序列' : '本段';
-    badge.textContent = clip.label + ' · ' + (cur + 1) + '/' + clips.length;
+    badge.textContent = clip.label + ' · ' + (S.cur + 1) + '/' + clips.length;
   }
 
   function applyLayout(clip) {
@@ -464,7 +584,7 @@ export default function(component) {
     const isStill = clip.kind === 'still';
     show(still, isStill && !!clip.still);
     if (isStill && clip.still) still.src = clip.still;
-    show(video, clip.kind === 'video' || clip.kind === 'transition');
+    show(video, isVideoClip(clip));
     layersEl.innerHTML = '';
     (clip.overlays || []).forEach((ov) => {
       const box = doc.createElement('div');
@@ -498,8 +618,8 @@ export default function(component) {
       box.onpointermove = (mv) => {
         const dx = mv.clientX - sx, dy = mv.clientY - sy;
         if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
-        ov.x = Math.max(0.02, Math.min(0.98, ox + dx / Math.max(1, rect.width)));
-        ov.y = Math.max(0.02, Math.min(0.98, oy + dy / Math.max(1, rect.height)));
+        ov.x = clamp(ox + dx / Math.max(1, rect.width), 0.02, 0.98);
+        ov.y = clamp(oy + dy / Math.max(1, rect.height), 0.02, 0.98);
         box.style.left = (ov.x * 100).toFixed(3) + '%';
         box.style.top = (ov.y * 100).toFixed(3) + '%';
       };
@@ -521,16 +641,17 @@ export default function(component) {
       try { handle.setPointerCapture(e.pointerId); } catch (err) {}
       const rect = stage.getBoundingClientRect();
       const sx = e.clientX;
-      const s0 = Number(ov.scale), resized = { v: false };
+      const s0 = Number(ov.scale);
+      let resized = false;
       handle.onpointermove = (mv) => {
         const dx = mv.clientX - sx;
-        if (Math.abs(dx) > 2) resized.v = true;
-        ov.scale = Math.max(0.05, Math.min(0.95, s0 + (dx * 2) / Math.max(1, rect.width)));
+        if (Math.abs(dx) > 2) resized = true;
+        ov.scale = clamp(s0 + (dx * 2) / Math.max(1, rect.width), 0.05, 0.95);
         box.style.width = (ov.scale * 100).toFixed(3) + '%';
       };
       const done = () => {
         handle.onpointermove = null;
-        if (resized.v) {
+        if (resized) {
           emit({ type: 'update_overlay', id: ov.id, x: +Number(ov.x).toFixed(4), y: +Number(ov.y).toFixed(4), scale: +ov.scale.toFixed(4) });
         }
       };
@@ -544,46 +665,84 @@ export default function(component) {
     if (S.raf) { cancelAnimationFrame(S.raf); S.raf = null; }
     if (S.timer) { clearTimeout(S.timer); S.timer = null; }
     try { video.pause(); } catch (e) {}
-    const clip = clipAt(S.cur);
+    const clip = currentClip();
     if (clip && seekToIn) {
       const inS = Number(clip.in || 0);
-      if (clip.kind === 'video' || clip.kind === 'transition') {
+      if (isVideoClip(clip)) {
         try { video.currentTime = inS; } catch (e) {}
       }
       setHud(clip, inS);
     }
-    playBtn.textContent = '▶';
-    playBtn.style.display = '';
+    if (playBtn) playBtn.style.display = '';
+    if (btnPlayAll) btnPlayAll.textContent = '▶';
+    updateScrub();
   }
 
   function applyClip(i, opts) {
     const clip = clipAt(i);
     if (!clip) return;
-    cur = i; S.cur = i;
+    opts = opts || {};
+    cur = i;
+    S.cur = i;
     applyLayout(clip);
     renderLayers(clip);
-    if (clip.kind === 'video' || clip.kind === 'transition') {
-      if (video.getAttribute('src') !== clip.src) {
-        video.setAttribute('src', clip.src);
+    setHud(clip, Number(clip.in || 0));
+    const wantSrc = clipSrc(clip);
+    const srcChanged = video.getAttribute('src') !== wantSrc;
+    if (isVideoClip(clip)) {
+      if (srcChanged) {
+        video.setAttribute('src', wantSrc);
         video.load();
       }
-      const inS = Number(clip.in || 0);
-      const seekNow = () => { try { video.currentTime = inS; } catch (e) {} setHud(clip, inS); };
+      const target = (opts.seekTo !== undefined && opts.seekTo !== null) ? Number(opts.seekTo) : Number(clip.in || 0);
+      const seekNow = () => {
+        try { video.currentTime = clamp(target, 0, Math.max(0, (video.duration || target + 1) - 0.05)); } catch (e) {}
+        setHud(clip, target);
+        updateScrub();
+      };
       if (video.readyState >= 1) seekNow();
       else video.addEventListener('loadedmetadata', seekNow, { once: true });
     } else {
       try { video.pause(); } catch (e) {}
       setHud(clip, Number(clip.in || 0));
     }
-    if (opts && opts.play) startPlayback();
+    updateScrub();
+    if (opts.play) startPlayback();
     else stopPlayback(false);
   }
 
-  function currentClip() { return clipAt(S.cur); }
+  function resumeTime(clip) {
+    if (!isVideoClip(clip)) return Number(clip.in || 0);
+    const t = Number(video.currentTime || 0);
+    const inS = Number(clip.in || 0);
+    const outS = Number(clip.out || (inS + playDur(clip)));
+    if (t >= inS + 0.05 && t <= outS - 0.1) return t;
+    return inS;
+  }
+
+  function tick() {
+    if (!S.playing) return;
+    const clip = currentClip();
+    if (!clip) { stopPlayback(false); return; }
+    const inS = Number(clip.in || 0);
+    const outS = Number(clip.out || (inS + playDur(clip)));
+    if (!isVideoClip(clip)) {
+      const el = (performance.now() - S.stillStart) / 1000;
+      setHud(clip, inS + el);
+      updateScrub();
+      if (el >= playDur(clip)) { advance(); return; }
+    } else {
+      const t = Number(video.currentTime || 0);
+      if (t >= outS - 0.05) { advance(); return; }
+      setHud(clip, Math.max(inS, t));
+      updateScrub();
+    }
+    S.raf = requestAnimationFrame(tick);
+  }
 
   function advance() {
     const clip = currentClip();
-    if (!clip) { stopPlayback(true); return; }
+    if (!clip) { stopPlayback(false); return; }
     if (S.mode === 'sequence' && S.cur < clips.length - 1) {
       applyClip(S.cur + 1, { play: true });
     } else {
@@ -594,39 +753,26 @@ export default function(component) {
   function startPlayback() {
     const clip = currentClip();
     if (!clip) return;
+    if (S.raf) { cancelAnimationFrame(S.raf); S.raf = null; }
+    if (S.timer) { clearTimeout(S.timer); S.timer = null; }
     S.playing = true;
-    playBtn.style.display = 'none';
-    if (clip.kind === 'still') {
-      const durS = Math.max(0.4, Number(clip.dur || 10));
-      const t0 = performance.now();
-      const tick = () => {
-        if (!S.playing) return;
-        const el = (performance.now() - t0) / 1000;
-        setHud(clip, Math.min(durS, el));
-        if (el >= durS) { advance(); return; }
-        S.raf = requestAnimationFrame(tick);
-      };
+    if (playBtn) playBtn.style.display = 'none';
+    if (btnPlayAll) btnPlayAll.textContent = '⏸';
+    const startAt = resumeTime(clip);
+    if (!isVideoClip(clip)) {
+      S.stillStart = performance.now() - Math.max(0, (startAt - Number(clip.in || 0)) * 1000);
       S.raf = requestAnimationFrame(tick);
       return;
     }
-    const inS = Number(clip.in || 0);
-    const outS = Math.max(inS + 0.2, Number(clip.out || clip.dur || 10));
-    const tick = () => {
-      if (!S.playing) return;
-      const t = video.currentTime || 0;
-      if (t >= outS - 0.05) { advance(); return; }
-      setHud(clip, Math.max(inS, t));
-      S.raf = requestAnimationFrame(tick);
-    };
     const kick = () => {
-      try { video.currentTime = Math.min(inS, Math.max(0, (video.duration || outS) - 0.05)); } catch (e) {}
+      try { video.currentTime = startAt; } catch (e) {}
       const p = video.play();
       if (p && p.catch) {
         p.catch(() => {
           video.muted = true;
           video.play().then(() => setTip('浏览器阻止了自动播放，已静音播放')).catch(() => {
             S.playing = false;
-            playBtn.style.display = '';
+            if (playBtn) playBtn.style.display = '';
             setTip('此片段无法播放（文件缺失或被占用）');
           });
         });
@@ -637,25 +783,76 @@ export default function(component) {
     else video.addEventListener('canplay', kick, { once: true });
   }
 
-  function toggle() {
-    if (S.playing) stopPlayback(true);
-    else { S.mode = 'clip'; startPlayback(); }
+  function togglePlayback(mode) {
+    if (S.playing) { stopPlayback(true); return; }
+    S.mode = mode || 'clip';
+    startPlayback();
   }
 
-  // 用 onclick 指派而不是 addEventListener：元件 JS 每次 Streamlit 重跑都會再執行一次，
-  // addEventListener 會疊加出多個 handler（點一下跳兩次）。
-  playBtn.onclick = (e) => { e.stopPropagation(); S.mode = 'clip'; startPlayback(); };
+  // ---- 播放條：只作用在「當前這段影片」上，點擊/拖曳＝跳轉，不改入出點 ----
+  function seekLocal(t) {
+    const clip = currentClip();
+    if (!clip) return;
+    const len = clipLength();
+    t = clamp(Number(t), 0, Math.max(0, len - 0.05));
+    if (isVideoClip(clip)) {
+      try { video.currentTime = t; } catch (e) {}
+    }
+    setHud(clip, t);
+    updateScrub();
+  }
+  if (scrub && scrubTrack) {
+    const ratio = (e) => {
+      const r = scrubTrack.getBoundingClientRect();
+      return clamp((e.clientX - r.left) / Math.max(1, r.width), 0, 0.9999);
+    };
+    scrub.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      S.scrubDrag = true;
+      try { scrub.setPointerCapture(e.pointerId); } catch (err) {}
+      if (S.playing) stopPlayback(false);
+      seekLocal(ratio(e) * clipLength());
+    });
+    scrub.addEventListener('pointermove', (e) => {
+      if (!S.scrubDrag) return;
+      seekLocal(ratio(e) * clipLength());
+    });
+    const end = () => { S.scrubDrag = false; };
+    scrub.addEventListener('pointerup', end);
+    scrub.addEventListener('pointercancel', end);
+  }
+
+  // ---- 走帶按鈕 ----
+  const setMark = (which) => {
+    const clip = currentClip();
+    if (!clip) return;
+    const t = clipTime();
+    // 先在本地更新標記，回寫 Python 前就能看到效果
+    if (which === 'in') {
+      if (t < Number(clip.out || 1e9) - 0.2) clip.in = t;
+    } else {
+      if (t > Number(clip.in || 0) + 0.2) clip.out = t;
+    }
+    setHud(clip, t);
+    updateScrub();
+    emit({ type: 'set_trim', which: which, time: +Number(t).toFixed(3) });
+    setTip((which === 'in' ? '入点已设为 ' : '出点已设为 ') + fmt(t));
+  };
+
+  // 用 onclick 指派而不是 addEventListener：元件 JS 每次 Streamlit 重跑都會再執行一次
+  if (playBtn) { playBtn.textContent = '▶'; playBtn.onclick = (e) => { e.stopPropagation(); togglePlayback('clip'); }; }
+  if (btnPlayAll) btnPlayAll.onclick = (e) => { e.stopPropagation(); togglePlayback('sequence'); };
+  if (btnPrev) btnPrev.onclick = (e) => { e.stopPropagation(); stopPlayback(true); emit({ type: 'select_step', delta: -1 }); };
+  if (btnNext) btnNext.onclick = (e) => { e.stopPropagation(); stopPlayback(true); emit({ type: 'select_step', delta: 1 }); };
+  if (btnIn) btnIn.onclick = (e) => { e.stopPropagation(); setMark('in'); };
+  if (btnOut) btnOut.onclick = (e) => { e.stopPropagation(); setMark('out'); };
   video.onclick = () => { if (S.playing) stopPlayback(true); };
   stage.onclick = (e) => { if (e.target === stage || e.target === board || e.target === textImg || e.target === still) { if (S.playing) stopPlayback(true); } };
 
   function bindKeys() {
-    function fireStep(delta) {
-      stopPlayback(true);
-      emit({ type: 'select_step', delta: delta });
-    }
     // 這支 handler 每次重跑都重新指派：keydown 監聽只掛一次，但呼叫到的必須是「當輪」的
-    // setTriggerValue／DOM 參照。早先只有第一次掛的那份閉包，Streamlit 重跑後 setTriggerValue
-    // 已失效，方向鍵看起來完全沒反應（空白鍵只動本機播放所以看起來正常）。
+    // setTriggerValue／DOM 參照。早先只有第一次掛的那份閉包，Streamlit 重跑後
+    // setTriggerValue 已失效，方向鍵看起來完全沒反應（空白鍵只動本機播放所以看起來正常）。
     S.keyDispatch = (e) => {
       // 元件渲染在 shadow DOM，事件冒泡到 document 時 target 會被 retarget 成宿主元素，
       // 所以要用 composedPath() 才能看到真正的焦點元素（輸入框/富文本編輯區）。
@@ -666,10 +863,11 @@ export default function(component) {
         return n.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       });
       if (isTyping) return;
-      // 不要用 e.defaultPrevented 過濾：頁面上的富文本編輯器會先 preventDefault 方向鍵。
-      if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggle(); }
-      else if (e.code === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); fireStep(1); }
-      else if (e.code === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); fireStep(-1); }
+      if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); togglePlayback(S.playing ? S.mode : 'clip'); }
+      else if (e.code === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); stopPlayback(true); emit({ type: 'select_step', delta: 1 }); }
+      else if (e.code === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); stopPlayback(true); emit({ type: 'select_step', delta: -1 }); }
+      else if (e.code === 'KeyI') { e.preventDefault(); e.stopPropagation(); setMark('in'); }
+      else if (e.code === 'KeyO') { e.preventDefault(); e.stopPropagation(); setMark('out'); }
     };
     if (S.keyBound) return;
     S.keyBound = true;
@@ -681,18 +879,34 @@ export default function(component) {
   }
   bindKeys();
 
-  // Python 側按「播放全序列」時會送新的 autoplay.nonce
+  function refreshClipData() {
+    const clip = currentClip();
+    if (!clip) return;
+    applyLayout(clip);
+    renderLayers(clip);
+    setHud(clip, clipTime());
+    updateScrub();
+    if (S.playing && !S.raf) S.raf = requestAnimationFrame(tick);
+  }
+
+  // 影片載入後才知道實際長度，用來校正播放條
+  video.addEventListener('loadedmetadata', () => { if (currentClip()) updateScrub(); });
+  video.addEventListener('durationchange', () => { if (currentClip()) updateScrub(); });
+
+  // 每趟 Streamlit 重跑都會執行到這裡
   const auto = data.autoplay || null;
   if (auto && auto.nonce && auto.nonce !== S.lastCmdNonce) {
     S.lastCmdNonce = auto.nonce;
-    const mode = auto.mode === 'sequence' ? 'sequence' : 'clip';
-    setTimeout(() => { S.mode = mode; applyClip(cur, { play: true }); }, 30);
-  } else if (S.cur !== cur || video.getAttribute('src') !== (clipAt(cur) || {}).src) {
+    S.mode = auto.mode === 'sequence' ? 'sequence' : 'clip';
+    setTimeout(() => startPlayback(), 30);
+  } else if (S.cur !== cur) {
+    // Python 換了選中的片段：重新載入並停在入點
     S.mode = 'clip';
+    S.playing = false;
     applyClip(cur, { play: false });
-  } else if (!S.playing) {
-    // 同一片段、只是資料（入出點/樣式/貼圖）更新：保持暫停並重繪圖層
-    applyClip(cur, { play: false });
+  } else {
+    // 同一片段：資料（入出點/評論/貼圖）更新時只重畫，不動播放頭
+    refreshClipData();
   }
 }
 """
