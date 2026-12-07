@@ -19,6 +19,7 @@ from utils.PathUtils import get_video_duration, is_artifact_valid, load_config, 
 from utils.Variables import (
     CHUNI_CHAIN_TYPES,
     DIFFICULTY_MAP,
+    LEVEL_LABELS,
     REVERSE_LEVEL_LABELS,
     intl_music_info_path,
     jp_music_info_path,
@@ -633,9 +634,11 @@ def _normalize_raw_score_record(raw: dict, region: str = "INT", db_ctx: Optional
 
     raw_li = raw.get("level_index")
     if raw_li is None and raw.get("level_name"):
-        raw_li = DIFFICULTY_MAP.get(str(raw["level_name"]).upper())
+        ln_key = str(raw["level_name"]).strip().upper()
+        raw_li = LEVEL_LABELS.get(DIFFICULTY_MAP.get(ln_key, ln_key))
     if raw_li is None and isinstance(raw.get("difficulty"), str):
-        raw_li = DIFFICULTY_MAP.get(raw["difficulty"].upper())
+        d_key = raw["difficulty"].strip().upper()
+        raw_li = LEVEL_LABELS.get(DIFFICULTY_MAP.get(d_key, d_key))
     elif raw_li is None and isinstance(raw.get("difficulty"), int):
         raw_li = raw["difficulty"]
     level_index = max(0, min(4, int(raw_li if raw_li is not None else 3)))
