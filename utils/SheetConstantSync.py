@@ -20,8 +20,46 @@ CHUNIREC_JP_URL = "https://reiwa.f5.si/chunirec_all.json"
 SHEET_META_PATH = os.path.join("music_datasets", "sheet_sync_meta.json")
 SHEET_NEW_SONGS_PATH = os.path.join("music_datasets", "sheet_new_songs.json")
 LEVEL_OVERRIDE_PATH = os.path.join("music_datasets", "level_override.json")
+CONST_HISTORY_PATH = os.path.join("music_datasets", "const_history.json")
+SONG_ALIASES_PATH = os.path.join("music_datasets", "song_aliases.json")
 INTL_MUSIC_PATH = os.path.join("music_datasets", "intl_songs_info.json")
 JP_MUSIC_PATH = os.path.join("music_datasets", "jp_songs_info.json")
+
+DEFAULT_SONG_ALIASES = {
+    "groups": [
+        ['ピアノ協奏曲第1番"蠍火"', 'ピアノ協奏曲第１番”蠍火”'],
+        ['ÅMARA(大未来電脳)', 'ÅMARA (大未来電脳)'],
+        ['雷切 -RAIKIRI-', '雷切-RAIKIRI-'],
+        ['おいでよ！高須らいむランド', 'おいでよ！ 高須らいむランド'],
+        ['アイデンティティ (104期NEW Ver.)', 'アイデンティティ（104期NEW Ver.）'],
+        ['ナイト・オブ・ナイツ(かめりあ\'s "ワンス・アポン・ア・ナイト"Remix)', 'ナイト・オブ・ナイツ (かめりあ’s“ワンス・アポン・ア・ナイト”Remix)'],
+        ['Nyan cat', 'Nyan Cat'],
+        ['†渚の小悪魔ラヴリィ〜レイディオ†', '†渚の小悪魔ラヴリィ～レイディオ†'],
+        ['Satellite System ft. Diana Chiaki', 'Satellite System ft.Diana Chiaki'],
+        ['Iudicium "Apocalypsis Mix"', 'Iudicium “Apocalypsis Mix”'],
+        ['幾四音 -Ixion-', '幾四音-Ixion-'],
+        ['DA’AT -The First Seeker of Souls-', "DA'AT -The First Seeker of Souls-"],
+        ['We Are Us (IOSYS TRAX Remix)', 'We Are Us(IOSYS TRAX Remix)'],
+        ['本能的Survivor', '本能的 Survivor'],
+        ['One With One (Eden Ver.)', 'One with One (Eden ver.)'],
+        ['Reach for the Stars', 'Reach For The Stars'],
+        ['Surprising Thanks!! (Crazy:B Ver.)', 'Surprising Thanks!! (Crazy:B ver.)'],
+        ['KNOT (104期 Ver.)', 'KNOT（104期Ver.）'],
+        ['眩耀夜行 (104期 Ver.)', '眩耀夜行（104期Ver.）'],
+        ['いただきバベル(Prod.ケンモチヒデフミ)', 'いただきバベル (Prod. ケンモチヒデフミ)'],
+        ['ONLY YOUR STARS! (Trickstar Ver.)', 'ONLY YOUR STARS!（Trickstar Ver.）'],
+        ['Breaking Dawn(feat.棗いつき)', 'Breaking Dawn (feat. 棗いつき)'],
+        ['you (vocal)', 'you (Vocal)'],
+        ['SQUAD-phvntom-', 'SQUAD-Phvntom-'],
+        ['BRAND NEW STARS!! (ALKALOID Ver.)', 'BRAND NEW STARS!! (ALKALOID ver.)'],
+        ['Bad Apple!! feat.nomico(REDALiCE Remix)', 'Bad Apple!! feat.nomico (REDALiCE Remix)'],
+        ['スン(マイル)フラワー〜Sun(Mile)Flower', 'スン(マイル)フラワー～Sun(Mile)Flower'],
+        ['君と夏色っ！～わんダフルバケーション〜', '君と夏色っ！～わんダフルバケーション～'],
+        ['妖々跋扈～Who done it!!!', '妖々跋扈\u3000～ Who done it！！！'],
+        ['Help me, ERINNNNNN!! (Band Ver.)', 'Help me, ERINNNNNN!!（Band ver.）'],
+    ],
+    "alias_to_canonical": {},
+}
 
 DIFF_ABBR = {
     "BAS": "BASIC",
@@ -59,10 +97,67 @@ def _norm_ver(name):
 
 
 def _norm_title(title):
-    """用于精确曲名未命中时的兜底比对。"""
+    """用于精确曲名未命中时的兜底比对（统一 NFKC/引号/波浪号/大小写/空白）。"""
     if not title:
         return ""
-    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(title))).strip()
+    s = unicodedata.normalize("NFKC", str(title))
+    s = (
+        s.replace("\u201c", '"').replace("\u201d", '"').replace("\u2033", '"')
+         .replace("\u2018", "'").replace("\u2019", "'").replace("\u2032", "'")
+         .replace("\u301c", "~").replace("\uff5e", "~")
+    )
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+def _compact_title(title):
+    """去除所有空白后的归一化曲名，解决括号/连字符前后空格差异。"""
+    norm = _norm_title(title)
+    return re.sub(r"\s+", "", norm) if norm else ""
+
+
+def load_song_aliases(base_dir="."):
+    """加载并合并默认与本地曲名别名表，返回 {key: [equivalent_titles...]} 索引。"""
+    alias_path = os.path.join(base_dir, SONG_ALIASES_PATH)
+    groups = [list(g) for g in DEFAULT_SONG_ALIASES["groups"]]
+    a2c = dict(DEFAULT_SONG_ALIASES["alias_to_canonical"])
+
+    if os.path.exists(alias_path):
+        try:
+            with open(alias_path, encoding="utf-8") as f:
+                local = json.load(f)
+            if isinstance(local, dict):
+                for g in local.get("groups") or []:
+                    if isinstance(g, list) and len(g) >= 2 and g not in groups:
+                        groups.append(g)
+                for k, v in (local.get("alias_to_canonical") or {}).items():
+                    if k and v:
+                        a2c[k] = v
+        except Exception:
+            pass
+    else:
+        try:
+            _atomic_write_json(alias_path, DEFAULT_SONG_ALIASES)
+        except Exception:
+            pass
+
+    all_groups = list(groups)
+    for alias, canon in a2c.items():
+        all_groups.append([alias, canon])
+
+    equiv_map = {}
+    for g in all_groups:
+        cleaned = [str(x).strip() for x in g if x and str(x).strip()]
+        if len(cleaned) < 2:
+            continue
+        for item in cleaned:
+            for key in (item, _norm_title(item), _compact_title(item)):
+                if not key:
+                    continue
+                bucket = equiv_map.setdefault(key, [])
+                for cand in cleaned:
+                    if cand not in bucket:
+                        bucket.append(cand)
+    return equiv_map
 
 
 def _parse_float(raw):
@@ -291,19 +386,167 @@ def choose_column(version_name, prev_col, curr_col, default="curr"):
     return default
 
 
-def _build_norm_index(const_map):
+def _build_norm_index(const_map, alias_lookup=None):
     idx = {}
     for title, diffs in const_map.items():
-        norm = _norm_title(title)
-        if norm and norm not in idx:
-            idx[norm] = diffs
+        for k in (_norm_title(title), _compact_title(title)):
+            if k and k not in idx:
+                idx[k] = diffs
+        if alias_lookup:
+            for eq in (
+                alias_lookup.get(title)
+                or alias_lookup.get(_norm_title(title))
+                or alias_lookup.get(_compact_title(title))
+                or []
+            ):
+                for ek in (_norm_title(eq), _compact_title(eq)):
+                    if ek and ek not in idx:
+                        idx[ek] = diffs
     return idx
 
 
-def _lookup_song_consts(title, const_map, norm_index):
+def _lookup_song_consts(title, const_map, norm_index, alias_lookup=None):
     if not title:
         return None
-    return const_map.get(title) or norm_index.get(_norm_title(title))
+    hit = const_map.get(title) or norm_index.get(_norm_title(title)) or norm_index.get(_compact_title(title))
+    if hit:
+        return hit
+    if alias_lookup:
+        for eq in (
+            alias_lookup.get(title)
+            or alias_lookup.get(_norm_title(title))
+            or alias_lookup.get(_compact_title(title))
+            or []
+        ):
+            hit = const_map.get(eq) or norm_index.get(_norm_title(eq)) or norm_index.get(_compact_title(eq))
+            if hit:
+                return hit
+    return None
+
+
+def _title_in_set(title, exact_set, norm_set, compact_set, alias_lookup=None):
+    if not title:
+        return False
+    if title in exact_set or _norm_title(title) in norm_set or _compact_title(title) in compact_set:
+        return True
+    if alias_lookup:
+        for eq in (
+            alias_lookup.get(title)
+            or alias_lookup.get(_norm_title(title))
+            or alias_lookup.get(_compact_title(title))
+            or []
+        ):
+            if eq in exact_set or _norm_title(eq) in norm_set or _compact_title(eq) in compact_set:
+                return True
+    return False
+
+
+def _register_title_keys(title, exact_set, norm_set, compact_set):
+    if not title:
+        return
+    exact_set.add(title)
+    nt = _norm_title(title)
+    if nt:
+        norm_set.add(nt)
+    ct = _compact_title(title)
+    if ct:
+        compact_set.add(ct)
+
+
+def parse_const_history(
+    spreadsheet_id=SPREADSHEET_ID,
+    prev_col=None,
+    curr_col=None,
+    prev_map=None,
+    curr_map=None,
+    existing_history=None,
+    timeout=20,
+):
+    """抓取试算表「定数変動」分页与本轮版本前后对比，生成定数变动历史记录。"""
+    history = {}
+    if isinstance(existing_history, dict):
+        for song_title, diff_map in existing_history.items():
+            if not isinstance(diff_map, dict):
+                continue
+            dst_diffs = history.setdefault(song_title, {})
+            for diff_name, entries in diff_map.items():
+                if isinstance(entries, list):
+                    dst_diffs[diff_name] = list(entries)
+
+    def _append_entry(song_title, diff_name, from_ver, to_ver, from_val, to_val, source):
+        if not song_title or not diff_name or from_val is None or to_val is None:
+            return
+        delta = round(to_val - from_val, 1)
+        if abs(delta) < 1e-6:
+            return
+        entries = history.setdefault(song_title, {}).setdefault(diff_name, [])
+        key = (str(from_ver or ""), str(to_ver or ""), round(from_val, 1), round(to_val, 1))
+        for e in entries:
+            ek = (str(e.get("from_ver") or ""), str(e.get("to_ver") or ""), e.get("from"), e.get("to"))
+            if ek == key:
+                return
+        entries.append({
+            "from_ver": str(from_ver or ""),
+            "to_ver": str(to_ver or ""),
+            "from": round(from_val, 1),
+            "to": round(to_val, 1),
+            "delta": delta,
+            "source": source,
+        })
+
+    tabs = fetch_sheet_tabs(spreadsheet_id=spreadsheet_id, timeout=timeout)
+    for gid, name in tabs:
+        if "定数変動" not in name and "変動" not in name:
+            continue
+        csv_url = (
+            f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
+            f"/export?format=csv&gid={gid}"
+        )
+        text = _http_get_text(csv_url, timeout=timeout, encoding="utf-8-sig")
+        rows = list(csv.reader(io.StringIO(text)))
+
+        hdr_idx = None
+        for idx, row in enumerate(rows[:15]):
+            stripped = [c.strip() for c in row]
+            if "曲名" in stripped and "譜面" in stripped:
+                hdr_idx = idx
+                break
+        if hdr_idx is None:
+            continue
+
+        hdr = [c.strip() for c in rows[hdr_idx]]
+        blocks = []
+        for c in range(len(hdr) - 4):
+            if hdr[c] == "曲名" and hdr[c + 1] == "譜面":
+                # 常见列序: 曲名, 譜面, ジャンル, prev_ver, curr_ver, 変動
+                # 或无ジャンル列: 曲名, 譜面, prev_ver, curr_ver, 変動
+                if c + 4 < len(hdr) and _parse_float(rows[hdr_idx + 1][c + 3] if hdr_idx + 1 < len(rows) and c + 3 < len(rows[hdr_idx + 1]) else "") is not None:
+                    blocks.append((c, c + 3, c + 4, hdr[c + 3], hdr[c + 4]))
+                elif c + 3 < len(hdr):
+                    blocks.append((c, c + 2, c + 3, hdr[c + 2], hdr[c + 3]))
+
+        for row in rows[hdr_idx + 1:]:
+            for c_title, c_prev, c_curr, f_ver, t_ver in blocks:
+                if c_curr >= len(row):
+                    continue
+                title = row[c_title].strip()
+                diff = DIFF_ABBR.get(row[c_title + 1].strip().upper())
+                if not title or not diff:
+                    continue
+                pv = _parse_float(row[c_prev])
+                cv = _parse_float(row[c_curr])
+                _append_entry(title, diff, f_ver, t_ver, pv, cv, f"sheet:{name}")
+
+    # 再合并主定数表 prev_map -> curr_map 的差异，避免变动分页遗漏
+    if prev_map and curr_map and prev_col and curr_col:
+        for title, curr_diffs in curr_map.items():
+            prev_diffs = prev_map.get(title) or {}
+            for diff, cv in curr_diffs.items():
+                pv = prev_diffs.get(diff)
+                if pv is not None and cv is not None:
+                    _append_entry(title, diff, prev_col, curr_col, pv, cv, "sheet:main_diff")
+
+    return history
 
 
 def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
@@ -343,6 +586,7 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
     prev_map = parsed["prev_map"]
     curr_map = parsed["curr_map"]
     genre_map = parsed["genre_map"]
+    alias_lookup = load_song_aliases(base_dir=base_dir)
 
     jp_slot = choose_column(ver["jp_version"], prev_col, curr_col, default="curr")
     if ver["same_version"]:
@@ -353,19 +597,36 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
     jp_consts = curr_map if jp_slot == "curr" else prev_map
     int_consts = curr_map if int_slot == "curr" else prev_map
 
-    # 1. 更新并补充日服曲库
+    # 1. 更新并补充日服曲库（先收集真实 chunirec 曲名并清理此前别名未对齐导致的重复 sheet_ 项）
     jp_charts_updated = 0
     jp_new_songs_added = 0
-    jp_norm_idx = _build_norm_index(jp_consts)
+    jp_norm_idx = _build_norm_index(jp_consts, alias_lookup=alias_lookup)
     jp_existing_titles = set()
     jp_existing_norm = set()
+    jp_existing_compact = set()
+
+    real_jp_titles, real_jp_norm, real_jp_compact = set(), set(), set()
+    for song in jp_songs:
+        meta = song.get("meta") or {}
+        t = meta.get("title")
+        sid = str(meta.get("id") or "")
+        if t and not sid.startswith("sheet_"):
+            _register_title_keys(t, real_jp_titles, real_jp_norm, real_jp_compact)
+
+    dedup_jp = []
+    for song in jp_songs:
+        meta = song.get("meta") or {}
+        t = meta.get("title")
+        sid = str(meta.get("id") or "")
+        if sid.startswith("sheet_") and _title_in_set(t, real_jp_titles, real_jp_norm, real_jp_compact, alias_lookup):
+            continue
+        dedup_jp.append(song)
+    jp_songs = dedup_jp
 
     for song in jp_songs:
         title = (song.get("meta") or {}).get("title")
-        if title:
-            jp_existing_titles.add(title)
-            jp_existing_norm.add(_norm_title(title))
-        matched = _lookup_song_consts(title, jp_consts, jp_norm_idx)
+        _register_title_keys(title, jp_existing_titles, jp_existing_norm, jp_existing_compact)
+        matched = _lookup_song_consts(title, jp_consts, jp_norm_idx, alias_lookup=alias_lookup)
         if not matched:
             continue
         data = song.setdefault("data", {})
@@ -389,7 +650,7 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
                 jp_charts_updated += 1
 
     for title, diffs in jp_consts.items():
-        if title in jp_existing_titles or _norm_title(title) in jp_existing_norm:
+        if _title_in_set(title, jp_existing_titles, jp_existing_norm, jp_existing_compact, alias_lookup):
             continue
         jp_songs.append({
             "meta": {
@@ -412,8 +673,7 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
             },
             "aliases": [],
         })
-        jp_existing_titles.add(title)
-        jp_existing_norm.add(_norm_title(title))
+        _register_title_keys(title, jp_existing_titles, jp_existing_norm, jp_existing_compact)
         jp_new_songs_added += 1
 
     if jp_songs:
@@ -426,9 +686,9 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
         t = (song.get("meta") or {}).get("title")
         if t:
             jp_by_title.setdefault(t, song)
-            nt = _norm_title(t)
-            if nt:
-                jp_by_norm.setdefault(nt, song)
+            for k in (_norm_title(t), _compact_title(t)):
+                if k:
+                    jp_by_norm.setdefault(k, song)
 
     intl_songs = []
     if os.path.exists(intl_path):
@@ -440,18 +700,27 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
         except Exception:
             intl_songs = []
 
+    real_intl_titles, real_intl_norm, real_intl_compact = set(), set(), set()
+    for song in intl_songs:
+        t = song.get("title")
+        if t and song.get("id"):
+            _register_title_keys(t, real_intl_titles, real_intl_norm, real_intl_compact)
+    intl_songs = [
+        s for s in intl_songs
+        if s.get("id") or not _title_in_set(s.get("title"), real_intl_titles, real_intl_norm, real_intl_compact, alias_lookup)
+    ]
+
     intl_charts_updated = 0
     intl_new_songs_added = 0
-    int_norm_idx = _build_norm_index(int_consts)
+    int_norm_idx = _build_norm_index(int_consts, alias_lookup=alias_lookup)
     intl_existing_titles = set()
     intl_existing_norm = set()
+    intl_existing_compact = set()
 
     for song in intl_songs:
         title = song.get("title")
-        if title:
-            intl_existing_titles.add(title)
-            intl_existing_norm.add(_norm_title(title))
-        matched = _lookup_song_consts(title, int_consts, int_norm_idx)
+        _register_title_keys(title, intl_existing_titles, intl_existing_norm, intl_existing_compact)
+        matched = _lookup_song_consts(title, int_consts, int_norm_idx, alias_lookup=alias_lookup)
         if not matched:
             continue
         diffs = song.setdefault("difficulty", {})
@@ -462,9 +731,14 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
                 intl_charts_updated += 1
 
     for title, diffs in int_consts.items():
-        if title in intl_existing_titles or _norm_title(title) in intl_existing_norm:
+        if _title_in_set(title, intl_existing_titles, intl_existing_norm, intl_existing_compact, alias_lookup):
             continue
-        jp_match = jp_by_title.get(title) or jp_by_norm.get(_norm_title(title))
+        jp_match = jp_by_title.get(title) or jp_by_norm.get(_norm_title(title)) or jp_by_norm.get(_compact_title(title))
+        if not jp_match:
+            for eq in (alias_lookup.get(title) or alias_lookup.get(_norm_title(title)) or []):
+                jp_match = jp_by_title.get(eq) or jp_by_norm.get(_norm_title(eq)) or jp_by_norm.get(_compact_title(eq))
+                if jp_match:
+                    break
         jp_meta = (jp_match or {}).get("meta") or {}
         intl_songs.append({
             "id": str(jp_meta.get("idx") or ""),
@@ -476,12 +750,35 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
             "bpm": str(jp_meta.get("bpm") or ""),
             "note_designers": {},
         })
-        intl_existing_titles.add(title)
-        intl_existing_norm.add(_norm_title(title))
+        _register_title_keys(title, intl_existing_titles, intl_existing_norm, intl_existing_compact)
         intl_new_songs_added += 1
 
     if intl_songs:
         _atomic_write_json(intl_path, intl_songs)
+
+    # 3. 定数变动历史表（定数変動まとめ + 本轮 prev/curr 变化）
+    history_path = os.path.join(base_dir, CONST_HISTORY_PATH)
+    existing_history = {}
+    if os.path.exists(history_path):
+        try:
+            with open(history_path, encoding="utf-8") as f:
+                loaded_hist = json.load(f)
+                if isinstance(loaded_hist, dict):
+                    existing_history = loaded_hist
+        except Exception:
+            existing_history = {}
+    try:
+        const_history = parse_const_history(
+            prev_col=prev_col,
+            curr_col=curr_col,
+            prev_map=prev_map,
+            curr_map=curr_map,
+            existing_history=existing_history,
+        )
+        _atomic_write_json(history_path, const_history)
+    except Exception as exc:
+        errors.append(f"定数变动历史抓取失败: {exc}")
+        const_history = existing_history
 
     # 3. 合并覆盖表 level_override.json 与新曲列表 sheet_new_songs.json
     new_songs_path = os.path.join(base_dir, SHEET_NEW_SONGS_PATH)
@@ -531,6 +828,7 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
         "jp_charts_updated": jp_charts_updated,
         "intl_charts_updated": intl_charts_updated,
         "override_songs": len(existing_override),
+        "const_history_songs": len(const_history),
         "errors": errors,
     }
     _atomic_write_json(meta_path, meta)

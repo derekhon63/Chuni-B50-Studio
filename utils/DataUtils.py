@@ -1273,22 +1273,33 @@ def _norm_song_title_key(title):
 
 
 def _expand_title_candidates(song_name):
-    """返回曲名自身及经 song_aliases.json 展开的候选名称列表。"""
+    """返回曲名自身及经 song_aliases.json / DEFAULT_SONG_ALIASES 展开的候选名称列表。"""
     cands = [song_name]
+    groups = []
+    alias_to_canon = {}
+    try:
+        from utils.SheetConstantSync import DEFAULT_SONG_ALIASES
+        groups.extend(DEFAULT_SONG_ALIASES.get("groups") or [])
+        alias_to_canon.update(DEFAULT_SONG_ALIASES.get("alias_to_canonical") or {})
+    except Exception:
+        pass
     alias_path = os.path.join("music_datasets", "song_aliases.json")
     alias_data = _load_optional_json(alias_path) or {}
     if isinstance(alias_data, dict):
-        canon = (alias_data.get("alias_to_canonical") or {}).get(song_name)
-        if canon and canon not in cands:
-            cands.append(canon)
-        norm_in = _norm_song_title_key(song_name)
-        for group in alias_data.get("groups") or []:
-            if not isinstance(group, list):
-                continue
-            if song_name in group or any(_norm_song_title_key(g) == norm_in for g in group):
-                for g in group:
-                    if g and g not in cands:
-                        cands.append(g)
+        groups.extend(alias_data.get("groups") or [])
+        alias_to_canon.update(alias_data.get("alias_to_canonical") or {})
+
+    canon = alias_to_canon.get(song_name)
+    if canon and canon not in cands:
+        cands.append(canon)
+    norm_in = _norm_song_title_key(song_name)
+    for group in groups:
+        if not isinstance(group, list):
+            continue
+        if song_name in group or any(_norm_song_title_key(g) == norm_in for g in group):
+            for g in group:
+                if g and g not in cands:
+                    cands.append(g)
     return cands
 
 
