@@ -1227,6 +1227,150 @@ def cn_version_titles():
     return {entry["version"]: entry["title"] for entry in meta.get("versions") or [] if entry.get("version") is not None}
 
 
+# chunirec meta.version -> (版本数字 ID, 完整版本标题)
+CHUNIREC_VERSION_TO_INFO = {
+    "無印": (10000, "CHUNITHM"),
+    "PLUS": (10500, "CHUNITHM PLUS"),
+    "AIR": (11000, "CHUNITHM AIR"),
+    "AIR+": (11500, "CHUNITHM AIR PLUS"),
+    "STAR": (12000, "CHUNITHM STAR"),
+    "STAR+": (12500, "CHUNITHM STAR PLUS"),
+    "AMAZON": (13000, "CHUNITHM AMAZON"),
+    "AMAZON+": (13500, "CHUNITHM AMAZON PLUS"),
+    "CRYSTAL": (14000, "CHUNITHM CRYSTAL"),
+    "CRYSTAL+": (14500, "CHUNITHM CRYSTAL PLUS"),
+    "PARADISE": (15000, "CHUNITHM PARADISE"),
+    "PARADISE×": (15500, "CHUNITHM PARADISE LOST"),
+    "PARADISE LOST": (15500, "CHUNITHM PARADISE LOST"),
+    "NEW": (20000, "CHUNITHM NEW"),
+    "NEW+": (20500, "CHUNITHM NEW PLUS"),
+    "NEW PLUS": (20500, "CHUNITHM NEW PLUS"),
+    "SUN": (21000, "CHUNITHM SUN"),
+    "SUN+": (21500, "CHUNITHM SUN PLUS"),
+    "SUN PLUS": (21500, "CHUNITHM SUN PLUS"),
+    "LUMINOUS": (22000, "CHUNITHM LUMINOUS"),
+    "LUMINOUS+": (22500, "CHUNITHM LUMINOUS PLUS"),
+    "LUMINOUS PLUS": (22500, "CHUNITHM LUMINOUS PLUS"),
+    "VERSE": (23000, "CHUNITHM VERSE"),
+    "X-VERSE": (24000, "CHUNITHM X-VERSE"),
+    "X-VERSE-X": (24500, "CHUNITHM X-VERSE-X"),
+    "Mate": (25000, "CHUNITHM Mate"),
+    "MATE": (25000, "CHUNITHM Mate"),
+}
+
+_SONG_VERSION_CACHE = None
+
+
+def clear_song_version_cache():
+    global _SONG_VERSION_CACHE
+    _SONG_VERSION_CACHE = None
+
+
+def _norm_song_title_key(title):
+    if not title:
+        return ""
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(title))).strip().lower()
+
+
+def _expand_title_candidates(song_name):
+    """返回曲名自身及经 song_aliases.json 展开的候选名称列表。"""
+    cands = [song_name]
+    alias_path = os.path.join("music_datasets", "song_aliases.json")
+    alias_data = _load_optional_json(alias_path) or {}
+    if isinstance(alias_data, dict):
+        canon = (alias_data.get("alias_to_canonical") or {}).get(song_name)
+        if canon and canon not in cands:
+            cands.append(canon)
+        norm_in = _norm_song_title_key(song_name)
+        for group in alias_data.get("groups") or []:
+            if not isinstance(group, list):
+                continue
+            if song_name in group or any(_norm_song_title_key(g) == norm_in for g in group):
+                for g in group:
+                    if g and g not in cands:
+                        cands.append(g)
+    return cands
+
+
+def _build_song_version_index():
+    """构建曲名/别名 -> (version_id, version_title) 查找表（以 chunirec 为准）。"""
+    exact_map = {}
+    norm_map = {}
+    jp_songs = _load_optional_json(jp_music_info_path) or []
+    for song in jp_songs:
+        meta = song.get("meta") or {}
+        ver_raw = str(meta.get("version") or "").strip()
+        info = CHUNIREC_VERSION_TO_INFO.get(ver_raw) or CHUNIREC_VERSION_TO_INFO.get(ver_raw.upper())
+        if not info:
+            continue
+        title = meta.get("title") or ""
+        names = [title] + [a for a in (song.get("aliases") or []) if isinstance(a, str)]
+        for name in names:
+            if not name:
+                continue
+            exact_map.setdefault(name, info)
+            nk = _norm_song_title_key(name)
+            if nk:
+                norm_map.setdefault(nk, info)
+
+    # sheet_new_songs.json 作为日服/国际服最新一期新曲补充
+    new_songs_data = _load_optional_json(os.path.join("music_datasets", "sheet_new_songs.json")) or {}
+    new_ver_raw = str(new_songs_data.get("version") or "").strip()
+    new_info = CHUNIREC_VERSION_TO_INFO.get(new_ver_raw) or CHUNIREC_VERSION_TO_INFO.get(new_ver_raw.upper())
+    if new_info:
+        for title in (new_songs_data.get("charts") or {}).keys():
+            if not title:
+                continue
+            exact_map.setdefault(title, new_info)
+            nk = _norm_song_title_key(title)
+            if nk:
+                norm_map.setdefault(nk, new_info)
+
+    # 最后以国服落雪曲库作为缺失兜底
+    cn_titles = cn_version_titles() or {}
+    cn_songs = _load_optional_json(music_info_path) or []
+    cn_exact = {}
+    cn_norm = {}
+    for song in cn_songs:
+        ver_id = song.get("version")
+        title = song.get("title") or ""
+        if ver_id is None or not title:
+            continue
+        info = (ver_id, cn_titles.get(ver_id) or "")
+        cn_exact.setdefault(title, info)
+        nk = _norm_song_title_key(title)
+        if nk:
+            cn_norm.setdefault(nk, info)
+    return exact_map, norm_map, cn_exact, cn_norm
+
+
+def resolve_song_version_info(song_name: str):
+    """按 chunirec 优先查询曲目版本归属，返回 (version_id, version_title)。"""
+    global _SONG_VERSION_CACHE
+    if not song_name:
+        return None, ""
+    if _SONG_VERSION_CACHE is None:
+        _SONG_VERSION_CACHE = _build_song_version_index()
+    exact_map, norm_map, cn_exact, cn_norm = _SONG_VERSION_CACHE
+
+    candidates = _expand_title_candidates(song_name)
+    for cand in candidates:
+        if cand in exact_map:
+            return exact_map[cand]
+    for cand in candidates:
+        nk = _norm_song_title_key(cand)
+        if nk and nk in norm_map:
+            return norm_map[nk]
+    for cand in candidates:
+        if cand in cn_exact:
+            return cn_exact[cand]
+    for cand in candidates:
+        nk = _norm_song_title_key(cand)
+        if nk and nk in cn_norm:
+            return cn_norm[nk]
+    return None, ""
+
+
 def cn_filter_assets(server):
     """
     加载补齐派生字段所需的曲库。

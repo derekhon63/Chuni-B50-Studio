@@ -872,34 +872,24 @@ def _render_mmj_board(record_detail, style_config):
     # C. 右下分数区
     _mmj_number(draw, str(record_detail['score']), 1650.9, 920.6, 93.8, MMJ_SCORE_INK, num_font, 16)
 
-    # 曲目版本 logo：优先按「这首歌的版本号」找图（versions/{version}.png，
-    # 例：20500 = HERA 那一期），没有才退回样式里设的 int/cn/jp/custom。
+    # 曲目版本 logo：优先以 chunirec（jp_songs_info）为准查「这首歌的版本号」找图
+    # （versions/{version}.png，例：20500 = HERA 那一期），缺失时才兜底国服曲库或样式默认图。
     logo_dir = os.path.join(f"{image_root_path}/Base/content/versions")
     version_region = str(style_config.get('versionLogo') or 'int').lower()
     song_version = None
+    version_title = ""
     try:
-        _db = load_config(music_info_path, use_cache=True) or []
-        for _song in _db:
-            if _song.get('title') == record_detail.get('song_name'):
-                song_version = _song.get('version')
-                break
+        from utils.DataUtils import resolve_song_version_info
+        song_version, version_title = resolve_song_version_info(record_detail.get('song_name') or '')
     except Exception:
         song_version = None
+        version_title = ""
     logo_path = ""
     for _cand in ([f"{song_version}.png"] if song_version else []) + [f"{version_region}.png", "custom.png"]:
         _p = os.path.join(logo_dir, _cand)
         if is_artifact_valid(_p):
             logo_path = _p
             break
-    # 曲库有「版本号→版本名」的表（DataUtils.cn_version_titles），有就用文字，
-    # 比一张固定的 logo 准：HERA 是 20500 = CHUNITHM NEW PLUS，不该显示 VERSE。
-    version_title = ""
-    try:
-        from utils.DataUtils import cn_version_titles
-        if song_version:
-            version_title = (cn_version_titles() or {}).get(song_version) or ""
-    except Exception:
-        version_title = ""
 
     fc_status = str(record_detail.get('full_combo') or '').lower()
     if fc_status == 'alljustice':
