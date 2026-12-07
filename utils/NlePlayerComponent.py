@@ -120,8 +120,8 @@ def _text_layer_url(item: dict, section: str, style_cfg: Optional[dict]) -> str:
 
 
 def _still_url(item: dict, section: str, style_cfg: Optional[dict]) -> str:
-    # v2：片頭／片尾的靜態幀改成「背景影片幀＋依設定疊模板」，舊快取是黑底那一版，用版本號作廢。
-    key = {"v": 2, "kind": "still", "text": item.get("text") or "", "style": item.get("text_style") or {},
+    # v3：片頭／片尾改成「主題背景圖＋文字底板」，舊快取（黑底／背景影片抽幀那幾版）作廢。
+    key = {"v": 3, "kind": "still", "text": item.get("text") or "", "style": item.get("text_style") or {},
            "section": section, "no_overlay": bool(item.get("no_overlay")), "bg_page": bool(item.get("bg_page")),
            "cfg": style_cfg or {}}
     def _build():
@@ -236,41 +236,27 @@ def _main_clip_payload(item: dict, idx: int, section: str, style_cfg: Optional[d
 
 
 def _oped_clip_payload(item: dict, idx: int, section: str, style_cfg: Optional[dict]) -> dict:
-    """片頭／片尾片段：成品＝背景影片 bg.mp4 ＋（依設定）片頭模板底圖 ＋ 文字層。
+    """片頭／片尾片段：一個固定畫面播滿設定的秒數（不出現影片）。
 
-    所以這裡給播放器真正的 video（bg.mp4），board 放模板、text 放即時文字圖，
-    預覽播放時背景是會動的，跟歌曲片段同一套走帶。
+    畫面內容＝主題背景圖（舞台／角色／填色）＋文字底板＋文字，由 compose_program_frame
+    一次合成；播放器用 still 模式跑進度條，時間就等於該頁的 duration。
     """
     dur = _clip_duration(item)
     label = f"{'片头' if section == 'intro' else '片尾'} #{idx + 1}"
-
-    bg_video = os.path.join(bgclips_path, "bg.mp4")
-    src = media_url(bg_video) if is_artifact_valid(bg_video) else ""
-
-    has_text = bool(str(item.get("text") or "").strip()) or bool(item.get("overlay_images"))
-    board_url = ""
-    if not item.get("no_overlay") and (bool(item.get("bg_page")) or has_text):
-        raw_theme = str((style_cfg or {}).get("themes") or "default")
-        intro_theme = raw_theme[7:] if raw_theme.startswith("custom_") else raw_theme
-        intro_bg = os.path.join(image_root_path, "Base", "intro", intro_theme, "IntroBase.png")
-        if is_artifact_valid(intro_bg):
-            board_url = media_url(intro_bg)
-
     return {
         "key": f"{section}:{idx}",
         "section": section,
         "idx": idx,
         "id": f"{section}_{idx}",
         "label": label,
-        "kind": "video" if src else "still",
-        # 片頭是整屏背景影片，不是歌曲那種小視窗；模板底圖要蓋在影片上面。
+        "kind": "still",
         "videoRect": {"l": 0.0, "t": 0.0, "h": 1080},
-        "boardAbove": True,
-        "board": board_url,
-        "text": _text_layer_url(item, section, style_cfg),
+        "boardAbove": False,
+        "board": "",
+        "text": "",
         "overlays": _overlays_payload(item),
-        "src": src,
-        "still": "" if src else _still_url(item, section, style_cfg),
+        "src": "",
+        "still": _still_url(item, section, style_cfg),
         "dur": dur,
         "in": 0.0,
         "out": float(dur),

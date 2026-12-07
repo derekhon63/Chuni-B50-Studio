@@ -436,8 +436,22 @@ def compose_program_frame(
         # 底圖規則與出片端 ImageUtils 對齊：
         #   [无底图] → 不疊；背景板頁 → 疊模板；有文字 → 疊模板再由下方文字層疊字；
         #   沒文字又非背景板 → 出片就是純背景影片，這裡也不疊。
+        _raw_theme = str(cfg.get("themes") or "default")
+        _intro_theme = _raw_theme[7:] if _raw_theme.startswith("custom_") else _raw_theme
+        still_bg = os.path.join(image_root_path, "Base", "intro", _intro_theme, "Background.png")
         bg_clip = os.path.join(bgclips_path, "bg.mp4")
-        if is_artifact_valid(bg_clip):
+        if is_artifact_valid(still_bg):
+            # 片頭──用主題專屬的固定背景圖（舞台／角色／填色已合成在圖內），
+            # 不再從通用背景影片抽幀，也不必再套一次調暗。
+            try:
+                with Image.open(still_bg) as s_im:
+                    s_rgb = s_im.convert("RGB")
+                    if s_rgb.size != (1920, 1080):
+                        s_rgb = s_rgb.resize((1920, 1080), Image.Resampling.LANCZOS)
+                    canvas.paste(s_rgb, (0, 0))
+            except Exception:
+                pass
+        elif is_artifact_valid(bg_clip):
             try:
                 fb = extract_video_frame_bytes(bg_clip, 0, mtime=os.path.getmtime(bg_clip))
                 if fb:

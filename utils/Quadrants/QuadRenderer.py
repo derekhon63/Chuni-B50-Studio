@@ -336,8 +336,17 @@ def render_info_segment(
     bg_reader = None
     writer = None
     try:
-        # 1. 背景视频
+        # 1. 背景视频：片頭／片尾用主題固定背景（Background.png 快取成的影片），其餘用 bg.mp4
         bg_video_path = os.path.abspath(f"{bgclips_path}/bg.mp4")
+        try:
+            from utils.IntroBackground import ensure_intro_bg_video
+            _intro_bg = ensure_intro_bg_video((ctx.style_config or {}).get('themes'))
+            if _intro_bg:
+                bg_video_path = os.path.abspath(_intro_bg)
+                # 背景圖本身已含色彩填色，不再套 darkness，否則會比預覽暗一截
+                darkness = 0
+        except Exception as exc:
+            print(f"[QuadRenderer] 片頭背景影片不可用，退回 bg.mp4：{exc}")
         if not os.path.exists(bg_video_path):
             raise FileNotFoundError(f"背景视频不存在: {bg_video_path}")
         # profiling 实测：对本项目 bg.mp4，cv2 软解(~9.3ms/帧) 快于 ffmpeg -hwaccel

@@ -571,7 +571,7 @@ class InfoSegmentGenerator(VideoGenerator):
             raise ValueError(f"缺少 duration 字段: {clip_config}")
         
         # 准备路径
-        bg_video_path = self._get_bg_video_path()
+        bg_video_path = self._get_bg_video_path(clip_config)
         bg_image_path = self._get_bg_image_path(clip_config)
         bg_audio_path = self._get_bg_audio_path(clip_config)
 
@@ -653,9 +653,27 @@ class InfoSegmentGenerator(VideoGenerator):
             # os.replace 成功之后这里是空操作。
             _discard_staged(staged_path)
     
-    def _get_bg_video_path(self) -> str:
-        """获取背景视频路径"""
+    def _get_bg_video_path(self, clip_config: Optional[dict] = None) -> str:
+        """获取背景视频路径
+
+        片頭／片尾（id 以 intro_ / ending_ 開頭）用主題專屬的固定背景：把
+        Base/intro/<theme>/Background.png 快取成一支可 loop 的影片，讓 ffmpeg 當普通
+        背景影片解；其他片段仍用通用 bg.mp4。兩者都用影片輸入，出片流程不必分支，
+        背景圖本身已含填色，因此不再套用 darkness。
+        """
         from utils.Variables import bgclips_path
+        self._bg_is_still_intro = False
+        cid = str((clip_config or {}).get('id') or '')
+        if cid.startswith(('intro_', 'ending_')):
+            try:
+                from utils.IntroBackground import ensure_intro_bg_video
+                theme = (self.style_config or {}).get('themes')
+                intro_video = ensure_intro_bg_video(theme)
+                if intro_video:
+                    self._bg_is_still_intro = True
+                    return os.path.abspath(intro_video).replace('\\', '/')
+            except Exception as exc:
+                print(f"[SegmentUtils] 片頭背景影片不可用，退回 bg.mp4：{exc}")
         path = os.path.abspath(f"{bgclips_path}/bg.mp4").replace('\\', '/')
         if not os.path.exists(path):
             raise FileNotFoundError(f"背景视频不存在: {path}")
@@ -760,6 +778,9 @@ class InfoSegmentGenerator(VideoGenerator):
         """构建FFmpeg命令组件（仅用于 info 片段）"""
         duration = clip_config['duration']
         darkness = self.style_config['darkness']
+        # 片頭／片尾用的是主題固定背景圖（已含色彩填色），再套一次調暗會比預覽暗一截
+        if getattr(self, '_bg_is_still_intro', False):
+            darkness = 0
         overlay_timeline = resolve_clip_overlay_timeline(clip_config, bg_image_path, float(duration))
 
         # 先把基础输入全部排好，回绕用的额外 bg 输入一律追加在它们之后
