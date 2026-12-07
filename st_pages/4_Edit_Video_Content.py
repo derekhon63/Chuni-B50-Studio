@@ -312,6 +312,68 @@ def _save_all_and_apply(vc: dict):
     save_config(video_config_output_file, vc)
 
 
+def _switch_b50_version(vc: dict, version_info: dict) -> dict:
+    """切換主軌到另一個 B50 版本（重建前／目前），並把每首歌的編輯內容搬過去。
+
+    只換「排名與順序」，不碰 intro/ending；自訂與過渡片段保持在後方。
+    切換前會先備份目前的 video_configs。
+    """
+    save_dir = os.path.dirname(current_paths["video_config"])
+    snap_path = version_info.get("path") or ""
+    snapshot = load_config(snap_path, use_cache=False)
+    if not isinstance(snapshot, list) or not snapshot:
+        raise ValueError("這個版本的 B50 快照讀不到內容")
+
+    backup_path = os.path.join(save_dir, f"video_configs_backup_{time.strftime('%Y%m%d_%H%M%S')}.json")
+    save_config(backup_path, vc)
+
+    tmp_path = os.path.join(save_dir, "_switch_b50_tmp.json")
+    try:
+        gen_video_config(
+            snapshot, image_output_path, video_download_path, tmp_path,
+            G_config["CLIP_START_INTERVAL"], G_config["CLIP_PLAY_TIME"],
+            G_config["DEFAULT_COMMENT_PLACEHOLDERS"],
+        )
+        new_vc = load_config(tmp_path, use_cache=False) or {}
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+    new_main = new_vc.get("main") or []
+    if not new_main:
+        raise ValueError("新版本的 B50 沒有可用的曲目片段")
+
+    def _key(clip):
+        return (str(clip.get("id")), str(clip.get("level_index")))
+
+    edit_map = {}
+    extras = []
+    for clip in vc.get("main") or []:
+        cid = str(clip.get("clip_id") or "")
+        if cid.startswith(("Best_", "New_")):
+            edit_map[_key(clip)] = clip
+        else:
+            extras.append(clip)
+
+    carried = 0
+    for clip in new_main:
+        old = edit_map.get(_key(clip))
+        if not old:
+            continue
+        carried += 1
+        for field in ("text", "text_segments", "text_style", "overlay_images",
+                      "start", "end", "duration", "video", "main_image"):
+            if field in old:
+                clip[field] = old[field]
+
+    vc["main"] = new_main + extras
+    vc["b50_version"] = version_info.get("version") or "current"
+    return {"main_count": len(new_main), "carried": carried, "extras": len(extras), "backup": backup_path}
+
+
 def _format_clip_label(item: dict, idx: int) -> str:
     cid = str(item.get("clip_id") or f"#{idx + 1}")
     diff = REVERSE_LEVEL_LABELS.get(item.get("level_index"), "MAS")
@@ -842,6 +904,46 @@ if video_config:
                 _save_all_and_apply(video_config)
                 st.switch_page("st_pages/6_Compostie_Videos.py")
 
+    # ================= B50 版本切換（重建前的舊版 / 目前新版） =================
+    try:
+        from utils.CardLibrary import list_b50_versions
+        _b50_save_dir = os.path.dirname(current_paths["video_config"])
+        _b50_versions = list_b50_versions(_b50_save_dir)
+    except Exception:
+        _b50_versions = []
+
+    if len(_b50_versions) > 1:
+        with st.container(border=True):
+            _cur_ver = str(video_config.get("b50_version") or "current")
+            _ver_labels = []
+            _cur_idx = 0
+            for _i, _v in enumerate(_b50_versions):
+                _ver_labels.append(_v["label"] + ("（目前使用）" if _v["version"] == _cur_ver else ""))
+                if _v["version"] == _cur_ver:
+                    _cur_idx = _i
+            _vcol1, _vcol2 = st.columns([2.4, 1.0], vertical_alignment="center")
+            with _vcol1:
+                _picked_ver = st.selectbox(
+                    "B50 版本", range(len(_ver_labels)), index=_cur_idx,
+                    format_func=lambda k: _ver_labels[k], key="b50_version_pick",
+                )
+            with _vcol2:
+                if st.button("切换到此版本", key="b50_version_switch_btn", width="stretch"):
+                    try:
+                        _switch_res = _switch_b50_version(video_config, _b50_versions[_picked_ver])
+                        _save_all_and_apply(video_config)
+                        st.session_state.current_index = 0
+                        st.session_state.editor_selection = ("main", 0)
+                        st.session_state["sel_text_seg_idx"] = 0
+                        st.toast(
+                            f"已切换：主轨 {_switch_res['main_count']} 首，沿用编辑 {_switch_res['carried']} 首（原配置已备份）",
+                            icon="✅",
+                        )
+                        st.rerun()
+                    except Exception as _exc:
+                        st.error(f"切换失败：{_exc}", icon="❌")
+            st.caption("切換會重排主軌順序，並按曲目把評論／樣式／貼圖／入出點搬過去；自訂與過渡片段保留在後方。切換前會先備份原配置。")
+
     active_list = video_config.get(sel_sec) or []
     active_item = active_list[sel_idx] if active_list else None
 
@@ -1021,7 +1123,7 @@ if video_config:
 
                 media_mode = st.radio(
                     "新增类型",
-                    ["存档曲目", "插入过渡影片", "插入 B30 模版卡"],
+                    ["存档曲目", "插入过渡影片", "插入 B30 模版卡", "插入旧卡"],
                     horizontal=True,
                     key="media_bin_mode",
                     label_visibility="collapsed",
@@ -1113,7 +1215,7 @@ if video_config:
                         except Exception as exc:
                             st.error(f"插入过渡影片失败：{exc}", icon="❌")
 
-                else:
+                elif media_mode == "插入 B30 模版卡":
                     tpl_src = st.radio(
                         "分数来源",
                         ["存档成绩 / JSON", "导入查分器", "自己填"],
@@ -1235,6 +1337,50 @@ if video_config:
                                     st.rerun()
                                 except Exception as exc:
                                     st.error(f"生成模版卡失败：{exc}", icon="❌")
+
+                elif media_mode == "插入旧卡":
+                    from utils.CardLibrary import load_cards, card_to_clip
+
+                    _card_save_dir = os.path.dirname(current_paths["video_config"])
+                    _cards = load_cards(_card_save_dir)
+                    if not _cards:
+                        st.info(
+                            "小卡库是空的。只有「B50 数据过时、重新建立存档」时，旧片段才会自动存成小卡；"
+                            "建好之后回到这一页就会看到。",
+                            icon="ℹ️",
+                        )
+                    else:
+                        st.caption(f"小卡库里共 {len(_cards)} 张卡（含评论、样式、贴图与入出点）。")
+                        _card_labels = [
+                            f"{c.get('song_name') or '?'}"
+                            f" · {REVERSE_LEVEL_LABELS.get(c.get('level_index'), '?')}"
+                            f" · 来自 {c.get('origin_save') or '旧存档'}"
+                            for c in _cards
+                        ]
+                        _card_pick = st.selectbox(
+                            "选择小卡", range(len(_card_labels)),
+                            format_func=lambda k: _card_labels[k], key="card_lib_pick",
+                        )
+                        _card = _cards[_card_pick]
+                        _card_clip = _card.get("clip") or {}
+                        _card_text = str(_card_clip.get("text") or "").strip()
+                        st.caption("评论：" + (_card_text[:80] if _card_text else "（无）"))
+                        _ov_n = len(_card_clip.get("overlay_images") or [])
+                        if _ov_n:
+                            st.caption(f"贴图 {_ov_n} 张；入点 {_card_clip.get('start')}s / 出点 {_card_clip.get('end')}s")
+                        if st.button("插入所选小卡", key="card_lib_insert_btn", width="stretch", type="primary"):
+                            _existing_ids = [str(c.get("clip_id") or "") for c in (video_config.get("main") or [])]
+                            _new_card_clip = card_to_clip(
+                                _card, _existing_ids,
+                                default_duration=G_config.get("CLIP_PLAY_TIME", 10),
+                            )
+                            _ins_pos = (sel_idx + 1) if sel_sec == "main" else None
+                            _new_i = add_main_clip(video_config, _new_card_clip, insert_at=_ins_pos)
+                            _save_all_and_apply(video_config)
+                            st.session_state.current_index = _new_i
+                            st.session_state.editor_selection = ("main", _new_i)
+                            st.toast(f"已插入小卡：{_card.get('song_name') or ''}", icon="✅")
+                            st.rerun()
 
     with col_monitor:
         with st.container(border=True, height="stretch"):
