@@ -826,10 +826,12 @@ if st.session_state.get('config_saved', False):
                     # 读取文件
                     content = uploaded_file.read()
                     raw_data = json.loads(content.decode('utf-8'))
+                    full_uploaded_raw = None
 
                     # 浏览器脚本只能拿到「曲名/难度/分数」，拿不到名次；排进前 30 要用定数算 rating，
                     # 定数在 App 的曲库里。所以抓包档（records）在这里就地转成 best/new。
                     if isinstance(raw_data, dict) and "records" in raw_data and "best" not in raw_data:
+                        full_uploaded_raw = raw_data
                         # 依据上面选定的外服区服（INT / JP）使用对应定数优先级计算 B30/N20
                         converted = records_to_best_new(raw_data.get("records") or [], region=selected_region)
                         if converted["best"]:
@@ -929,6 +931,8 @@ if st.session_state.get('config_saved', False):
                                         data_type,
                                         region=selected_region,
                                     )
+                                    if full_uploaded_raw is not None:
+                                        save_config(os.path.join(save_dir, "all_records_raw.json"), full_uploaded_raw)
                                 
                                 # 成功
                                 st.toast(f"成功解析 {len(processed_data)} 首曲目", icon="✅")

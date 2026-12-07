@@ -3,17 +3,27 @@ TimelineUtils.py - Step 4-1 時間軸編輯器純資料操作輔助函式
 （片頭/片尾頁增刪改、主曲目片段增刪排序、總時長統計）
 """
 
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
+from datetime import datetime
 from typing import Optional
 
-from utils.PageUtils import calculate_rating, parse_oped_text_markers, record_levels
-from utils.PathUtils import get_video_duration, is_artifact_valid
-from utils.Variables import DIFFICULTY_MAP, REVERSE_LEVEL_LABELS
+from utils.PageUtils import build_song_indexes, calculate_rating, parse_oped_text_markers, record_levels
+from utils.PathUtils import get_video_duration, is_artifact_valid, load_config, save_config
+from utils.Variables import (
+    CHUNI_CHAIN_TYPES,
+    DIFFICULTY_MAP,
+    REVERSE_LEVEL_LABELS,
+    intl_music_info_path,
+    jp_music_info_path,
+    music_info_path,
+)
 
 
 def _default_oped_page(section: str, order: int = 1) -> dict:
@@ -472,7 +482,150 @@ def import_transition_video(
     }
 
 
-def _normalize_raw_score_record(raw: dict) -> dict:
+_BG_DL_LOCK = threading.Lock()
+_BG_CONFIG_LOCK = threading.Lock()
+_BG_DL_JOBS: dict[str, dict] = {}
+_BG_DL_LOG_PATH = os.path.join("logs", "b30_card_download.log")
+
+
+def _log_bg_download(msg: str) -> None:
+    """寫入帶時間戳記的背景下載日誌。"""
+    try:
+        os.makedirs(os.path.dirname(_BG_DL_LOG_PATH), exist_ok=True)
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with open(_BG_DL_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(f"[{ts}] {msg}\n")
+    except OSError:
+        pass
+
+
+def _load_song_db_context() -> dict:
+    """載入三服曲庫索引與定數覆蓋表（供 B30 模版卡解析重複使用）。"""
+    def _safe_load(path: str):
+        if not path or not os.path.exists(path):
+            return []
+        try:
+            return load_config(path, use_cache=False) or []
+        except Exception:
+            return []
+
+    song_db = _safe_load(music_info_path)
+    jp_song_db = _safe_load(jp_music_info_path)
+    intl_song_db = _safe_load(intl_music_info_path)
+    indexes = build_song_indexes(song_db, jp_song_db, intl_song_db)
+
+    override = {}
+    ov_path = os.path.join("music_datasets", "level_override.json")
+    if os.path.exists(ov_path):
+        try:
+            with open(ov_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+                if isinstance(loaded, dict):
+                    override = loaded
+        except Exception:
+            override = {}
+
+    return {"indexes": indexes, "override": override}
+
+
+def _enrich_record_from_song_dbs(
+    rec: dict,
+    region: str = "INT",
+    db_ctx: Optional[dict] = None,
+    has_explicit_level: bool = False,
+    has_explicit_rating: bool = False,
+) -> dict:
+    """依三服曲庫與定數覆蓋表補全 id、曲師、三服定數與 Rating。"""
+    ctx = db_ctx or _load_song_db_context()
+    indexes = ctx.get("indexes") or {}
+    override = ctx.get("override") or {}
+
+    song_name = str(rec.get("song_name") or "").strip()
+    level_index = int(rec.get("level_index", 3))
+    diff_label = REVERSE_LEVEL_LABELS.get(level_index, "MASTER")
+    region_upper = str(region or "INT").upper()
+
+    cn_info = (indexes.get("CN_TITLE") or {}).get(song_name)
+    if not cn_info and region_upper == "CN" and rec.get("id") not in (None, ""):
+        cn_info = (indexes.get("CN") or {}).get(str(rec.get("id")))
+    jp_info = (indexes.get("JP") or {}).get(song_name)
+    intl_info = (indexes.get("INT") or {}).get(song_name)
+
+    # 規範化歌曲 ID：優先用國服曲庫 id（對應落雪封面 CDN 與 downloads/{id}-{DIFF}.mp4）
+    if cn_info and cn_info.get("id") not in (None, ""):
+        rec["id"] = cn_info["id"]
+    elif intl_info and intl_info.get("id") not in (None, "") and str(rec.get("id") or "").startswith("Custom_"):
+        rec["id"] = intl_info["id"]
+    elif jp_info and (jp_info.get("meta") or {}).get("id") not in (None, "") and str(rec.get("id") or "").startswith("Custom_"):
+        rec["id"] = jp_info["meta"]["id"]
+
+    if not rec.get("artist"):
+        if cn_info and cn_info.get("artist"):
+            rec["artist"] = str(cn_info["artist"])
+        elif jp_info and (jp_info.get("meta") or {}).get("artist"):
+            rec["artist"] = str(jp_info["meta"]["artist"])
+        elif intl_info and intl_info.get("artist"):
+            rec["artist"] = str(intl_info["artist"])
+
+    def _flt(v):
+        try:
+            x = float(v)
+            return x if x > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    l_cn = _flt(rec.get("level_cn"))
+    l_jp = _flt(rec.get("level_jp"))
+    l_int = _flt(rec.get("level_int"))
+
+    if l_cn is None and cn_info:
+        for d in cn_info.get("difficulties", []):
+            if d.get("difficulty") == level_index:
+                l_cn = _flt(d.get("level_value"))
+                break
+
+    if l_jp is None and jp_info and diff_label in (jp_info.get("data") or {}):
+        l_jp = _flt(jp_info["data"][diff_label].get("const"))
+
+    if l_int is None and intl_info and diff_label in (intl_info.get("difficulty") or {}):
+        l_int = _flt(intl_info["difficulty"][diff_label])
+
+    ov_val = None
+    if region_upper != "CN":
+        ov_val = _flt((override.get(song_name) or {}).get(diff_label))
+
+    if region_upper == "JP":
+        order_vals = (l_jp, l_int, l_cn, ov_val)
+    elif region_upper == "INT":
+        order_vals = (l_int, l_jp, l_cn, ov_val)
+    else:
+        order_vals = (l_cn, l_jp, l_int)
+
+    db_lvl = next((v for v in order_vals if v is not None), None)
+    raw_lvl = _flt(rec.get("level"))
+
+    if has_explicit_level and raw_lvl is not None:
+        base_lvl = raw_lvl
+    else:
+        base_lvl = db_lvl if db_lvl is not None else (raw_lvl or 0.0)
+
+    next_lvl = _flt(rec.get("level_next")) or l_jp or l_cn or l_int or base_lvl
+
+    rec["level_cn"] = l_cn if l_cn is not None else base_lvl
+    rec["level_jp"] = l_jp if l_jp is not None else base_lvl
+    rec["level_int"] = l_int if l_int is not None else base_lvl
+    rec["level"] = base_lvl
+    rec["level_next"] = next_lvl
+
+    score = int(rec.get("score") or 0)
+    cur_rating = float(rec.get("rating") or 0.0)
+    if (not has_explicit_rating or cur_rating <= 0) and score > 0 and base_lvl > 0:
+        rec["rating"] = round(float(calculate_rating(score, base_lvl)), 4)
+
+    return rec
+
+
+def _normalize_raw_score_record(raw: dict, region: str = "INT", db_ctx: Optional[dict] = None) -> dict:
     """將各來源（水魚／落雪／油猴／手動字典）的單筆成績正規化為建圖通用欄位。"""
     song_name = str(raw.get("song_name") or raw.get("title") or "").strip()
     if not song_name:
@@ -498,24 +651,50 @@ def _normalize_raw_score_record(raw: dict) -> dict:
     l_cn = _flt(raw.get("level_cn")) or ds
     l_jp = _flt(raw.get("level_jp")) or ds
     l_int = _flt(raw.get("level_int")) or ds
-    base_lvl = _flt(raw.get("level")) or l_cn or l_jp or l_int or 14.0
+    raw_explicit_lvl = _flt(raw.get("level")) or ds
+    has_explicit_level = raw_explicit_lvl is not None
+    base_lvl = raw_explicit_lvl or l_cn or l_jp or l_int or 0.0
     next_lvl = _flt(raw.get("level_next")) or l_jp or l_cn or base_lvl
 
-    score = int(raw.get("score") or 0)
+    score = int(str(raw.get("score") or 0).replace(",", ""))
     ra = raw.get("ra") if raw.get("ra") is not None else raw.get("rating")
+    has_explicit_rating = False
     try:
-        rating_val = float(ra) if ra is not None else calculate_rating(score, base_lvl)
+        if ra is not None and float(ra) > 0:
+            rating_val = float(ra)
+            has_explicit_rating = True
+        else:
+            rating_val = calculate_rating(score, base_lvl) if (score > 0 and base_lvl > 0) else 0.0
     except (TypeError, ValueError):
-        rating_val = calculate_rating(score, base_lvl)
+        rating_val = calculate_rating(score, base_lvl) if (score > 0 and base_lvl > 0) else 0.0
 
     fc = raw.get("full_combo") or raw.get("fc") or None
-    if fc in ("", "none", "None"):
-        fc = None
-    elif fc == "ajc":
-        fc = "alljustice"
-        if score <= 0:
-            score = 1010000
+    if not fc:
+        if raw.get("isAllJustice"):
+            fc = "alljustice"
+        elif raw.get("isFullCombo"):
+            fc = "fullcombo"
+    if isinstance(fc, str):
+        fc_low = fc.strip().lower()
+        if fc_low in ("", "none"):
+            fc = None
+        elif fc_low in ("fc", "fullcombo"):
+            fc = "fullcombo"
+        elif fc_low in ("aj", "alljustice"):
+            fc = "alljustice"
+        elif fc_low in ("ajc", "alljusticecritical"):
+            fc = "alljustice"
+            if score <= 0:
+                score = 1010000
+
     fchain = raw.get("full_chain") or raw.get("fullchain") or None
+    if not fchain and raw.get("fullChainLv") not in (None, "", 0, "0"):
+        try:
+            chain_lv = int(raw["fullChainLv"])
+            if 0 <= chain_lv < len(CHUNI_CHAIN_TYPES):
+                fchain = CHUNI_CHAIN_TYPES[chain_lv]
+        except (TypeError, ValueError):
+            fchain = None
     if fchain in ("", "none", "None"):
         fchain = None
 
@@ -528,16 +707,22 @@ def _normalize_raw_score_record(raw: dict) -> dict:
         except (TypeError, ValueError):
             play_count = None
 
-    song_id = raw.get("id") or raw.get("song_id") or raw.get("mid") or f"Custom_{abs(hash(song_name)) % 100000}"
-    return {
+    song_id = (
+        raw.get("id")
+        or raw.get("song_id")
+        or raw.get("mid")
+        or raw.get("idx")
+        or f"Custom_{abs(hash(song_name)) % 100000}"
+    )
+    rec = {
         "id": song_id,
         "clip_id": raw.get("clip_id"),
         "song_name": song_name,
         "artist": str(raw.get("artist") or ""),
         "level_index": level_index,
-        "level_cn": l_cn or base_lvl,
-        "level_jp": l_jp or base_lvl,
-        "level_int": l_int or base_lvl,
+        "level_cn": l_cn,
+        "level_jp": l_jp,
+        "level_int": l_int,
         "level": base_lvl,
         "level_next": next_lvl,
         "score": score,
@@ -546,10 +731,17 @@ def _normalize_raw_score_record(raw: dict) -> dict:
         "full_chain": fchain,
         "play_count": play_count,
     }
+    return _enrich_record_from_song_dbs(
+        rec,
+        region=region,
+        db_ctx=db_ctx,
+        has_explicit_level=has_explicit_level,
+        has_explicit_rating=has_explicit_rating,
+    )
 
 
-def parse_b30_json_records(raw_obj) -> list[dict]:
-    """解析單筆字典、成績陣列、或水魚／落雪／油猴匯出 JSON，回傳正規化成績清單。"""
+def parse_b30_json_records(raw_obj, region: str = "INT") -> list[dict]:
+    """解析單筆字典、成績陣列、b30_raw、或水魚／落雪／油猴匯出 JSON，回傳正規化成績清單。"""
     candidates = []
     if isinstance(raw_obj, list):
         candidates = raw_obj
@@ -564,15 +756,43 @@ def parse_b30_json_records(raw_obj) -> list[dict]:
         elif isinstance(raw_obj.get("data"), dict):
             d = raw_obj["data"]
             candidates = list(d.get("bests") or []) + list(d.get("new_bests") or []) + list(d.get("selections") or [])
+        elif isinstance(raw_obj.get("best"), list) or isinstance(raw_obj.get("new"), list):
+            candidates = list(raw_obj.get("best") or []) + list(raw_obj.get("new") or [])
         elif isinstance(raw_obj.get("bests"), list) or isinstance(raw_obj.get("new_bests"), list):
             candidates = list(raw_obj.get("bests") or []) + list(raw_obj.get("new_bests") or [])
+
+    db_ctx = _load_song_db_context()
     out = []
     for item in candidates:
         if isinstance(item, dict) and (item.get("song_name") or item.get("title")):
-            out.append(_normalize_raw_score_record(item))
+            out.append(_normalize_raw_score_record(item, region=region, db_ctx=db_ctx))
     if not out:
         raise ValueError("未在 JSON 中找到包含 song_name / title 的有效成績記錄")
+    out.sort(key=lambda r: (float(r.get("rating") or 0.0), int(r.get("score") or 0)), reverse=True)
     return out
+
+
+def load_save_score_pool(save_dir: str, region: str = "INT") -> tuple[list[dict], str]:
+    """自動從當前存檔目錄讀取可用的成績 JSON（優先完整抓包檔，其次 b30_raw / b30_config）。"""
+    if not save_dir or not os.path.isdir(save_dir):
+        return ([], "")
+    candidates = (
+        ("all_records_raw.json", "存檔完整成績 JSON (all_records_raw.json)"),
+        ("b30_raw.json", "當前存檔原始成績 (b30_raw.json)"),
+        ("b30_config.json", "當前存檔 B50 成績 (b30_config.json)"),
+    )
+    for fname, label in candidates:
+        fpath = os.path.join(save_dir, fname)
+        if not os.path.isfile(fpath):
+            continue
+        try:
+            raw_obj = load_config(fpath, use_cache=False)
+            records = parse_b30_json_records(raw_obj, region=region)
+            if records:
+                return (records, label)
+        except Exception:
+            continue
+    return ([], "")
 
 
 def create_b30_template_clip(
@@ -583,25 +803,36 @@ def create_b30_template_clip(
     existing_clips: Optional[list] = None,
     video_path: str = "",
     duration: int = 10,
+    region: str = "INT",
+    is_other_card: bool = True,
 ) -> dict:
     """依成績欄位用當前 B30 模版生成成績底圖，並組裝為可插入時間軸的 main 片段。"""
     from utils.ImageUtils import generate_single_image
 
-    rec = _normalize_raw_score_record(record_detail)
+    rec = _normalize_raw_score_record(record_detail, region=region)
     existing_ids = {str(c.get("clip_id") or "") for c in (existing_clips or [])}
     raw_cid = str(rec.get("clip_id") or "").strip()
-    if not raw_cid or "_" not in raw_cid:
-        n = 31
-        while f"Best_{n}" in existing_ids:
+
+    if is_other_card and not raw_cid.lower().startswith("other"):
+        n = 1
+        while f"Other_{n}" in existing_ids:
             n += 1
-        raw_cid = f"Best_{n}"
+        raw_cid = f"Other_{n}"
+    elif not raw_cid or "_" not in raw_cid:
+        n = 1
+        while f"Other_{n}" in existing_ids:
+            n += 1
+        raw_cid = f"Other_{n}"
     elif raw_cid in existing_ids:
         prefix, num_part = raw_cid.split("_", 1)
-        n = int(num_part) + 1 if num_part.isdigit() else 31
+        n = int(num_part) + 1 if num_part.isdigit() else 1
         while f"{prefix}_{n}" in existing_ids:
             n += 1
         raw_cid = f"{prefix}_{n}"
+
+    other_flag = bool(is_other_card or raw_cid.lower().startswith("other"))
     rec["clip_id"] = raw_cid
+    rec["is_other_card"] = other_flag
 
     bg_dir = os.path.join(images_dir, "background")
     os.makedirs(bg_dir, exist_ok=True)
@@ -621,6 +852,7 @@ def create_b30_template_clip(
     return {
         "id": rec["id"],
         "clip_id": raw_cid,
+        "is_other_card": other_flag,
         "song_name": rec["song_name"],
         "artist": rec["artist"],
         "level_cn": rec["level_cn"],
@@ -642,6 +874,149 @@ def create_b30_template_clip(
         "end": dur_val,
         "text": "",
     }
+
+
+def _bg_job_key(save_id: str, clip_id: str) -> str:
+    return f"{save_id}:{clip_id}"
+
+
+def start_background_clip_download(
+    save_id: str,
+    clip_id: str,
+    song_record: dict,
+    video_config_path: str,
+    videos_dir: str,
+    g_config: dict,
+) -> dict:
+    """在背景執行緒搜尋並下載插入卡片對應的譜面確認影片，失敗時記錄錯誤供前台提示。"""
+    key = _bg_job_key(save_id, clip_id)
+    diff_lbl = REVERSE_LEVEL_LABELS.get(int(song_record.get("level_index", 3)), "MASTER")
+    song_name = str(song_record.get("song_name") or clip_id)
+    song_id = song_record.get("id")
+    expected_vid = os.path.normpath(os.path.join(videos_dir, f"{song_id}-{diff_lbl}.mp4"))
+
+    if song_id not in (None, "") and is_artifact_valid(expected_vid):
+        job = {
+            "key": key,
+            "save_id": save_id,
+            "clip_id": clip_id,
+            "song_name": song_name,
+            "level_index": int(song_record.get("level_index", 3)),
+            "status": "done",
+            "error": "",
+            "video_path": expected_vid,
+            "synced": True,
+            "started_at": time.time(),
+        }
+        with _BG_DL_LOCK:
+            _BG_DL_JOBS[key] = job
+        return dict(job)
+
+    with _BG_DL_LOCK:
+        existing = _BG_DL_JOBS.get(key)
+        if existing and existing.get("status") == "running":
+            return dict(existing)
+        job = {
+            "key": key,
+            "save_id": save_id,
+            "clip_id": clip_id,
+            "song_name": song_name,
+            "level_index": int(song_record.get("level_index", 3)),
+            "status": "running",
+            "error": "",
+            "video_path": "",
+            "synced": False,
+            "started_at": time.time(),
+        }
+        _BG_DL_JOBS[key] = job
+
+    song_copy = dict(song_record)
+    cfg_snapshot = dict(g_config or {})
+
+    def _worker():
+        try:
+            from utils.DataUtils import download_one_video, search_one_video
+            from utils.fetch_settings import settings_from_config
+            from utils.video_crawler import create_downloader
+
+            os.makedirs(videos_dir, exist_ok=True)
+            settings = settings_from_config(cfg_snapshot)
+            dl_instance = create_downloader(settings)
+            if dl_instance is None:
+                raise RuntimeError(f"無法建立下載器：{settings.get('downloader')}")
+
+            matched_song, search_info = search_one_video(dl_instance, song_copy)
+            if not matched_song.get("video_info_match"):
+                raise RuntimeError(f"未找到可用譜面確認影片（{search_info}）")
+
+            res = download_one_video(
+                dl_instance,
+                matched_song,
+                videos_dir,
+                high_res=bool(settings.get("download_high_res", False)),
+            )
+            if res.get("status") not in ("success", "skip"):
+                raise RuntimeError(res.get("info") or "影片下載失敗")
+
+            final_vid = os.path.normpath(
+                os.path.join(videos_dir, f"{matched_song.get('id')}-{diff_lbl}.mp4")
+            )
+            if not is_artifact_valid(final_vid):
+                raise RuntimeError(f"下載完成但找不到有效影片檔案：{final_vid}")
+
+            with _BG_CONFIG_LOCK:
+                if video_config_path and os.path.exists(video_config_path):
+                    vc = load_config(video_config_path, use_cache=False)
+                    if isinstance(vc, dict):
+                        updated = False
+                        for c in vc.get("main") or []:
+                            if str(c.get("clip_id") or "") == str(clip_id):
+                                c["video"] = final_vid
+                                updated = True
+                                break
+                        if updated:
+                            save_config(video_config_path, vc)
+
+            with _BG_DL_LOCK:
+                if key in _BG_DL_JOBS:
+                    _BG_DL_JOBS[key]["status"] = "done"
+                    _BG_DL_JOBS[key]["video_path"] = final_vid
+                    _BG_DL_JOBS[key]["error"] = ""
+            _log_bg_download(f"DONE [{clip_id}] {song_name} ({diff_lbl}) -> {final_vid}")
+        except Exception as exc:
+            err_msg = str(exc) or exc.__class__.__name__
+            with _BG_DL_LOCK:
+                if key in _BG_DL_JOBS:
+                    _BG_DL_JOBS[key]["status"] = "error"
+                    _BG_DL_JOBS[key]["error"] = err_msg
+            _log_bg_download(f"ERROR [{clip_id}] {song_name} ({diff_lbl}): {err_msg}")
+
+    t = threading.Thread(target=_worker, name=f"b30_card_dl_{clip_id}", daemon=True)
+    t.start()
+    return dict(job)
+
+
+def get_background_download_jobs(save_id: str) -> list[dict]:
+    """回傳指定存檔目前所有背景下載任務快照。"""
+    with _BG_DL_LOCK:
+        return [
+            dict(j)
+            for j in _BG_DL_JOBS.values()
+            if j.get("save_id") == save_id
+        ]
+
+
+def mark_background_download_synced(save_id: str, clip_id: str) -> None:
+    key = _bg_job_key(save_id, clip_id)
+    with _BG_DL_LOCK:
+        if key in _BG_DL_JOBS:
+            _BG_DL_JOBS[key]["synced"] = True
+
+
+def dismiss_background_download_job(save_id: str, clip_id: str) -> None:
+    key = _bg_job_key(save_id, clip_id)
+    with _BG_DL_LOCK:
+        _BG_DL_JOBS.pop(key, None)
 
 
 def calc_timeline_summary(video_config: dict) -> dict:

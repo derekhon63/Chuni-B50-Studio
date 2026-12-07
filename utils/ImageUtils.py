@@ -585,8 +585,10 @@ def _render_ra16_board(record_detail, style_config):
         raise ValueError(f"未知的等级索引: {level_index!r}（可选：0-4）")
 
     # 排名
-    idx = str(record_detail['clip_id']).split('_', 1)[1]
-    rank_text = str(int(idx)) if idx.isdigit() else idx
+    clip_id_str = str(record_detail['clip_id'])
+    is_other = clip_id_str.lower().startswith("other") or bool(record_detail.get("is_other_card"))
+    idx = clip_id_str.split('_', 1)[1] if '_' in clip_id_str else "1"
+    rank_text = "OTHER" if is_other else (str(int(idx)) if idx.isdigit() else idx)
     _ra16_text(image, rank_text, position['bestNum'][0], position['bestNum'][1],
                font_file, size['bestNum'], color['bestNum'], "center", max_width.get('bestNum'))
 
@@ -891,12 +893,21 @@ def _render_mmj_board(record_detail, style_config):
 
     clip_id = str(record_detail['clip_id'])
     is_new = clip_id.lower().startswith("new")
+    is_other = clip_id.lower().startswith("other") or bool(record_detail.get("is_other_card"))
     idx = clip_id.split('_', 1)[1] if '_' in clip_id else "1"
 
     # A. 左下编号区
-    _mmj_spaced(draw, "NEW" if is_new else "BEST", (182, 862.5), 21.6,
-                MMJ_GREEN_LABEL, num_font, "mm", 2.8)
-    _mmj_number(draw, idx.zfill(2), 182, 999.4, 138.8, (37, 48, 63), num_font)
+    if is_other:
+        other_size = 60
+        while other_size > 24:
+            if draw.textlength("OTHER", font=ImageFont.truetype(num_font, int(other_size))) + 6.0 <= 240:
+                break
+            other_size -= 2
+        _mmj_spaced(draw, "OTHER", (182, 945), other_size, (37, 48, 63), num_font, "mm", 1.5)
+    else:
+        _mmj_spaced(draw, "NEW" if is_new else "BEST", (182, 862.5), 21.6,
+                    MMJ_GREEN_LABEL, num_font, "mm", 2.8)
+        _mmj_number(draw, idx.zfill(2), 182, 999.4, 138.8, (37, 48, 63), num_font)
 
     # B. 曲目区
     title = record_detail.get('song_name') or ''
@@ -1323,7 +1334,9 @@ def generate_single_image(record_detail: dict, style_config: dict, output_path,
                 best_size = size['bestNum']
                 best_align = align['bestNum']
                 best_width = max_width.get('bestNum') or DEFAULT_TEXT_MAX_WIDTH
-                temp_img = TextDraw(temp_img, f"{prefix} #{index}", best_pos, max_width=best_width,
+                is_other = str(record_detail['clip_id']).lower().startswith("other") or bool(record_detail.get("is_other_card"))
+                best_label = "OTHER" if is_other else f"{prefix} #{index}"
+                temp_img = TextDraw(temp_img, best_label, best_pos, max_width=best_width,
                                     font_path=title_font_path, font_size=best_size,
                                     font_color=best_color, h_align=best_align)
                 
@@ -1390,26 +1403,28 @@ def generate_single_image(record_detail: dict, style_config: dict, output_path,
                 center_x = corner.width // 2
                 center_y = corner.height // 2
                 prefix, clip_number = clip_id.split("_", 1)
+                is_other = prefix.lower() == "other" or bool(record_detail.get("is_other_card"))
                 
-                # 绘制 prefix 文本（原偏移 -3, -52）
-                TextDraw(
-                    text_layer,
-                    prefix.upper(),
-                    pos=(center_x - 3, center_y - 52),  # 应用偏移
-                    font_path=fonts['title']['path'],  # 需要从ImageFont对象获取路径
-                    font_size=fonts['title']['size'],
-                    # font_color=(0, 0, 0),
-                    font_color=color['title'],
-                    h_align="center"
-                )
+                if not is_other:
+                    # 绘制 prefix 文本（原偏移 -3, -52）
+                    TextDraw(
+                        text_layer,
+                        prefix.upper(),
+                        pos=(center_x - 3, center_y - 52),  # 应用偏移
+                        font_path=fonts['title']['path'],  # 需要从ImageFont对象获取路径
+                        font_size=fonts['title']['size'],
+                        # font_color=(0, 0, 0),
+                        font_color=color['title'],
+                        h_align="center"
+                    )
                 
                 # 绘制 clip_id 文本（原偏移 -1, -6）
                 TextDraw(
                     text_layer,
-                    clip_number,
-                    pos=(center_x - 1, center_y - 6),
+                    "OTHER" if is_other else clip_number,
+                    pos=(center_x - 1, center_y - 16 if is_other else center_y - 6),
                     font_path=fonts['number']['path'],
-                    font_size=fonts['number']['size'],
+                    font_size=max(16, int(fonts['number']['size'] * 0.65)) if is_other else fonts['number']['size'],
                     # font_color=(255, 255, 255),
                     font_color=color['number'],
                     h_align="center"

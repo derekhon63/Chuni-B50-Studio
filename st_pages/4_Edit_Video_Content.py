@@ -1,9 +1,10 @@
 import streamlit as st
-import json, time, os, re, shutil, traceback
+import json, time, os, re, shutil, traceback, unicodedata
 from datetime import datetime
 from typing import Optional
 from utils.PathUtils import *
 from utils.DataUtils import gen_video_config, get_b50_data, merge_b50_data
+from utils.PageUtils import read_save_meta
 from utils.CommentEditorUI import render_nle_comment_tab, render_nle_style_tab
 from utils.NleTimelineComponent import render_nle_timeline
 from utils.ProgramMonitorComponent import compose_program_frame, render_program_monitor
@@ -20,7 +21,12 @@ from utils.TimelineUtils import (
     sort_main_clips_countdown,
     import_transition_video,
     parse_b30_json_records,
+    load_save_score_pool,
     create_b30_template_clip,
+    start_background_clip_download,
+    get_background_download_jobs,
+    mark_background_download_synced,
+    dismiss_background_download_job,
     split_clip_text_segment,
     delete_clip_text_segment,
     build_main_clip_from_b30,
@@ -394,6 +400,202 @@ if video_config:
         st.session_state.current_index = sel_idx
 
     style_cfg = _load_style_cfg()
+    save_dir = os.path.dirname(current_paths["data_file"])
+    save_meta = read_save_meta(current_paths.get("meta_file")) or {}
+    save_region = str(
+        save_meta.get("region")
+        or ("CN" if save_meta.get("server") in ("fish", "lxns") else "INT")
+    ).upper()
+
+    def _resolve_insert_pos(pos_choice: str) -> Optional[int]:
+        cur_main = video_config.get("main") or []
+        if pos_choice == "当前片段之后" and sel_sec == "main":
+            return sel_idx + 1
+        if pos_choice == "N1 与 B30 交界处":
+            for k, c in enumerate(cur_main):
+                if str(c.get("clip_id") or "").startswith("Best_"):
+                    return k
+        return None
+
+    def _insert_b30_template_and_download(
+        rec: dict,
+        insert_pos_choice: str = "当前片段之后",
+        video_path: str = "",
+        is_other_card: bool = True,
+    ):
+        rec_payload = dict(rec)
+        if is_other_card:
+            rec_payload["clip_id"] = None
+        new_clip = create_b30_template_clip(
+            rec_payload,
+            style_cfg,
+            current_paths["image_dir"],
+            video_download_path,
+            existing_clips=video_config.get("main") or [],
+            video_path=video_path,
+            duration=G_config.get("CLIP_PLAY_TIME", 10),
+            region=save_region,
+            is_other_card=is_other_card,
+        )
+        new_i = add_main_clip(video_config, new_clip, insert_at=_resolve_insert_pos(insert_pos_choice))
+        _save_all_and_apply(video_config)
+        st.session_state.current_index = new_i
+        st.session_state.editor_selection = ("main", new_i)
+        if not new_clip.get("video"):
+            start_background_clip_download(
+                save_id,
+                new_clip["clip_id"],
+                new_clip,
+                video_config_output_file,
+                video_download_path,
+                G_config,
+            )
+            st.toast(f"已插入 {new_clip['clip_id']} · {new_clip['song_name']}，正在后台自动下载谱面视频...", icon="⏬")
+        else:
+            st.toast(f"已插入 {new_clip['clip_id']} · {new_clip['song_name']}（已匹配本地视频）", icon="🃏")
+
+    @st.dialog("🔍 搜索并选择曲目", width="large")
+    def _open_b30_song_picker_dialog(pool: list[dict], source_label: str, default_pos: str):
+        st.caption(f"来源：{source_label} ｜ 共 {len(pool)} 条成绩（将生成 OTHER 卡片并自动下载缺失谱面视频）")
+        d_col1, d_col2 = st.columns([2.2, 1.0], vertical_alignment="bottom")
+        with d_col1:
+            query_raw = st.text_input(
+                "输入歌名或曲师关键词",
+                key="tpl_dlg_query",
+                placeholder="输入歌名搜索（支持模糊/空格分词匹配）",
+            )
+        with d_col2:
+            dlg_pos = st.selectbox(
+                "插入位置",
+                ["当前片段之后", "N1 与 B30 交界处", "轨道末尾"],
+                index=["当前片段之后", "N1 与 B30 交界处", "轨道末尾"].index(default_pos)
+                if default_pos in ("当前片段之后", "N1 与 B30 交界处", "轨道末尾")
+                else 0,
+                key="tpl_dlg_pos",
+            )
+        diff_filter = st.radio(
+            "难度筛选",
+            ["全部", "MASTER", "ULTIMA", "EXPERT", "ADVANCED", "BASIC"],
+            horizontal=True,
+            key="tpl_dlg_diff",
+        )
+
+        norm_q = unicodedata.normalize("NFKC", query_raw or "").casefold().strip()
+        tokens = [t for t in norm_q.split() if t]
+
+        filtered = []
+        for rec in pool:
+            diff_name = REVERSE_LEVEL_LABELS.get(int(rec.get("level_index", 3)), "MASTER")
+            if diff_filter != "全部" and diff_name != diff_filter:
+                continue
+            if tokens:
+                hay = unicodedata.normalize(
+                    "NFKC", f"{rec.get('song_name', '')} {rec.get('artist', '')}"
+                ).casefold()
+                if not all(tok in hay for tok in tokens):
+                    continue
+            filtered.append(rec)
+
+        st.caption(f"匹配到 {len(filtered)} 首" + ("（仅显示前 30 条，请输入更具体的歌名缩小范围）" if len(filtered) > 30 else ""))
+        if not filtered:
+            st.info("没有符合条件的曲目，请尝试更换关键词或切换难度筛选。")
+            return
+
+        with st.container(height=380, border=True):
+            for idx_item, rec in enumerate(filtered[:30]):
+                diff_name = REVERSE_LEVEL_LABELS.get(int(rec.get("level_index", 3)), "MASTER")
+                lvl_val = float(rec.get("level") or 0.0)
+                rating_val = float(rec.get("rating") or 0.0)
+                score_val = int(rec.get("score") or 0)
+                fc_tag = ""
+                if rec.get("full_combo") == "alljustice":
+                    fc_tag = " · `AJC`" if score_val == 1010000 else " · `AJ`"
+                elif rec.get("full_combo") == "fullcombo":
+                    fc_tag = " · `FC`"
+
+                r_col1, r_col2 = st.columns([3.8, 1.0], vertical_alignment="center")
+                with r_col1:
+                    st.markdown(
+                        f"**{rec.get('song_name', '')}** "
+                        f"`[{diff_name} {lvl_val:.1f}]` · `{score_val:,}` · R `{rating_val:.2f}`{fc_tag}"
+                    )
+                with r_col2:
+                    if st.button(
+                        "➕ 插入",
+                        key=f"tpl_dlg_pick_{idx_item}_{rec.get('id')}_{rec.get('level_index')}",
+                        type="primary",
+                        width="stretch",
+                    ):
+                        try:
+                            _insert_b30_template_and_download(rec, insert_pos_choice=dlg_pos, is_other_card=True)
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"生成模版卡失败：{exc}", icon="❌")
+
+    def _render_bg_download_status_items(jobs_list: list[dict], allow_actions: bool) -> None:
+        running = [j for j in jobs_list if j.get("status") == "running"]
+        errors = [j for j in jobs_list if j.get("status") == "error"]
+        if running:
+            names = "、".join(f"{j.get('clip_id')} ({j.get('song_name')})" for j in running)
+            st.info(f"⏳ 后台正在自动搜索并下载谱面确认视频：{names}", icon="⏬")
+        for err_job in errors:
+            c_err, c_retry, c_dismiss = st.columns([4.2, 0.85, 0.65], vertical_alignment="center")
+            with c_err:
+                st.error(
+                    f"❌ 谱面视频自动下载失败 [{err_job.get('clip_id')} · {err_job.get('song_name')}]：{err_job.get('error')}",
+                    icon="❌",
+                )
+            if allow_actions:
+                cid = str(err_job.get("clip_id") or "")
+                with c_retry:
+                    if st.button("🔄 重试", key=f"bg_dl_retry_{cid}", width="stretch"):
+                        target_clip = next(
+                            (c for c in (video_config.get("main") or []) if str(c.get("clip_id") or "") == cid),
+                            None,
+                        )
+                        if target_clip is not None:
+                            start_background_clip_download(
+                                save_id, cid, target_clip, video_config_output_file, video_download_path, G_config
+                            )
+                        else:
+                            dismiss_background_download_job(save_id, cid)
+                        st.rerun()
+                with c_dismiss:
+                    if st.button("✖ 忽略", key=f"bg_dl_dismiss_{cid}", width="stretch"):
+                        dismiss_background_download_job(save_id, cid)
+                        st.rerun()
+
+    @st.fragment(run_every=2)
+    def _render_bg_download_banner_live():
+        jobs_now = get_background_download_jobs(save_id)
+        unsynced_done = [j for j in jobs_now if j.get("status") == "done" and not j.get("synced")]
+        any_error = any(j.get("status") == "error" for j in jobs_now)
+        if unsynced_done or (any_error and not any(j.get("status") == "running" for j in jobs_now)):
+            st.rerun(scope="app")
+            return
+        _render_bg_download_status_items(jobs_now, allow_actions=False)
+
+    bg_jobs = get_background_download_jobs(save_id)
+    if any(j.get("status") == "running" for j in bg_jobs):
+        _render_bg_download_banner_live()
+    elif bg_jobs:
+        did_sync = False
+        for done_job in bg_jobs:
+            if done_job.get("status") == "done" and not done_job.get("synced"):
+                cid = str(done_job.get("clip_id") or "")
+                vpath = str(done_job.get("video_path") or "")
+                for c in video_config.get("main") or []:
+                    if str(c.get("clip_id") or "") == cid and vpath:
+                        c["video"] = vpath
+                mark_background_download_synced(save_id, cid)
+                st.toast(f"后台谱面视频已就绪：{cid} · {done_job.get('song_name')}", icon="✅")
+                did_sync = True
+        if did_sync:
+            # 重新读取确保页面持有的 video_config 与磁盘一致
+            reloaded = load_config(video_config_output_file, use_cache=False)
+            if isinstance(reloaded, dict) and "main" in reloaded:
+                video_config.update(reloaded)
+        _render_bg_download_status_items(bg_jobs, allow_actions=True)
 
     # 顶部紧凑状态条
     summary = calc_timeline_summary(video_config)
@@ -599,15 +801,6 @@ if video_config:
             with tab_media:
                 main_items = video_config.get("main") or []
 
-                def _resolve_insert_pos(pos_choice: str) -> Optional[int]:
-                    if pos_choice == "当前片段之后" and sel_sec == "main":
-                        return sel_idx + 1
-                    if pos_choice == "N1 与 B30 交界处":
-                        for k, c in enumerate(main_items):
-                            if str(c.get("clip_id") or "").startswith("Best_"):
-                                return k
-                    return None
-
                 media_mode = st.radio(
                     "新增类型",
                     ["🎵 存档曲目", "🎞️ 插入过渡影片", "🃏 插入 B30 模版卡"],
@@ -705,18 +898,87 @@ if video_config:
                 else:
                     tpl_src = st.radio(
                         "分数来源",
-                        ["✏️ 自己填", "📄 导入 JSON", "🌐 导入查分器"],
+                        ["📂 存档成绩 / JSON", "🌐 导入查分器", "✏️ 自己填"],
                         horizontal=True,
                         key="tpl_src_mode",
                         label_visibility="collapsed",
                     )
                     tpl_pos = st.selectbox("插入位置", ["当前片段之后", "N1 与 B30 交界处", "轨道末尾"], key="tpl_pos")
-                    if tpl_src == "✏️ 自己填":
+                    if tpl_src == "📂 存档成绩 / JSON":
+                        pool_files = ("all_records_raw.json", "b30_raw.json", "b30_config.json")
+                        pool_sig = (
+                            save_id,
+                            save_region,
+                            tuple(
+                                (fn, os.path.getmtime(os.path.join(save_dir, fn)))
+                                if os.path.exists(os.path.join(save_dir, fn))
+                                else (fn, 0)
+                                for fn in pool_files
+                            ),
+                        )
+                        cached_pool = st.session_state.get("tpl_auto_pool_cache")
+                        if not isinstance(cached_pool, dict) or cached_pool.get("sig") != pool_sig:
+                            auto_pool, auto_label = load_save_score_pool(save_dir, region=save_region)
+                            cached_pool = {"sig": pool_sig, "pool": auto_pool, "label": auto_label}
+                            st.session_state["tpl_auto_pool_cache"] = cached_pool
+
+                        active_pool = cached_pool.get("pool") or []
+                        active_label = cached_pool.get("label") or ""
+                        if active_pool:
+                            st.success(f"已自动读取：{active_label}（共 {len(active_pool)} 条）", icon="✅")
+                            if st.button("🔍 输入歌名搜索并插入", key="tpl_open_auto_picker", type="primary", width="stretch"):
+                                _open_b30_song_picker_dialog(active_pool, active_label, tpl_pos)
+                        else:
+                            st.info("当前存档未找到可用成绩 JSON，请在下方导入或切换到查分器／手动填写。", icon="ℹ️")
+
+                        with st.expander("📄 导入 / 更换成绩 JSON（可选）", expanded=(not active_pool)):
+                            j_up = st.file_uploader("上传成绩 JSON 文件", type=["json"], key="tpl_json_up")
+                            j_txt = st.text_area(
+                                "或直接粘贴单条/数组/查分器 JSON",
+                                key="tpl_json_txt",
+                                height=75,
+                                placeholder='{"song_name": "...", "level_index": 3, "level": 14.9, "score": 1009500}',
+                            )
+                            if st.button("🔍 解析 JSON 并选歌", key="tpl_json_parse_btn", width="stretch"):
+                                try:
+                                    raw_str = j_up.getvalue().decode("utf-8") if j_up is not None else j_txt
+                                    raw_obj = json.loads(raw_str)
+                                    parsed_pool = parse_b30_json_records(raw_obj, region=save_region)
+                                    save_config(os.path.join(save_dir, "all_records_raw.json"), raw_obj)
+                                    st.session_state.pop("tpl_auto_pool_cache", None)
+                                    st.toast(f"已解析并保存 {len(parsed_pool)} 条成绩！", icon="✅")
+                                    _open_b30_song_picker_dialog(parsed_pool, "手动导入 JSON", tpl_pos)
+                                except Exception as exc:
+                                    st.error(f"JSON 解析失败：{exc}", icon="❌")
+                    elif tpl_src == "🌐 导入查分器":
+                        pr1, pr2 = st.columns([1.2, 1.0], vertical_alignment="bottom")
+                        with pr1:
+                            prober_srv = st.selectbox("选择查分器", ["fish", "lxns"], format_func=lambda s: "水鱼 (Diving-Fish)" if s == "fish" else "落雪 (LXNS)", key="tpl_prober_srv")
+                        with pr2:
+                            if st.button("📡 拉取查分器成绩", key="tpl_prober_fetch", width="stretch"):
+                                try:
+                                    raw_resp = get_b50_data(prober_srv)
+                                    if isinstance(raw_resp, dict) and raw_resp.get("error"):
+                                        st.error(f"查分器未授权或请求失败：{raw_resp['error']}（请先在 Step 1 登录授权）", icon="❌")
+                                    else:
+                                        parsed_p = parse_b30_json_records(raw_resp, region="CN")
+                                        st.session_state["tpl_prober_pool"] = parsed_p
+                                        st.session_state["tpl_prober_srv_lbl"] = "水鱼查分器" if prober_srv == "fish" else "落雪查分器"
+                                        st.toast(f"已拉取 {len(parsed_p)} 条成绩！", icon="✅")
+                                        _open_b30_song_picker_dialog(parsed_p, st.session_state["tpl_prober_srv_lbl"], tpl_pos)
+                                except Exception as exc:
+                                    st.error(f"拉取失败：{exc}", icon="❌")
+                        p_pool = st.session_state.get("tpl_prober_pool") or []
+                        if p_pool:
+                            st.caption(f"已缓存 {len(p_pool)} 条查分器成绩")
+                            if st.button("🔍 搜索并选择查分器曲目", key="tpl_prober_open_picker", type="primary", width="stretch"):
+                                _open_b30_song_picker_dialog(p_pool, st.session_state.get("tpl_prober_srv_lbl", "查分器"), tpl_pos)
+                    else:
                         m1, m2 = st.columns([1.6, 1.0])
                         with m1:
                             t_song = st.text_input("曲名 *", key="tpl_song", placeholder="输入曲库中存在的准确曲名")
                         with m2:
-                            t_cid = st.text_input("编号 (如 Best_31)", key="tpl_cid", placeholder="留空自动分配")
+                            t_cid = st.text_input("编号 (留空显示 OTHER)", key="tpl_cid", placeholder="留空自动分配 Other_N")
                         m3, m4, m5 = st.columns(3)
                         with m3:
                             t_diff = st.selectbox("难度", list(REVERSE_LEVEL_LABELS.keys()), index=3, format_func=lambda k: REVERSE_LEVEL_LABELS[k], key="tpl_diff")
@@ -730,14 +992,15 @@ if video_config:
                         with m7:
                             t_artist = st.text_input("曲师 (可选)", key="tpl_artist")
                         with m8:
-                            t_vid = st.text_input("谱面视频 (可选)", key="tpl_vid", placeholder="留空自动匹配")
+                            t_vid = st.text_input("谱面视频 (可选)", key="tpl_vid", placeholder="留空自动匹配/下载")
                         if st.button("🃏 生成 B30 模版卡并插入", key="tpl_manual_btn", type="primary", width="stretch"):
                             if not t_song.strip():
                                 st.warning("请先填写曲名")
                             else:
                                 try:
+                                    custom_cid = t_cid.strip()
                                     rec = {
-                                        "clip_id": t_cid.strip() or None,
+                                        "clip_id": custom_cid or None,
                                         "song_name": t_song.strip(),
                                         "artist": t_artist.strip(),
                                         "level_index": int(t_diff),
@@ -745,87 +1008,15 @@ if video_config:
                                         "score": int(t_score),
                                         "full_combo": t_fc or None,
                                     }
-                                    new_clip = create_b30_template_clip(
-                                        rec, style_cfg, current_paths["image_dir"], video_download_path,
-                                        existing_clips=main_items, video_path=t_vid, duration=G_config.get("CLIP_PLAY_TIME", 10),
+                                    _insert_b30_template_and_download(
+                                        rec,
+                                        insert_pos_choice=tpl_pos,
+                                        video_path=t_vid,
+                                        is_other_card=(not bool(custom_cid)),
                                     )
-                                    new_i = add_main_clip(video_config, new_clip, insert_at=_resolve_insert_pos(tpl_pos))
-                                    _save_all_and_apply(video_config)
-                                    st.session_state.current_index = new_i
-                                    st.session_state.editor_selection = ("main", new_i)
-                                    st.toast(f"已生成并插入：{new_clip['clip_id']} · {new_clip['song_name']}", icon="🃏")
                                     st.rerun()
                                 except Exception as exc:
                                     st.error(f"生成模版卡失败：{exc}", icon="❌")
-                    elif tpl_src == "📄 导入 JSON":
-                        j_up = st.file_uploader("上传成绩 JSON 文件", type=["json"], key="tpl_json_up")
-                        j_txt = st.text_area("或直接粘贴单条/数组/查分器 JSON", key="tpl_json_txt", height=85, placeholder='{"song_name": "...", "level_index": 3, "level": 14.9, "score": 1009500}')
-                        if st.button("🔍 解析 JSON", key="tpl_json_parse_btn", width="stretch"):
-                            try:
-                                raw_str = j_up.getvalue().decode("utf-8") if j_up is not None else j_txt
-                                st.session_state["tpl_json_pool"] = parse_b30_json_records(json.loads(raw_str))
-                                st.toast(f"已解析 {len(st.session_state['tpl_json_pool'])} 条成绩！", icon="✅")
-                            except Exception as exc:
-                                st.error(f"JSON 解析失败：{exc}", icon="❌")
-                        j_pool = st.session_state.get("tpl_json_pool") or []
-                        if j_pool:
-                            j_idx = st.selectbox(
-                                "选择要生成的曲目",
-                                range(len(j_pool)),
-                                format_func=lambda k: f"{j_pool[k]['song_name']} [{REVERSE_LEVEL_LABELS.get(j_pool[k]['level_index'])}] · {j_pool[k]['score']}",
-                                key="tpl_json_pick",
-                            )
-                            if st.button("🃏 生成所选模版卡并插入", key="tpl_json_add_btn", type="primary", width="stretch"):
-                                try:
-                                    new_clip = create_b30_template_clip(
-                                        j_pool[j_idx], style_cfg, current_paths["image_dir"], video_download_path,
-                                        existing_clips=main_items, duration=G_config.get("CLIP_PLAY_TIME", 10),
-                                    )
-                                    new_i = add_main_clip(video_config, new_clip, insert_at=_resolve_insert_pos(tpl_pos))
-                                    _save_all_and_apply(video_config)
-                                    st.session_state.current_index = new_i
-                                    st.session_state.editor_selection = ("main", new_i)
-                                    st.toast(f"已生成并插入：{new_clip['clip_id']}", icon="🃏")
-                                    st.rerun()
-                                except Exception as exc:
-                                    st.error(f"生成失败：{exc}", icon="❌")
-                    else:
-                        pr1, pr2 = st.columns([1.2, 1.0], vertical_alignment="bottom")
-                        with pr1:
-                            prober_srv = st.selectbox("选择查分器", ["fish", "lxns"], format_func=lambda s: "水鱼 (Diving-Fish)" if s == "fish" else "落雪 (LXNS)", key="tpl_prober_srv")
-                        with pr2:
-                            if st.button("📡 拉取查分器成绩", key="tpl_prober_fetch", width="stretch"):
-                                try:
-                                    raw_resp = get_b50_data(prober_srv)
-                                    if isinstance(raw_resp, dict) and raw_resp.get("error"):
-                                        st.error(f"查分器未授权或请求失败：{raw_resp['error']}（请先在 Step 1 登录授权）", icon="❌")
-                                    else:
-                                        st.session_state["tpl_prober_pool"] = parse_b30_json_records(raw_resp)
-                                        st.toast(f"已拉取 {len(st.session_state['tpl_prober_pool'])} 条成绩！", icon="✅")
-                                except Exception as exc:
-                                    st.error(f"拉取失败：{exc}", icon="❌")
-                        p_pool = st.session_state.get("tpl_prober_pool") or []
-                        if p_pool:
-                            p_idx = st.selectbox(
-                                "选择查分器曲目",
-                                range(len(p_pool)),
-                                format_func=lambda k: f"{p_pool[k]['song_name']} [{REVERSE_LEVEL_LABELS.get(p_pool[k]['level_index'])}] · {p_pool[k]['score']}",
-                                key="tpl_prober_pick",
-                            )
-                            if st.button("🃏 生成模版卡并插入", key="tpl_prober_add_btn", type="primary", width="stretch"):
-                                try:
-                                    new_clip = create_b30_template_clip(
-                                        p_pool[p_idx], style_cfg, current_paths["image_dir"], video_download_path,
-                                        existing_clips=main_items, duration=G_config.get("CLIP_PLAY_TIME", 10),
-                                    )
-                                    new_i = add_main_clip(video_config, new_clip, insert_at=_resolve_insert_pos(tpl_pos))
-                                    _save_all_and_apply(video_config)
-                                    st.session_state.current_index = new_i
-                                    st.session_state.editor_selection = ("main", new_i)
-                                    st.toast(f"已生成并插入：{new_clip['clip_id']}", icon="🃏")
-                                    st.rerun()
-                                except Exception as exc:
-                                    st.error(f"生成失败：{exc}", icon="❌")
 
     with col_monitor:
         with st.container(border=True, height=580):
