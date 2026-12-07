@@ -147,6 +147,11 @@ _RTE_CSS = """
   outline: 2px solid rgba(217, 79, 116, 0.6);
   outline-offset: 1px;
 }
+.rte-swatch-empty {
+  font-size: 12px;
+  color: #94a3b8;
+  line-height: 20px;
+}
 .rte-menu-btn {
   display: block;
   width: 100%;
@@ -252,9 +257,9 @@ _RTE_CSS = """
   caret-color: var(--rte-text);
 }
 .rte-editor .rte-line { position: relative; min-height: 1.45em; }
-.rte-editor .rte-line[data-type="h1"] { font-size: 1.45em; font-weight: 700; line-height: 1.35; }
-.rte-editor .rte-line[data-type="h2"] { font-size: 1.28em; font-weight: 700; line-height: 1.35; }
-.rte-editor .rte-line[data-type="h3"] { font-size: 1.14em; font-weight: 700; line-height: 1.4; }
+.rte-editor .rte-line[data-heading="h1"], .rte-editor .rte-line[data-type="h1"] { font-size: 1.45em; font-weight: 700; line-height: 1.35; }
+.rte-editor .rte-line[data-heading="h2"], .rte-editor .rte-line[data-type="h2"] { font-size: 1.28em; font-weight: 700; line-height: 1.35; }
+.rte-editor .rte-line[data-heading="h3"], .rte-editor .rte-line[data-type="h3"] { font-size: 1.14em; font-weight: 700; line-height: 1.4; }
 .rte-editor .rte-line[data-type="quote"] { padding-left: 15px; color: #46505f; }
 .rte-editor .rte-line[data-type="quote"]::before {
   content: "";
@@ -286,7 +291,11 @@ _RTE_CSS = """
 _RTE_JS = r"""
 const STYLE_KEYS = ['b', 'i', 'u', 's', 'code', 'color', 'bg', 'size', 'font', 'stroke'];
 const TOGGLE_KEYS = ['b', 'i', 'u', 's', 'code'];
-const LINE_MARKDOWN = { h1: '# ', h2: '## ', h3: '### ', quote: '> ', bullet: '- ', p: '' };
+// 段落前綴拆成兩組，才能讓「引用／列表」與「標題」同時存在：
+// 序列化順序固定為 [對齊] → 類型（> 或 -）→ 標題（#）→ 內文，例：`[center] > ## 文字`
+const TYPE_PREFIX = { quote: '> ', bullet: '- ', p: '' };
+const HEADING_PREFIX = { h1: '# ', h2: '## ', h3: '### ' };
+const LINE_MARKDOWN = Object.assign({}, TYPE_PREFIX, HEADING_PREFIX);
 const FG_COLORS = ['#FFFFFF', '#111827', '#FF6699', '#FF80BF', '#FDE047', '#7DD3FC',
                    '#86EFAC', '#F87171', '#C4B5FD', '#FB923C'];
 const BG_COLORS = ['#1E293B', '#2E1065', '#451A03', '#0F172A', '#14532D', '#7F1D1D',
@@ -512,32 +521,40 @@ function parseMarkdown(text) {
     let line = raw;
     let align = 'left';
     let alignExplicit = false;
-    const alignMatch = line.match(/^\[(left|center|right)\]\s*/i);
-    if (alignMatch) {
-      align = alignMatch[1].toLowerCase();
-      alignExplicit = true;
-      line = line.slice(alignMatch[0].length);
-    }
     let type = 'p';
-    let m = line.match(/^(#{1,3})\s+(.*)$/);
-    if (m) {
-      type = 'h' + m[1].length;
-      line = m[2];
-    } else {
-      m = line.match(/^>\s*(.*)$/);
+    let heading = '';
+    // 前綴可任意順序疊加（對齊 / 引用 / 列表 / 標題），逐個剝離直到沒有為止
+    for (let guard = 0; guard < 8; guard += 1) {
+      let m = line.match(/^\[(left|center|right)\]\s*/i);
+      if (m) {
+        align = m[1].toLowerCase();
+        alignExplicit = true;
+        line = line.slice(m[0].length);
+        continue;
+      }
+      m = line.match(/^(#{1,3})\s+/);
+      if (m) {
+        heading = 'h' + m[1].length;
+        line = line.slice(m[0].length);
+        continue;
+      }
+      m = line.match(/^>\s*/);
       if (m) {
         type = 'quote';
-        line = m[1];
-      } else {
-        m = line.match(/^[-*]\s+(.*)$/);
-        if (m) {
-          type = 'bullet';
-          line = m[1];
-        }
+        line = line.slice(m[0].length);
+        continue;
       }
+      m = line.match(/^[-*]\s+/);
+      if (m) {
+        type = 'bullet';
+        line = line.slice(m[0].length);
+        continue;
+      }
+      break;
     }
     blocks.push({
       type: type,
+      heading: heading,
       align: align,
       alignExplicit: alignExplicit,
       runs: parseInline(line, {}),
@@ -605,7 +622,7 @@ function serializeBlocks(blocks, doEscape) {
       prefix += '[' + (block.align || 'left') + '] ';
     }
     const hasText = runLength(block.runs) > 0;
-    if (hasText) prefix += LINE_MARKDOWN[block.type] || '';
+    if (hasText) prefix += (TYPE_PREFIX[block.type] || '') + (HEADING_PREFIX[block.heading] || '');
     const body = (block.runs || []).map(function (r) { return serializeRun(r, doEscape); }).join('');
     lines.push(prefix + body);
   });
@@ -702,9 +719,9 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     '<button type="button" class="rte-btn" data-cmd="block" data-val="quote" title="引用">引用</button>',
     '<button type="button" class="rte-btn" data-cmd="block" data-val="bullet" title="列表">列表</button>',
     '<span class="rte-sep"></span>',
-    '<button type="button" class="rte-btn" data-cmd="style-align" data-val="left" title="整段靠左">左</button>',
-    '<button type="button" class="rte-btn" data-cmd="style-align" data-val="center" title="整段居中">中</button>',
-    '<button type="button" class="rte-btn" data-cmd="style-align" data-val="right" title="整段靠右">右</button>',
+    '<button type="button" class="rte-btn" data-cmd="align" data-val="left" title="整段靠左（寫入行首標記，可與引用/標題並存）">左</button>',
+    '<button type="button" class="rte-btn" data-cmd="align" data-val="center" title="整段居中（寫入行首標記，可與引用/標題並存）">中</button>',
+    '<button type="button" class="rte-btn" data-cmd="align" data-val="right" title="整段靠右（寫入行首標記，可與引用/標題並存）">右</button>',
   ].join('');
 
   const wrap = document.createElement('div');
@@ -746,7 +763,13 @@ function createEditor(host, setTriggerValue, memKey, memory) {
   colorMenuEl.innerHTML = [
     '<div class="rte-menu-title">主文字色</div>',
     '<label class="rte-field"><input type="color" data-style="color"><span data-color-hex="1"></span></label>',
-    '<div class="rte-menu-title">描边（默认无颜色）</div>',
+    '<div class="rte-menu-title">最近用过</div>',
+    '<div class="rte-swatches" data-recent="color"></div>',
+    '<div class="rte-menu-title">框线（行内文字描边）</div>',
+    '<div class="rte-swatches" data-recent="stroke"></div>',
+    '<label class="rte-field">自定义框线 <input type="color" data-inline-stroke="color"></label>',
+    '<label class="rte-field"><input type="checkbox" data-inline-stroke="off"> 取消框线</label>',
+    '<div class="rte-menu-title">描边（片段默认，默认无颜色）</div>',
     '<label class="rte-field"><input type="checkbox" data-stroke="enable"> 启用描边</label>',
     '<label class="rte-field">描边色 <input type="color" data-stroke="color"></label>',
     '<label class="rte-field">宽度 <input type="range" min="0" max="6" step="1" data-stroke="width"></label>',
@@ -756,11 +779,15 @@ function createEditor(host, setTriggerValue, memKey, memory) {
   const fontSel = bar.querySelector('[data-style="font_name"]');
   const colorInp = colorMenuEl.querySelector('input[data-style="color"]');
   const colorHexEl = colorMenuEl.querySelector('[data-color-hex="1"]');
+  const recentColorEl = colorMenuEl.querySelector('[data-recent="color"]');
+  const recentStrokeEl = colorMenuEl.querySelector('[data-recent="stroke"]');
+  const inlineStrokeInp = colorMenuEl.querySelector('input[data-inline-stroke="color"]');
+  const inlineStrokeOff = colorMenuEl.querySelector('input[data-inline-stroke="off"]');
   const strokeEnable = colorMenuEl.querySelector('[data-stroke="enable"]');
   const strokeColor = colorMenuEl.querySelector('[data-stroke="color"]');
   const strokeWidth = colorMenuEl.querySelector('[data-stroke="width"]');
   const strokeLspace = colorMenuEl.querySelector('[data-stroke="lspace"]');
-  const alignStyleBtns = bar.querySelectorAll('[data-cmd="style-align"]');
+  const alignStyleBtns = bar.querySelectorAll('[data-cmd="align"]');
   const SIZE_CHOICES = [18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 40, 44, 48, 52, 56];
 
   S.style = {
@@ -774,6 +801,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     horizontal_align: 'left',
   };
   S.fonts = [];
+  S.recentColors = loadRecentColors();
   S.styleEmitAt = 0;
   let styleEmitTimer = 0;
 
@@ -784,6 +812,60 @@ function createEditor(host, setTriggerValue, memKey, memory) {
       return ('#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3]).toLowerCase();
     }
     return '#ffffff';
+  }
+
+  /* ---- 最近用过的颜色（存在 localStorage，最多 6 个） ---- */
+  const RECENT_COLORS_KEY = 'chugen_rte_recent_colors';
+  function loadRecentColors() {
+    try {
+      const raw = (typeof window !== 'undefined' && window.localStorage)
+        ? window.localStorage.getItem(RECENT_COLORS_KEY) : '';
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr)
+        ? arr.filter(function (x) { return /^#[0-9a-f]{6}$/i.test(String(x)); }).slice(0, 6)
+        : [];
+    } catch (e) {
+      return [];
+    }
+  }
+  function saveRecentColors(arr) {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify(arr));
+      }
+    } catch (e) { /* 隱私模式可能禁用 localStorage，忽略 */ }
+  }
+  function renderSwatchesRow(el, colors, cmd) {
+    if (!el) return;
+    el.innerHTML = '';
+    if (!colors || !colors.length) {
+      const empty = document.createElement('span');
+      empty.className = 'rte-swatch-empty';
+      empty.textContent = '（还没有用过）';
+      el.appendChild(empty);
+      return;
+    }
+    colors.forEach(function (hex) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'rte-swatch';
+      b.style.background = hex;
+      b.setAttribute('data-hex', hex);
+      b.setAttribute('data-swatch-cmd', cmd);
+      b.title = hex;
+      el.appendChild(b);
+    });
+  }
+  function renderRecentSwatches() {
+    renderSwatchesRow(recentColorEl, S.recentColors, 'color');
+    renderSwatchesRow(recentStrokeEl, S.recentColors, 'stroke');
+  }
+  function rememberColor(hex) {
+    const h = normHex(hex);
+    const rest = (S.recentColors || []).filter(function (x) { return x !== h; });
+    S.recentColors = [h].concat(rest).slice(0, 6);
+    saveRecentColors(S.recentColors);
+    renderRecentSwatches();
   }
 
   function populateStyleOptions() {
@@ -873,6 +955,36 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     S.style.color = colorInp.value;
     scheduleStyleEmit();
   });
+  colorInp.addEventListener('change', function () {
+    rememberColor(colorInp.value);
+  });
+
+  // 最近用過色塊：點一下套到選取範圍（主文字色或行內框線）
+  colorMenuEl.addEventListener('click', function (ev) {
+    const sw = (ev.target && ev.target.closest) ? ev.target.closest('[data-swatch-cmd]') : null;
+    if (!sw) return;
+    ev.preventDefault();
+    const hex = sw.getAttribute('data-hex');
+    const cmd = sw.getAttribute('data-swatch-cmd');
+    if (!hex || !cmd) return;
+    doColor(cmd, hex);
+    rememberColor(hex);
+  });
+  if (inlineStrokeInp) {
+    inlineStrokeInp.addEventListener('input', function () {
+      const hex = normHex(inlineStrokeInp.value);
+      doColor('stroke', hex);
+      rememberColor(hex);
+    });
+  }
+  if (inlineStrokeOff) {
+    inlineStrokeOff.addEventListener('change', function () {
+      if (!inlineStrokeOff.checked) return;
+      doClear('stroke');
+      inlineStrokeOff.checked = false;
+      syncToolbar();
+    });
+  }
   strokeEnable.addEventListener('change', function () {
     S.style.stroke_enable = !!strokeEnable.checked;
     scheduleStyleEmit();
@@ -893,14 +1005,21 @@ function createEditor(host, setTriggerValue, memKey, memory) {
   /* ---- DOM -> model ---- */
   function blockTypeOf(el) {
     const dt = el.getAttribute('data-type');
-    if (dt && LINE_MARKDOWN.hasOwnProperty(dt)) return dt;
+    if (dt === 'quote' || dt === 'bullet' || dt === 'p') return dt;
     const tag = el.tagName.toLowerCase();
-    if (tag === 'h1') return 'h1';
-    if (tag === 'h2') return 'h2';
-    if (tag === 'h3') return 'h3';
     if (tag === 'blockquote') return 'quote';
     if (tag === 'li') return 'bullet';
     return 'p';
+  }
+  function blockHeadingOf(el) {
+    const dh = (el.getAttribute('data-heading') || '').toLowerCase();
+    if (dh === 'h1' || dh === 'h2' || dh === 'h3') return dh;
+    // 舊資料把標題放在 data-type 或標籤上
+    const dt = (el.getAttribute('data-type') || '').toLowerCase();
+    if (dt === 'h1' || dt === 'h2' || dt === 'h3') return dt;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'h1' || tag === 'h2' || tag === 'h3') return tag;
+    return '';
   }
   function blockAlignOf(el) {
     const da = (el.getAttribute('data-align') || '').toLowerCase();
@@ -927,10 +1046,11 @@ function createEditor(host, setTriggerValue, memKey, memory) {
   function readBlocks() {
     const blocks = [];
     let cur = null;
-    const ensure = function (type, align, alignExplicit) {
+    const ensure = function (type, heading, align, alignExplicit) {
       if (!cur) {
         cur = {
           type: type || 'p',
+          heading: heading || '',
           align: align || 'left',
           alignExplicit: !!alignExplicit,
           runs: [],
@@ -941,7 +1061,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     };
     const addText = function (style, text) {
       if (!text) return;
-      const block = ensure('p', 'left', false);
+      const block = ensure('p', '', 'left', false);
       const last = block.runs[block.runs.length - 1];
       const run = mkRun(text, style);
       if (!run) return;
@@ -969,7 +1089,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
           || (child.classList && child.classList.contains('rte-line'));
         if (isBlock) {
           endLine();
-          ensure(blockTypeOf(child), blockAlignOf(child),
+          ensure(blockTypeOf(child), blockHeadingOf(child), blockAlignOf(child),
                  child.getAttribute('data-align') !== null);
           walk(child, style);
           endLine();
@@ -980,7 +1100,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     };
 
     walk(editor, {});
-    if (!blocks.length) blocks.push({ type: 'p', align: 'left', alignExplicit: false, runs: [] });
+    if (!blocks.length) blocks.push({ type: 'p', heading: '', align: 'left', alignExplicit: false, runs: [] });
     blocks.forEach(function (b) { b.runs = mergeRuns(b.runs); });
     return blocks;
   }
@@ -1033,11 +1153,12 @@ function createEditor(host, setTriggerValue, memKey, memory) {
 
   function renderBlocks(blocks) {
     editor.textContent = '';
-    (blocks.length ? blocks : [{ type: 'p', align: 'left', alignExplicit: false, runs: [] }])
+    (blocks.length ? blocks : [{ type: 'p', heading: '', align: 'left', alignExplicit: false, runs: [] }])
       .forEach(function (block) {
         const line = document.createElement('div');
         line.className = 'rte-line';
         line.setAttribute('data-type', block.type || 'p');
+        if (block.heading) line.setAttribute('data-heading', block.heading);
         if (block.alignExplicit || block.align === 'center' || block.align === 'right') {
           line.setAttribute('data-align', block.align || 'left');
         }
@@ -1418,7 +1539,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     const blocks = readBlocks();
     const sel = actionSelection(blocks);
     if (!sel) return;
-    const key = kind === 'size' ? 'size' : (kind === 'bg' ? 'bg' : 'color');
+    const key = (kind === 'size' || kind === 'bg' || kind === 'stroke') ? kind : 'color';
     if (sel.collapsed) {
       const styleAtCaret = {};
       STYLE_KEYS.forEach(function (k) {
@@ -1439,7 +1560,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     const blocks = readBlocks();
     const sel = actionSelection(blocks);
     if (!sel) return;
-    const key = kind === 'size' ? 'size' : (kind === 'bg' ? 'bg' : 'color');
+    const key = (kind === 'size' || kind === 'bg' || kind === 'stroke') ? kind : 'color';
     const next = applyStyleToRange(blocks, sel.a, sel.b, key, null);
     afterModelEdit(next, sel.a, sel.b, 80);
   }
@@ -1485,6 +1606,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     tail.runs = sliceRuns(blocks[rc.ib].runs, rc.ob, Infinity);
     const newLine = {
       type: newType,
+      heading: blocks[rc.ia].heading || '',
       align: blocks[rc.ia].align,
       alignExplicit: blocks[rc.ia].alignExplicit,
       runs: tail.runs,
@@ -1557,8 +1679,8 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     if (sel) {
       const rc = rangeToBlocks(blocks, sel.a, sel.b);
       const block = blocks[rc.ia];
-      if (block && (block.type === 'h1' || block.type === 'h2' || block.type === 'h3')) {
-        active = block.type;
+      if (block && (block.heading === 'h1' || block.heading === 'h2' || block.heading === 'h3')) {
+        active = block.heading;
       } else {
         const bold = sel.collapsed
           ? !!styleAtOffset(blocks, sel.a, 'b')
@@ -1577,8 +1699,9 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     const sel = actionSelection(blocks);
     if (!sel) return;
     const lines = blocksForLines(blocks, sel.a, sel.b);
-    const setLineType = function (type) {
-      for (let i = lines.ia; i <= lines.ib; i += 1) blocks[i].type = type;
+    // 標題只動 heading 欄位，不碰 type：這樣「引用／列表」可以跟標題同時存在
+    const setHeading = function (h) {
+      for (let i = lines.ia; i <= lines.ib; i += 1) blocks[i].heading = h;
     };
     let next = blocks;
     if (v === 'b') {
@@ -1587,13 +1710,13 @@ function createEditor(host, setTriggerValue, memKey, memory) {
         syncWeightSelect();
         return;
       }
-      setLineType('p');
+      setHeading('');
       next = applyStyleToRange(blocks, sel.a, sel.b, 'b', true);
     } else if (v === 'p') {
-      setLineType('p');
+      setHeading('');
       if (!sel.collapsed) next = applyStyleToRange(blocks, sel.a, sel.b, 'b', null);
     } else {
-      setLineType(v);
+      setHeading(v);
     }
     afterModelEdit(next, sel.a, sel.b, 80);
   }
@@ -1603,12 +1726,10 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     const sel = actionSelection(blocks);
     const btns = bar.querySelectorAll('[data-cmd="toggle"]');
     const blockBtns = bar.querySelectorAll('[data-cmd="block"]');
-    alignStyleBtns.forEach(function (b) {
-      b.classList.toggle('on', String(S.style.horizontal_align || 'left') === b.getAttribute('data-val'));
-    });
     if (!sel) {
       btns.forEach(function (b) { b.classList.remove('on'); });
       blockBtns.forEach(function (b) { b.classList.remove('on'); });
+      alignStyleBtns.forEach(function (b) { b.classList.remove('on'); });
       syncWeightSelect();
       return;
     }
@@ -1623,6 +1744,10 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     });
     blockBtns.forEach(function (b) {
       b.classList.toggle('on', block.type === b.getAttribute('data-val'));
+    });
+    // 對齊是行首標記（段落級），按鈕 on 狀態看目前所在段落的 align
+    alignStyleBtns.forEach(function (b) {
+      b.classList.toggle('on', String(block.align || 'left') === b.getAttribute('data-val'));
     });
     syncWeightSelect();
   }
@@ -1663,12 +1788,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
         applyWeightChoice(btn.getAttribute('data-val') || 'p');
       }
       else if (cmd === 'block') doBlock(btn.getAttribute('data-val'));
-      else if (cmd === 'style-align') {
-        // 整段（片段）對齊：寫進 text_style，而不是插入行首標記
-        S.style.horizontal_align = btn.getAttribute('data-val') || 'left';
-        refreshStyleControls();
-        emitStyleNow();
-      }
+      else if (cmd === 'align') doAlign(btn.getAttribute('data-val') || 'left');
     } finally {
       syncToolbar();
     }
@@ -1852,6 +1972,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     }
     populateStyleOptions();
     refreshStyleControls();
+    renderRecentSwatches();
   }
 
   return {

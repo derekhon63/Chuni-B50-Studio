@@ -1077,11 +1077,33 @@ class TextRenderer:
                 ))
                 continue
 
+            # 行首標記可疊加：對齊 [center] / 段落類型 > 或 - / 標題 # ## ###
+            # 舊寫法只認一種前綴，導致「引用＋標題」「對齊＋引用」這種組合會被當成內文。
             line_align: Optional[str] = None
-            align_match = re.match(r'^\[(left|center|right)\]\s*(.*)$', raw_para, re.I)
-            if align_match:
-                line_align = align_match.group(1).lower()
-                raw_para = align_match.group(2)
+            line_type = "p"
+            heading_level = 0
+            while True:
+                m = re.match(r'^\[(left|center|right)\]\s*', raw_para, re.I)
+                if m:
+                    line_align = m.group(1).lower()
+                    raw_para = raw_para[m.end():]
+                    continue
+                m = re.match(r'^(#{1,3})\s+', raw_para)
+                if m:
+                    heading_level = len(m.group(1))
+                    raw_para = raw_para[m.end():]
+                    continue
+                m = re.match(r'^>\s*', raw_para)
+                if m:
+                    line_type = "quote"
+                    raw_para = raw_para[m.end():]
+                    continue
+                m = re.match(r'^[-*]\s+', raw_para)
+                if m:
+                    line_type = "bullet"
+                    raw_para = raw_para[m.end():]
+                    continue
+                break
 
             if not raw_para:
                 ascent, descent = base_font.getmetrics()
@@ -1090,29 +1112,28 @@ class TextRenderer:
                 ))
                 continue
 
-            h_match = re.match(r'^(#{1,3})\s+(.*)$', raw_para)
-            q_match = re.match(r'^>\s*(.*)$', raw_para)
-            b_match = re.match(r'^[-*]\s+(.*)$', raw_para)
-
-            if h_match:
-                level = len(h_match.group(1))
-                scale = {1: 1.35, 2: 1.22, 3: 1.12}.get(level, 1.12)
+            spans = _parse_inline_markdown(raw_para, bold=bool(heading_level))
+            para_font = base_font
+            if heading_level:
+                scale = {1: 1.35, 2: 1.22, 3: 1.12}.get(heading_level, 1.12)
                 f_size = max(base_size + 2, int(round(base_size * scale)))
-                font = self._get_font_by_size(f_size)
-                spans = _parse_inline_markdown(h_match.group(2), bold=True)
-                visual_lines.extend(self._wrap_md_paragraph(spans, font, max_width, 0, 0, False, align=line_align))
-            elif q_match:
-                spans = _parse_inline_markdown(q_match.group(1))
+                para_font = self._get_font_by_size(f_size)
+
+            indent = 0
+            lead_w = 0
+            quote_bar = False
+            if line_type == "quote":
                 indent = max(16, int(base_size * 0.7))
-                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, indent, indent, True, align=line_align))
-            elif b_match:
+                quote_bar = True
+            elif line_type == "bullet":
                 bullet_span = _MdSpan("• ", bold=True)
-                spans = [bullet_span] + _parse_inline_markdown(b_match.group(1))
-                bw, _ = self._measure_span(bullet_span, base_font)
-                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, 0, bw, False, align=line_align))
-            else:
-                spans = _parse_inline_markdown(raw_para)
-                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, 0, 0, False, align=line_align))
+                lead_w, _ = self._measure_span(bullet_span, para_font)
+                spans = [bullet_span] + spans
+
+            visual_lines.extend(self._wrap_md_paragraph(
+                spans, para_font, max_width, indent, lead_w if line_type == "bullet" else indent,
+                quote_bar, align=line_align,
+            ))
 
         total_text_height = sum(vl.line_height for vl in visual_lines) + self.layout.line_spacing * max(0, len(visual_lines) - 1)
         has_emoji = self._has_emoji(text)
