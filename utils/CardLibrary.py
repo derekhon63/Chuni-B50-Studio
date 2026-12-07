@@ -72,7 +72,30 @@ def clip_to_card(clip: dict, origin_save: str, label: str = "OLD") -> dict:
 
 
 def _card_key(card: dict) -> tuple:
+    if str(card.get("label") or "") == "OTHER":
+        clip = card.get("clip") or {}
+        cid = str(clip.get("clip_id") or "")
+        if cid:
+            return ("OTHER", str(card.get("origin_save") or ""), cid)
     return (str(card.get("origin_save") or ""), str(card.get("song_id")), str(card.get("level_index")))
+
+
+def collect_other_cards(save_dir: str, video_config: dict) -> int:
+    """把本存檔主軌上的 Other_* 片也存一份進小卡庫（含評論／貼圖等），回傳新增張數。"""
+    main = (video_config or {}).get("main") or []
+    origin = os.path.basename(os.path.abspath(save_dir))
+    incoming = []
+    for clip in main:
+        if not isinstance(clip, dict):
+            continue
+        cid = str(clip.get("clip_id") or "")
+        if not (cid.lower().startswith("other") or clip.get("is_other_card")):
+            continue
+        incoming.append(clip_to_card(clip, origin, label="OTHER"))
+    if not incoming:
+        return 0
+    save_cards(save_dir, merge_cards(load_cards(save_dir), incoming))
+    return len(incoming)
 
 
 def merge_cards(existing: list, incoming: list) -> list:

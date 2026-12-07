@@ -308,29 +308,23 @@ def _missing_meta_titles(records):
     return missing
 
 
-def _migrate_cards_after_build(username, save_dir):
-    """重建存檔時，把上一份存檔的主軌片段搬成小卡、並留一份舊版 B50 快照。"""
-    try:
-        from utils.CardLibrary import migrate_from_previous_save
-        res = migrate_from_previous_save(username, save_dir)
-        if res.get("cards") or res.get("snapshot"):
-            st.session_state["_cards_migrated_notice"] = res
-        return res
-    except Exception as exc:
-        print(f"[Step1] 小卡迁移失败：{exc}")
-        return {}
-
-
-def _repair_missing_meta(data_file):
+def _repair_missing_meta(data_file, username=None):
     """一鍵修復：更新曲庫 → 補回曲師／三服定數 → 重算缺的 rating。
+
+    同時（且只在修復時才做）：
+      - 把本存檔主軌上的 Other 卡存進小卡庫
+      - 把上一份存檔的主軌片段遷移成小卡，並留一份舊版 B50 快照
 
     只補曲庫派生欄位，成績、順序、clip_id 與手工加的行都不動。
     """
     from utils.SheetConstantSync import sync_constants_from_sheet
     from utils.DataUtils import backfill_pool_fields
+    from utils.CardLibrary import migrate_from_previous_save, collect_other_cards
 
+    save_dir = os.path.dirname(os.path.abspath(data_file))
     result = {"sync_ok": False, "sync_error": None, "backfilled": 0, "rating_fixed": 0,
-              "remaining": [], "backfill_error": None}
+              "remaining": [], "backfill_error": None,
+              "other_cards": 0, "migrated": {}, "card_error": None}
     try:
         sync_constants_from_sheet(refresh_jp_from_chunirec=True)
         result["sync_ok"] = True
@@ -343,6 +337,16 @@ def _repair_missing_meta(data_file):
         result["backfilled"] = len(changes or [])
     except Exception as exc:
         result["backfill_error"] = str(exc)
+
+    # 小卡：本存檔的 Other 卡入庫；上一份存檔的主軌轉成小卡帶進來
+    try:
+        vc_path = os.path.join(save_dir, "video_configs.json")
+        vc = load_config(vc_path, use_cache=False) if os.path.exists(vc_path) else {}
+        result["other_cards"] = collect_other_cards(save_dir, vc or {})
+        if username:
+            result["migrated"] = migrate_from_previous_save(username, save_dir)
+    except Exception as exc:
+        result["card_error"] = str(exc)
 
     fixed = 0
     for rec in records or []:
@@ -415,7 +419,7 @@ def _missing_meta_dialog(save_id, missing, data_file=None):
             st.error("找不到这份存档的配置文件，无法修复。请重新建立一次存档。", icon="❌")
             return
         with st.spinner("正在更新曲库并补回存档，可能要 30–60 秒…"):
-            res = _repair_missing_meta(data_file)
+            res = _repair_missing_meta(data_file, st.session_state.get("username"))
         if res["sync_error"]:
             st.warning(f"曲库更新失败（会用现有曲库继续补）：{res['sync_error'][:160]}", icon="⚠️")
         if res["backfill_error"]:
@@ -424,6 +428,18 @@ def _missing_meta_dialog(save_id, missing, data_file=None):
             f"修复完成：补回曲库字段 {res['backfilled']} 首，重算 rating {res['rating_fixed']} 首。",
             icon="✅",
         )
+        _migrated = res.get("migrated") or {}
+        _card_bits = []
+        if res.get("other_cards"):
+            _card_bits.append(f"本存档 Other 卡入库 {res['other_cards']} 张")
+        if _migrated.get("cards"):
+            _card_bits.append(f"旧存档迁移 {_migrated['cards']} 张")
+        if _migrated.get("snapshot"):
+            _card_bits.append("旧版 B50 快照已保留")
+        if _card_bits:
+            st.info("小卡：" + "；".join(_card_bits) + "。可在 4-1 素材库「插入旧卡」加回来。", icon="ℹ️")
+        elif res.get("card_error"):
+            st.warning(f"小卡整理失败：{str(res['card_error'])[:160]}", icon="⚠️")
         if res["remaining"]:
             st.warning(
                 f"仍有 {len(res['remaining'])} 首查不到（曲库里确实还没有这几首，或曲名/id 对不上）："
@@ -967,9 +983,7 @@ def fetch_and_create_save(username, data_params):
         os.makedirs(save_dir, exist_ok=True)
         st.session_state.save_id = save_id
         with st.spinner("正在获取数据。"):
-            ok = update_b50(update_b50_data, username, current_paths, data_params)
-        if ok:
-            _migrate_cards_after_build(username, save_dir)
+            update_b50(update_b50_data, username, current_paths, data_params)
 
 
 @st.dialog("删除存档？", width="medium")
@@ -1184,7 +1198,6 @@ if st.session_state.get('config_saved', False):
                                         st.session_state.save_id = _save_id
                                         st.session_state.data_updated_step1 = True
                                         st.session_state.config_saved = True
-                                        _migrate_cards_after_build(username, _save_dir)
                                         _miss = _missing_meta_titles(_processed)
                                         if _miss:
                                             st.session_state["_missing_meta_notice"] = (_save_id, _miss, _paths['data_file'])
@@ -1329,7 +1342,6 @@ if st.session_state.get('config_saved', False):
                                     st.toast(f"成功解析 {len(processed_data)} 首曲目", icon="✅")
                                     st.session_state.data_updated_step1 = True
                                     st.session_state.config_saved = True
-                                    _migrate_cards_after_build(username, save_dir)
                                 
                                 except Exception as e:
                                     # 失败时清理
@@ -1504,15 +1516,6 @@ if st.session_state.get('config_saved', False):
                         st.success(f"已新建空白存档！用户名：{username}，区服：{selected_region}，存档时间：{save_id}", icon="✅")
                         st.rerun()
         
-        _cards_notice = st.session_state.pop("_cards_migrated_notice", None)
-        if _cards_notice and (_cards_notice.get("cards") or _cards_notice.get("snapshot")):
-            st.info(
-                f"已把上一份存檔（{_cards_notice.get('source_save') or '旧存档'}）的主轨片段存成 "
-                f"{_cards_notice.get('cards', 0)} 张小卡，并保留旧版 B50 快照。"
-                f"要用的話到「编辑 Best50 视频片段」→ 素材库 →「插入旧卡」，或在顶部切换 B50 版本。",
-                icon="ℹ️",
-            )
-
         # 建檔後若發現曲目在曲庫裡查不到，彈窗提醒並提供更新曲庫入口
         _pending_missing = st.session_state.get("_missing_meta_notice")
         if _pending_missing:
