@@ -273,6 +273,8 @@ class TextTokenizer:
         end = start
         while end < len(text) and text[end].isascii() and not text[end].isspace() and not self._is_punctuation(text[end]):
             end += 1
+        if end == start:
+            end = min(len(text), start + 1)
         return text[start:end], end - start
 
 
@@ -284,6 +286,7 @@ class TextStyle:
     color: str = "#FFFFFF"
     stroke_color: Optional[str] = None
     stroke_width: int = 2
+    enable_markdown: bool = True
 
     def __post_init__(self):
         if self.font_size <= 0:
@@ -319,6 +322,127 @@ class LayoutConfig:
             raise ValueError(f"width must be positive")
 
 
+_MD_INLINE_TRIGGER_RE = re.compile(
+    r'(\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|~~[^~\n]+?~~|`[^`\n]+?`|<color:[^>]+?>.*?</color>)',
+    re.S | re.I,
+)
+_MD_LINE_PREFIX_RE = re.compile(r'^(#{1,3}\s+|[-*]\s+|>\s*)', re.M)
+
+
+@dataclass
+class _MdSpan:
+    text: str
+    bold: bool = False
+    italic: bool = False
+    strike: bool = False
+    code: bool = False
+    color: Optional[str] = None
+
+
+@dataclass
+class _MdVisualLine:
+    spans: List[_MdSpan]
+    font_size: int
+    indent: int = 0
+    quote_bar: bool = False
+    line_width: int = 0
+    line_height: int = 0
+    is_empty: bool = False
+
+
+def _has_markdown_syntax(text: str) -> bool:
+    if not text:
+        return False
+    return bool(_MD_LINE_PREFIX_RE.search(text) or _MD_INLINE_TRIGGER_RE.search(text))
+
+
+def _parse_inline_markdown(
+    text: str,
+    bold: bool = False,
+    italic: bool = False,
+    strike: bool = False,
+    color: Optional[str] = None,
+) -> List[_MdSpan]:
+    """解析行内 Markdown（**粗体**、*斜体*、~~删除线~~、`高亮`、<color:...>...</color>）。"""
+    if not text:
+        return []
+    spans: List[_MdSpan] = []
+    i = 0
+    n = len(text)
+    buf: List[str] = []
+
+    def _flush():
+        if buf:
+            spans.append(_MdSpan("".join(buf), bold=bold, italic=italic, strike=strike, color=color))
+            buf.clear()
+
+    while i < n:
+        ch = text[i]
+        if ch == '\\' and i + 1 < n and text[i + 1] in ('*', '~', '`', '<', '\\'):
+            buf.append(text[i + 1])
+            i += 2
+            continue
+
+        if text.startswith('**', i):
+            end = text.find('**', i + 2)
+            if end != -1 and end > i + 2:
+                _flush()
+                spans.extend(_parse_inline_markdown(
+                    text[i + 2:end], bold=True, italic=italic, strike=strike, color=color
+                ))
+                i = end + 2
+                continue
+
+        if text.startswith('~~', i):
+            end = text.find('~~', i + 2)
+            if end != -1 and end > i + 2:
+                _flush()
+                spans.extend(_parse_inline_markdown(
+                    text[i + 2:end], bold=bold, italic=italic, strike=True, color=color
+                ))
+                i = end + 2
+                continue
+
+        if ch == '`':
+            end = text.find('`', i + 1)
+            if end != -1 and end > i + 1:
+                _flush()
+                spans.append(_MdSpan(
+                    text[i + 1:end], bold=bold, italic=italic, strike=strike, code=True, color=color
+                ))
+                i = end + 1
+                continue
+
+        if ch == '*':
+            end = text.find('*', i + 1)
+            if end != -1 and end > i + 1:
+                _flush()
+                spans.extend(_parse_inline_markdown(
+                    text[i + 1:end], bold=bold, italic=True, strike=strike, color=color
+                ))
+                i = end + 1
+                continue
+
+        if text[i:i + 7].lower() == '<color:':
+            gt = text.find('>', i + 7)
+            if gt != -1:
+                close = text.lower().find('</color>', gt + 1)
+                if close != -1:
+                    _flush()
+                    tag_color = text[i + 7:gt].strip()
+                    spans.extend(_parse_inline_markdown(
+                        text[gt + 1:close], bold=bold, italic=italic, strike=strike, color=tag_color or color
+                    ))
+                    i = close + 8
+                    continue
+
+        buf.append(ch)
+        i += 1
+
+    _flush()
+    return spans
+
+
 class TextRenderer:
     """
     文字渲染器 - 将文字渲染为透明 PNG 图片
@@ -332,6 +456,7 @@ class TextRenderer:
         self.style = style
         self.layout = layout
         self._font: Optional[ImageFont.FreeTypeFont] = None
+        self._font_cache: dict = {}
         self._original_font_size = style.font_size
         
         if TextRenderer._tokenizer is None:
@@ -598,10 +723,325 @@ class TextRenderer:
         
     #     return image
     
+    def _get_font_by_size(self, size: int) -> ImageFont.FreeTypeFont:
+        size = max(8, int(size))
+        if size == self.style.font_size and self._font is not None:
+            return self._font
+        cached = self._font_cache.get(size)
+        if cached is None:
+            if not os.path.exists(self.style.font_path):
+                raise FileNotFoundError(f"Font file not found: {self.style.font_path}")
+            cached = ImageFont.truetype(self.style.font_path, size)
+            self._font_cache[size] = cached
+        return cached
+
+    def _measure_span(self, span: _MdSpan, font: ImageFont.FreeTypeFont) -> Tuple[int, int]:
+        if not span.text:
+            return 0, 0
+        bbox = font.getbbox(span.text)
+        w = max(0, int(math.ceil(bbox[2] - bbox[0])))
+        ascent, descent = font.getmetrics()
+        h = max(int(bbox[3] - bbox[1]), ascent + descent)
+        if span.bold:
+            w += max(1, round(font.size * 0.05))
+        if span.italic:
+            w += max(2, int(round(h * 0.22)))
+        if span.code:
+            w += 10
+        return w, h
+
+    def _wrap_md_paragraph(
+        self,
+        spans: List[_MdSpan],
+        font: ImageFont.FreeTypeFont,
+        max_width: int,
+        first_indent: int,
+        cont_indent: int,
+        quote_bar: bool,
+    ) -> List[_MdVisualLine]:
+        ascent, descent = font.getmetrics()
+        base_h = ascent + descent
+        if not spans:
+            return [_MdVisualLine([], font.size, indent=first_indent, quote_bar=quote_bar,
+                                 line_width=0, line_height=base_h, is_empty=True)]
+
+        # 拆分成带样式的词元，复用 TextTokenizer 保持中英日换行习惯一致
+        styled_tokens: List[_MdSpan] = []
+        for sp in spans:
+            if not sp.text:
+                continue
+            for tok in (self.tokenizer().tokenize(sp.text) or [sp.text]):
+                styled_tokens.append(_MdSpan(
+                    tok, bold=sp.bold, italic=sp.italic, strike=sp.strike, code=sp.code, color=sp.color
+                ))
+
+        lines: List[_MdVisualLine] = []
+        cur_spans: List[_MdSpan] = []
+        cur_w = 0
+        cur_h = base_h
+        is_first = True
+
+        def _commit():
+            nonlocal cur_spans, cur_w, cur_h, is_first
+            indent = first_indent if is_first else cont_indent
+            merged: List[_MdSpan] = []
+            for s in cur_spans:
+                if (merged and merged[-1].bold == s.bold and merged[-1].italic == s.italic
+                        and merged[-1].strike == s.strike and merged[-1].code == s.code
+                        and merged[-1].color == s.color):
+                    merged[-1] = _MdSpan(
+                        merged[-1].text + s.text,
+                        bold=s.bold, italic=s.italic, strike=s.strike, code=s.code, color=s.color,
+                    )
+                else:
+                    merged.append(s)
+            lines.append(_MdVisualLine(
+                spans=merged, font_size=font.size, indent=indent,
+                quote_bar=quote_bar, line_width=cur_w, line_height=cur_h, is_empty=(len(merged) == 0),
+            ))
+            cur_spans = []
+            cur_w = 0
+            cur_h = base_h
+            is_first = False
+
+        for tok in styled_tokens:
+            avail = max(40, max_width - (first_indent if is_first else cont_indent))
+            tw, th = self._measure_span(tok, font)
+            if cur_w + tw <= avail:
+                cur_spans.append(tok)
+                cur_w += tw
+                cur_h = max(cur_h, th)
+                continue
+
+            if cur_spans:
+                _commit()
+
+            avail = max(40, max_width - (first_indent if is_first else cont_indent))
+            if tw <= avail:
+                cur_spans.append(tok)
+                cur_w = tw
+                cur_h = max(cur_h, th)
+            else:
+                for ch in tok.text:
+                    ch_sp = _MdSpan(
+                        ch, bold=tok.bold, italic=tok.italic, strike=tok.strike,
+                        code=tok.code, color=tok.color,
+                    )
+                    cw, ch_h = self._measure_span(ch_sp, font)
+                    avail = max(40, max_width - (first_indent if is_first else cont_indent))
+                    if cur_w + cw <= avail or not cur_spans:
+                        cur_spans.append(ch_sp)
+                        cur_w += cw
+                        cur_h = max(cur_h, ch_h)
+                    else:
+                        _commit()
+                        cur_spans.append(ch_sp)
+                        cur_w = cw
+                        cur_h = max(base_h, ch_h)
+
+        if cur_spans:
+            _commit()
+        return lines
+
+    def _render_markdown(self, text: str) -> Image.Image:
+        max_width = max(40, self.layout.width - self.layout.padding[1] - self.layout.padding[3])
+        base_size = self.style.font_size
+        base_font = self.font
+        visual_lines: List[_MdVisualLine] = []
+
+        for raw_para in text.split('\n'):
+            if not raw_para:
+                ascent, descent = base_font.getmetrics()
+                visual_lines.append(_MdVisualLine(
+                    [], base_size, line_width=0, line_height=ascent + descent, is_empty=True
+                ))
+                continue
+
+            h_match = re.match(r'^(#{1,3})\s+(.*)$', raw_para)
+            q_match = re.match(r'^>\s*(.*)$', raw_para)
+            b_match = re.match(r'^[-*]\s+(.*)$', raw_para)
+
+            if h_match:
+                level = len(h_match.group(1))
+                scale = {1: 1.35, 2: 1.22, 3: 1.12}.get(level, 1.12)
+                f_size = max(base_size + 2, int(round(base_size * scale)))
+                font = self._get_font_by_size(f_size)
+                spans = _parse_inline_markdown(h_match.group(2), bold=True)
+                visual_lines.extend(self._wrap_md_paragraph(spans, font, max_width, 0, 0, False))
+            elif q_match:
+                spans = _parse_inline_markdown(q_match.group(1))
+                indent = max(16, int(base_size * 0.7))
+                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, indent, indent, True))
+            elif b_match:
+                bullet_span = _MdSpan("• ", bold=True)
+                spans = [bullet_span] + _parse_inline_markdown(b_match.group(1))
+                bw, _ = self._measure_span(bullet_span, base_font)
+                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, 0, bw, False))
+            else:
+                spans = _parse_inline_markdown(raw_para)
+                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, 0, 0, False))
+
+        total_text_height = sum(vl.line_height for vl in visual_lines) + self.layout.line_spacing * max(0, len(visual_lines) - 1)
+        has_emoji = self._has_emoji(text)
+        if self.layout.auto_height:
+            safe_margin = base_size // 2 if has_emoji else 4
+            image_height = total_text_height + self.layout.padding[0] + self.layout.padding[2] + safe_margin
+        else:
+            image_height = self.layout.height
+            if image_height is None:
+                raise ValueError("关掉了「自动计算高度」却没填画面高度：勾回自动高度，或给「高度」填一个数")
+
+        image = Image.new("RGBA", (self.layout.width, image_height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        if self.layout.vertical_align == "top":
+            current_y = self.layout.padding[0]
+        elif self.layout.vertical_align == "center":
+            current_y = self.layout.padding[0] + (image_height - self.layout.padding[0] - self.layout.padding[2] - total_text_height) // 2
+        else:
+            current_y = image_height - self.layout.padding[2] - total_text_height
+
+        default_color = self._parse_color(self.style.color)
+        stroke_rgba = self._parse_color(self.style.stroke_color) if (self.style.stroke_color and self.style.stroke_width > 0) else None
+        pilmoji_cls = None
+        if has_emoji:
+            try:
+                from pilmoji import Pilmoji
+                pilmoji_cls = Pilmoji
+            except Exception:
+                pilmoji_cls = None
+
+        for vl in visual_lines:
+            if vl.is_empty:
+                current_y += vl.line_height + self.layout.line_spacing
+                continue
+            font = self._get_font_by_size(vl.font_size)
+            total_w = vl.indent + vl.line_width
+            if self.layout.horizontal_align == "left":
+                line_x = self.layout.padding[3]
+            elif self.layout.horizontal_align == "center":
+                line_x = self.layout.padding[3] + (max_width - total_w) // 2
+            else:
+                line_x = self.layout.width - self.layout.padding[1] - total_w
+
+            if vl.quote_bar:
+                bar_x = line_x + 4
+                bar_color = (default_color[0], default_color[1], default_color[2], 190)
+                draw.rounded_rectangle(
+                    [bar_x, int(current_y + 2), bar_x + 4, int(current_y + vl.line_height - 2)],
+                    radius=2,
+                    fill=bar_color,
+                )
+
+            cursor_x = line_x + vl.indent
+            for sp in vl.spans:
+                sp_w, sp_h = self._measure_span(sp, font)
+                sp_color = self._parse_color(sp.color) if sp.color else default_color
+                if sp.code:
+                    draw.rounded_rectangle(
+                        [int(cursor_x + 1), int(current_y + 1), int(cursor_x + sp_w - 1), int(current_y + sp_h - 1)],
+                        radius=5,
+                        fill=(40, 48, 64, 150),
+                        outline=(255, 255, 255, 90),
+                        width=1,
+                    )
+                    if sp.color is None:
+                        sp_color = (255, 232, 163, 255)
+                text_x = cursor_x + (5 if sp.code else 0)
+                self._draw_md_span(
+                    image, draw, sp, font, text_x, current_y, sp_w, sp_h,
+                    sp_color, stroke_rgba, pilmoji_cls
+                )
+                if sp.strike:
+                    strike_y = int(current_y + sp_h * 0.54)
+                    draw.line([(int(text_x), strike_y), (int(cursor_x + sp_w - (5 if sp.code else 0)), strike_y)],
+                              fill=sp_color, width=max(2, vl.font_size // 12))
+                cursor_x += sp_w
+
+            current_y += vl.line_height + self.layout.line_spacing
+
+        return image
+
+    def _draw_md_span(
+        self,
+        image: Image.Image,
+        draw: ImageDraw.ImageDraw,
+        span: _MdSpan,
+        font: ImageFont.FreeTypeFont,
+        x: float,
+        y: float,
+        span_w: int,
+        span_h: int,
+        color: Tuple[int, int, int, int],
+        stroke_rgba: Optional[Tuple[int, int, int, int]],
+        pilmoji_cls,
+    ) -> None:
+        bold_dx = max(1, round(font.size * 0.04)) if span.bold else 0
+        offsets = [(0, 0), (bold_dx, 0)] if bold_dx else [(0, 0)]
+
+        if span.italic:
+            pad = max(6, self.style.stroke_width + 2)
+            shear = 0.22
+            canvas_w = max(8, span_w + pad * 2)
+            canvas_h = max(8, span_h + pad * 2)
+            tmp = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+            tdraw = ImageDraw.Draw(tmp)
+            if stroke_rgba is not None:
+                for ox, oy in offsets:
+                    for angle in range(0, 360, 45):
+                        dx = self.style.stroke_width * math.cos(math.radians(angle))
+                        dy = self.style.stroke_width * math.sin(math.radians(angle))
+                        tdraw.text((pad + ox + dx, pad + oy + dy), span.text, font=font, fill=stroke_rgba)
+            for ox, oy in offsets:
+                tdraw.text((pad + ox, pad + oy), span.text, font=font, fill=color)
+            sheared = tmp.transform(
+                (canvas_w, canvas_h),
+                Image.Transform.AFFINE,
+                (1.0, shear, -shear * (canvas_h * 0.65), 0.0, 1.0, 0.0),
+                resample=Image.Resampling.BICUBIC,
+            )
+            dx0, dy0 = int(x - pad), int(y - pad)
+            crop_x = max(0, -dx0)
+            crop_y = max(0, -dy0)
+            if crop_x or crop_y:
+                sheared = sheared.crop((crop_x, crop_y, sheared.width, sheared.height))
+                dx0 = max(0, dx0)
+                dy0 = max(0, dy0)
+            if dx0 < image.width and dy0 < image.height and sheared.width > 0 and sheared.height > 0:
+                image.alpha_composite(sheared, (dx0, dy0))
+            return
+
+        if pilmoji_cls is not None and self._has_emoji(span.text):
+            try:
+                with pilmoji_cls(image, source=_get_bootcdn_source()()) as pilmoji:
+                    if stroke_rgba is not None:
+                        for ox, oy in offsets:
+                            for angle in range(0, 360, 45):
+                                dx = self.style.stroke_width * math.cos(math.radians(angle))
+                                dy = self.style.stroke_width * math.sin(math.radians(angle))
+                                pilmoji.text(cast(Tuple[int, int], (x + ox + dx, y + oy + dy)),
+                                             span.text, fill=stroke_rgba, font=font)
+                    for ox, oy in offsets:
+                        pilmoji.text(cast(Tuple[int, int], (x + ox, y + oy)), span.text, fill=color, font=font)
+                return
+            except Exception as e:
+                _logger.warning(f"Pilmoji span fallback: {e}")
+
+        if stroke_rgba is not None:
+            for ox, oy in offsets:
+                for angle in range(0, 360, 45):
+                    dx = self.style.stroke_width * math.cos(math.radians(angle))
+                    dy = self.style.stroke_width * math.sin(math.radians(angle))
+                    draw.text((x + ox + dx, y + oy + dy), span.text, font=font, fill=stroke_rgba)
+        for ox, oy in offsets:
+            draw.text((x + ox, y + oy), span.text, font=font, fill=color)
+
     def render(self, text: str, auto_scale: bool = True) -> Image.Image:
         """渲染文字为 PIL Image 对象"""
         if not text:
             return Image.new("RGBA", (self.layout.width, 1), (0, 0, 0, 0))
+
+        if self.style.enable_markdown and _has_markdown_syntax(text):
+            return self._render_markdown(text)
         
         max_width = self.layout.width - self.layout.padding[1] - self.layout.padding[3]
         
