@@ -309,45 +309,48 @@ elif has_style:
 else:
     st.caption("当前：尚未套用模板；「套用此模板」看效果，「套用并编辑」直接开改")
 
-# 模板能力：先说清楚这个模板会画什么、什么能改、什么没有，
-# 下面的素材选项再按能力显示（不再让 mmj 掉进 ra16 的提示里）。
-_TEMPLATE_CAPS = {
-    "default": {
-        "draw": "Best 序号、曲名、曲师、难度与定数、分数、rating（含新旧对比 / B30 变化）、FC/AJ、Chain、游玩次数",
-        "edit": "谱面确认框架、难度框",
-        "no": "版本 Logo、曲绘",
-    },
-    "init": {
-        "draw": "Best 序号、曲名、难度与定数、分数、rating（含新旧对比）、FC/AJ",
-        "edit": "难度框",
-        "no": "谱面确认框架（与难度框合并）、曲师、游玩次数、版本 Logo、曲绘",
-    },
-    "ra16": {
-        "draw": "排名、曲名、难度与定数、游玩次数、分数、RATING、FC/AJ",
-        "edit": "底图（替换文件，本页不上传）",
-        "no": "难度框、rating 新旧对比（B30 变化）、版本 Logo、曲绘、背景视频（全屏底图会盖住它；文件仍沿用 default 的 bg.mp4）",
-    },
-    "mmj": {
-        "draw": "Best/NEW 序号、曲名（多行）、难度与定数、游玩次数（PC 数）、分数、rating、FC/AJ、版本 Logo、曲绘",
-        "edit": "版本 Logo、曲绘（开关）、底图（mmj 舞台图 Background.png）",
-        "no": "难度框、rating 新旧对比（B30 变化）、曲师",
-    },
-}
+# 模板能力：不写死在页面里，改成「皮肤自己宣告」——读 assets/themes/<模板>.json 的
+# capabilities（draw / edit / no），换模板就看该模板的宣告；改皮肤即改这张表。
+_THEMES_DIR = os.path.join(root_path, "themes")
+
+
+def _theme_capabilities(theme_name: str):
+    """回傳該模板宣告的能力 dict；沒有檔案或沒有 capabilities 欄位就回 None。"""
+    name = str(theme_name or "").strip()
+    if name.startswith("custom_"):
+        name = name[7:]
+    path = os.path.join(_THEMES_DIR, f"{name}.json")
+    if not name or not os.path.exists(path):
+        return None
+    try:
+        data = load_config(path, use_cache=False)
+    except Exception:
+        return None
+    caps = (data or {}).get("capabilities")
+    return caps if isinstance(caps, dict) else None
+
+
+def _caps_text(caps: dict, key: str) -> str:
+    val = caps.get(key)
+    if isinstance(val, (list, tuple)):
+        return "、".join(str(v) for v in val if str(v).strip())
+    return str(val or "").strip()
+
+
 # 能力表跟着「所选模板」走（下拉换了就看新模板的能力）；没存过档时也一致。
-_caps_theme = template_choice if template_choice in _TEMPLATE_CAPS else (
-    _base_theme if _base_theme in _TEMPLATE_CAPS else "default"
-)
-_caps = _TEMPLATE_CAPS.get(_caps_theme)
+_caps_theme = template_choice if template_choice else (_base_theme or "")
+_caps = _theme_capabilities(_caps_theme)
 if _caps:
     with st.container(border=True):
-        st.markdown(f"**{_caps_theme} 模板：有什么 / 没什么**")
+        st.markdown(f"**{_caps_theme} 模板：有什么 / 没什么**（宣告在 assets/themes/{_caps_theme}.json）")
         st.markdown(
-            f"- **成绩图会画**：{_caps['draw']}\n"
-            f"- **本页可改**：{_caps['edit']}\n"
-            f"- **不支援**：{_caps['no']}\n"
-            f"- **背景视频 / 背景音乐**：所有模板共用的全域素材，右栏随时能改；"
-            f"模板没有对应能力时沿用 default 的行为"
+            f"- **成绩图会画**：{_caps_text(_caps, 'draw')}\n"
+            f"- **本页可改**：{_caps_text(_caps, 'edit')}\n"
+            f"- **不支援**：{_caps_text(_caps, 'no')}\n"
+            f"- **背景视频 / 背景音乐**：所有模板共用的全域素材，右栏随时能改"
         )
+else:
+    st.caption(f"{_caps_theme or '这个'} 模板没有在 assets/themes/ 里宣告能力，暂无说明。")
 
 # 先绑定：custom_data/themes 只在下面的存在性分支里赋值，却在文件末尾的编辑区
 # 无条件使用（实测 10 处）——customization.json 不存在时旧写法是 UnboundLocalError。

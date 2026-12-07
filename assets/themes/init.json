@@ -3,37 +3,77 @@
     "darkness": -0.25,
     "position": {
         "image": {
-            "title": [59, 860],
-            "level": [59, 1013],
-            "score": [1420, 864],
-            "rating": [1420, 1008],
-            "combined": [60, 875]
+            "title": [
+                59,
+                860
+            ],
+            "level": [
+                59,
+                1013
+            ],
+            "score": [
+                1420,
+                864
+            ],
+            "rating": [
+                1420,
+                1008
+            ],
+            "combined": [
+                60,
+                875
+            ]
         },
         "video": {
             "height": 716,
-            "intro": [0.16, 0.18],
-            "overlay": [0.039, 0.069],
-            "content": [0.748, 0.069]
+            "intro": [
+                0.16,
+                0.18
+            ],
+            "overlay": [
+                0.039,
+                0.069
+            ],
+            "content": [
+                0.748,
+                0.069
+            ]
         }
     },
     "styleConfig": {
         "intro": {
             "font": "SOURCEHANSANSSC-BOLD.OTF",
             "size": 20,
-            "color": [0, 0, 0],
+            "color": [
+                0,
+                0,
+                0
+            ],
             "stroke": {
                 "enable": false,
-                "color": [0, 0, 0],
+                "color": [
+                    0,
+                    0,
+                    0
+                ],
                 "width": 0
             }
         },
         "content": {
             "font": "SOURCEHANSANSSC-BOLD.OTF",
             "size": 32,
-            "color": [255, 255, 255],
+            "color": [
+                255,
+                255,
+                255
+            ],
             "stroke": {
                 "enable": false,
-                "color": [0, 0, 0],
+                "color": [
+                    0,
+                    0,
+                    0
+                ],
                 "width": 0
             }
         }
@@ -42,7 +82,12 @@
         "intro": {
             "width": 1307,
             "height": 746,
-            "padding": [20, 20, 20, 20],
+            "padding": [
+                20,
+                20,
+                20,
+                20
+            ],
             "lineSpacing": 8,
             "AlignConfig": {
                 "horizontal": "left",
@@ -53,7 +98,12 @@
         "content": {
             "width": 406,
             "height": 716,
-            "padding": [20, 20, 20, 20],
+            "padding": [
+                20,
+                20,
+                20,
+                20
+            ],
             "lineSpacing": 8,
             "AlignConfig": {
                 "horizontal": "left",
@@ -70,12 +120,36 @@
         "number": 64
     },
     "color": {
-        "prefix": [0, 0, 0],
-        "number": [255, 255, 255],
-        "title": [0, 0, 0],
-        "level": [0, 0, 0],
-        "score": [0, 0, 0],
-        "rating": [0, 0, 0]
+        "prefix": [
+            0,
+            0,
+            0
+        ],
+        "number": [
+            255,
+            255,
+            255
+        ],
+        "title": [
+            0,
+            0,
+            0
+        ],
+        "level": [
+            0,
+            0,
+            0
+        ],
+        "score": [
+            0,
+            0,
+            0
+        ],
+        "rating": [
+            0,
+            0,
+            0
+        ]
     },
     "align": {
         "prefix": "center",
@@ -84,5 +158,25 @@
         "level": "center",
         "score": "center",
         "rating": "center"
+    },
+    "capabilities": {
+        "draw": [
+            "Best 序号",
+            "曲名",
+            "难度与定数",
+            "分数",
+            "rating（含新旧对比）",
+            "FC/AJ"
+        ],
+        "edit": [
+            "难度框"
+        ],
+        "no": [
+            "谱面确认框架（与难度框合并）",
+            "曲师",
+            "游玩次数",
+            "版本 Logo",
+            "曲绘"
+        ]
     }
 }
