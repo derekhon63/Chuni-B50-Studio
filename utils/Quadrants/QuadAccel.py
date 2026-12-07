@@ -491,6 +491,44 @@ if QUAD_AVAILABLE:
             out[i, j, 1] = qd.cast(qd.min(qd.max(g, 0.0), 255.0), qd.u8)
             out[i, j, 2] = qd.cast(qd.min(qd.max(b, 0.0), 255.0), qd.u8)
 
+    @qd.kernel(fastcache=True)
+    def _three_layer_board_above_fast_kernel(
+        bg_video: qd.types.NDArray[qd.u8, 3],
+        overlay_image: qd.types.NDArray[qd.u8, 3],   # 成绩板 BGR（未预乘，cv2 原生序）
+        overlay_mask: qd.types.NDArray[qd.f32, 2],   # 成绩板 alpha [0,1]
+        chart_video: qd.types.NDArray[qd.u8, 3],     # 谱面视频帧（BGR）
+        out: qd.types.NDArray[qd.u8, 3],
+        bg_brightness: qd.f32,
+        chart_x: qd.i32, chart_y: qd.i32,
+        chart_w: qd.i32, chart_h: qd.i32,
+        out_h: qd.i32, out_w: qd.i32,
+    ):
+        """Main 片段三层合成（卡片压在影片上）：背景(+亮度) → 谱面视频(硬覆盖) → 成绩板(alpha 混合)"""
+        for i, j in qd.ndrange(out_h, out_w):
+            # Layer 1: 背景（加性亮度偏移）
+            r = qd.cast(bg_video[i, j, 2], qd.f32) + bg_brightness
+            g = qd.cast(bg_video[i, j, 1], qd.f32) + bg_brightness
+            b = qd.cast(bg_video[i, j, 0], qd.f32) + bg_brightness
+
+            # Layer 2: 谱面视频（按位置硬覆盖，忽略其自身 alpha）
+            ci = i - chart_y
+            cj = j - chart_x
+            if ci >= 0 and ci < chart_h and cj >= 0 and cj < chart_w:
+                r = qd.cast(chart_video[ci, cj, 2], qd.f32)
+                g = qd.cast(chart_video[ci, cj, 1], qd.f32)
+                b = qd.cast(chart_video[ci, cj, 0], qd.f32)
+
+            # Layer 3: 成绩板（标准 alpha 混合，全幅覆盖在影片之上）
+            sa = overlay_mask[i, j]
+            inv_sa = 1.0 - sa
+            r = r * inv_sa + qd.cast(overlay_image[i, j, 2], qd.f32) * sa
+            g = g * inv_sa + qd.cast(overlay_image[i, j, 1], qd.f32) * sa
+            b = b * inv_sa + qd.cast(overlay_image[i, j, 0], qd.f32) * sa
+
+            out[i, j, 0] = qd.cast(qd.min(qd.max(r, 0.0), 255.0), qd.u8)
+            out[i, j, 1] = qd.cast(qd.min(qd.max(g, 0.0), 255.0), qd.u8)
+            out[i, j, 2] = qd.cast(qd.min(qd.max(b, 0.0), 255.0), qd.u8)
+
 
 # ============================================================================
 # Host 辅助
@@ -661,11 +699,13 @@ class FrameCompositor:
         score_layer: Optional[np.ndarray] = None,   # main: 成绩板 RGBA (H, W, 4)
         chart_video_pos: tuple = (0, 0),            # main: 谱面视频位置 (x, y)
         overlay_image: Optional[np.ndarray] = None,  # info: 静态叠加层 RGBA，可选
+        board_above: bool = False,                  # main: 成绩板带透明洞时压在影片之上
     ):
         if not is_available():
             raise RuntimeError("Quadrants 未初始化")
 
         self.mode = mode
+        self.board_above = bool(board_above)
         self.out_w, self.out_h = int(output_size[0]), int(output_size[1])
         # 0~1 系数 → 0~255 加性偏移（与 Taichi fast kernel 语义一致）
         self.bg_brightness = float(bg_brightness * 255.0)
@@ -811,7 +851,12 @@ class FrameCompositor:
         chart_nd.from_numpy(chart_u8)
 
         ov_rgb, ov_mask = self._overlay_bufs()
-        _three_layer_fast_kernel(
+        kernel = (
+            _three_layer_board_above_fast_kernel
+            if self.board_above
+            else _three_layer_fast_kernel
+        )
+        kernel(
             self._bg_nd,
             ov_rgb,
             ov_mask,
@@ -877,6 +922,7 @@ def _warmup_kernels():
     _two_layer_composite_bgonly_fast_kernel(bg, 0.0, dh, dw, out)
     _two_layer_composite_withoverlay_fast_kernel(bg, ov, mk, 0.0, dh, dw, out)
     _three_layer_fast_kernel(bg, ov, mk, chart, out, 0.0, 0, 0, 2, 2, dh, dw)
+    _three_layer_board_above_fast_kernel(bg, ov, mk, chart, out, 0.0, 0, 0, 2, 2, dh, dw)
 
     qd.sync()
     print("[QuadAccel] kernel 预编译完成 [OK]")

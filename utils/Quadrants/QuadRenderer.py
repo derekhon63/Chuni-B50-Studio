@@ -37,7 +37,8 @@ from utils.PathUtils import is_artifact_valid
 # Quadrants，所以这里在模块级导入不会成环）。响度对齐增益同理共用一份：以前 GPU 路自己
 # 算了一遍（info，夹在 ±9.5）并且对 main 干脆写死 0，两条路对同一段素材的音量不一致。
 from utils.SegmentUtils import (MissingClipInputError, resolve_clip_board_image,
-                                resolve_clip_video_path, measure_audio_gain_db)
+                                resolve_clip_video_path, measure_audio_gain_db,
+                                board_has_transparency)
 
 from . import QuadAccel
 from .QuadAccel import (
@@ -510,10 +511,12 @@ def render_video_segment(
 
         placeholder_bg = np.zeros((ctx.resolution[1], ctx.resolution[0], 3), dtype=np.uint8)
 
-        # 5. 合成器（main 3 层模式）
+        # 5. 合成器（main 3 层模式；底图带透明洞时压在影片之上，与 CPU 路径一致）
+        board_above = board_has_transparency(overlay_image_path)
         compositor = FrameCompositor(
             "main", placeholder_bg, darkness, ctx.resolution,
             overlay_image, video_pos,
+            board_above=board_above,
         )
 
         # 6. FFmpeg 写入器
