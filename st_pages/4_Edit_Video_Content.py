@@ -709,7 +709,7 @@ if video_config:
                             placeholder="填写此分段评论文本…",
                             default_width=default_w,
                             default_font_size=default_fs,
-                            height=210,
+                            height=170,
                             initial_text=str(segs[sel_text_seg_idx].get("text") or ""),
                             sync_item_text=False,
                             show_live_preview=False,
@@ -726,7 +726,7 @@ if video_config:
                             placeholder="填写 Best50 评论，例如：**手感极佳** / <color:#ff6699>15.1 必推</color>",
                             default_width=default_w,
                             default_font_size=default_fs,
-                            height=340,
+                            height=270,
                             sync_item_text=True,
                             show_live_preview=False,
                         )
@@ -1089,7 +1089,7 @@ if video_config:
 
                 mh1, mh2, mh3 = st.columns([1.62, 1.3, 0.4], vertical_alignment="center")
                 with mh1:
-                    st.markdown(f"**`{active_item.get('clip_id')}` · {active_item.get('song_name', '')}** `[{diff_lbl}]`")
+                    st.markdown(f"**{active_item.get('clip_id')} · {active_item.get('song_name', '')}** [{diff_lbl}]")
                 with mh2:
                     main_items = video_config["main"]
                     main_opts = [_format_clip_label(it, i) for i, it in enumerate(main_items)]

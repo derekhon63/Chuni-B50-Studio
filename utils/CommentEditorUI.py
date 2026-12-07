@@ -162,15 +162,39 @@ def _render_rich_text_editor(
     return text_val
 
 
-def _render_style_controls(
-    item: dict,
-    key_prefix: str,
-    default_font_size: int,
-    on_apply_all: Optional[Callable[[dict], None]] = None,
-) -> dict:
-    fonts, default_font_name = _init_style_session(item, key_prefix, default_font_size)
+def _commit_style(item: dict, style: dict, default_font_name: str, default_font_size: int) -> dict:
+    """把目前樣式寫回 item；等於預設值且原本沒有覆寫時就不留 text_style。"""
+    is_default = (
+        style["font_name"] == default_font_name
+        and style["font_size"] == default_font_size
+        and style["color"].upper() == "#FFFFFF"
+        and style["stroke_enable"] is True
+        and style["stroke_color"].upper() == "#111827"
+        and style["stroke_width"] == 2
+        and style["line_spacing"] == 8
+        and style["horizontal_align"] == "left"
+    )
+    if not is_default or "text_style" in item:
+        item["text_style"] = dict(style)
+    return style
 
-    # ---- 預設樣式 chips：整齊一排（不再留右側空白填充欄）----
+
+def _style_from_session(key_prefix: str, default_font_size: int) -> dict:
+    """從 session_state 的 _sty_* 讀回目前樣式（給風格分頁的「套用到全部」用）。"""
+    return {
+        "font_name": str(st.session_state.get(f"{key_prefix}_sty_font") or ""),
+        "font_size": int(st.session_state.get(f"{key_prefix}_sty_size") or default_font_size),
+        "color": str(st.session_state.get(f"{key_prefix}_sty_color") or "#FFFFFF"),
+        "stroke_enable": bool(st.session_state.get(f"{key_prefix}_sty_stroke_en", True)),
+        "stroke_color": str(st.session_state.get(f"{key_prefix}_sty_stroke_col") or "#111827"),
+        "stroke_width": int(st.session_state.get(f"{key_prefix}_sty_stroke_w", 2)),
+        "line_spacing": int(st.session_state.get(f"{key_prefix}_sty_lspace", 8)),
+        "horizontal_align": str(st.session_state.get(f"{key_prefix}_sty_align") or "left"),
+    }
+
+
+def _render_presets_row(item: dict, key_prefix: str, default_font_size: int) -> None:
+    """預設樣式 chips：白字 / 粉紫 / 金色 / 冰藍 / 無邊 / 重設。"""
     preset_cols = st.columns(len(STYLE_PRESETS) + 1, gap="small")
     for pcol, (pname, pvals) in zip(preset_cols[:-1], STYLE_PRESETS.items()):
         with pcol:
@@ -193,6 +217,58 @@ def _render_style_controls(
             on_click=_reset_style_cb,
             args=(key_prefix, item, default_font_size),
         )
+
+
+def _render_compact_style_bar(item: dict, key_prefix: str, default_font_size: int) -> dict:
+    """評論輸入框上方那一排：字體 / 字號 / 主色 / 描邊(彈出) / 對齊。
+
+    把原本「樣式」分頁的設定搬到評論分頁，改字時不用切分頁；session key 仍是
+    {key_prefix}_sty_*，跟預設 chips 與「套用到全部」共用同一份狀態。
+    """
+    fonts, default_font_name = _init_style_session(item, key_prefix, default_font_size)
+    c1, c2, c3, c4, c5 = st.columns([1.5, 1.0, 0.62, 0.72, 1.26], gap="small", vertical_alignment="bottom")
+    with c1:
+        sel_font = st.selectbox("字体", fonts or [default_font_name], key=f"{key_prefix}_sty_font")
+    with c2:
+        sel_size = st.slider("字号", 16, 56, key=f"{key_prefix}_sty_size")
+    with c3:
+        sel_color = st.color_picker("主文字色", key=f"{key_prefix}_sty_color")
+    with c4:
+        with st.popover("描边", width="stretch", help="描边开关、颜色、宽度与行距"):
+            sel_stroke_en = st.checkbox("启用描边", key=f"{key_prefix}_sty_stroke_en")
+            sel_stroke_col = st.color_picker("描边色", key=f"{key_prefix}_sty_stroke_col", disabled=not sel_stroke_en)
+            sel_stroke_w = st.slider("描边宽度", 0, 6, key=f"{key_prefix}_sty_stroke_w", disabled=not sel_stroke_en)
+            sel_lspace = st.slider("行间距 (px)", 0, 24, key=f"{key_prefix}_sty_lspace")
+    with c5:
+        sel_align = st.radio(
+            "段落对齐",
+            ["left", "center", "right"],
+            horizontal=True,
+            format_func=lambda x: {"left": "左", "center": "中", "right": "右"}[x],
+            key=f"{key_prefix}_sty_align",
+        )
+    style = {
+        "font_name": sel_font,
+        "font_size": int(sel_size),
+        "color": sel_color,
+        "stroke_enable": bool(sel_stroke_en),
+        "stroke_color": sel_stroke_col,
+        "stroke_width": int(sel_stroke_w) if sel_stroke_en else 0,
+        "line_spacing": int(sel_lspace),
+        "horizontal_align": sel_align,
+    }
+    return _commit_style(item, style, default_font_name, default_font_size)
+
+
+def _render_style_controls(
+    item: dict,
+    key_prefix: str,
+    default_font_size: int,
+    on_apply_all: Optional[Callable[[dict], None]] = None,
+) -> dict:
+    fonts, default_font_name = _init_style_session(item, key_prefix, default_font_size)
+
+    _render_presets_row(item, key_prefix, default_font_size)
 
     # ---- 文字 ----
     st.caption("文字")
@@ -321,8 +397,10 @@ def render_nle_comment_tab(
     sync_item_text: bool = True,
     show_live_preview: bool = True,
 ) -> str:
-    """NLE 检视器分頁1：内置工具栏的所見即所得富文本编辑框 + 可选单图层预览。"""
+    """NLE 检视器分頁1：样式快捷列 + 内置工具栏的所見即所得富文本编辑框。"""
     _init_style_session(item, key_prefix, default_font_size)
+    # 原本在「樣式」分頁的設定搬到這裡，改字時不用切分頁
+    _render_compact_style_bar(item, key_prefix, default_font_size)
     text_val = _render_rich_text_editor(
         item,
         text_key,
@@ -348,8 +426,14 @@ def render_nle_style_tab(
     show_live_preview: bool = True,
     preview_text: Optional[str] = None,
 ) -> dict:
-    """NLE 检视器分頁2：样式编辑器 + 可选单图层实时预览。"""
-    new_style = _render_style_controls(item, key_prefix, default_font_size, on_apply_all=on_apply_all)
+    """NLE 检视器分頁2：預設樣式 chips + 套用到全部（字體/字號/描邊等設定已移到評論分頁）。"""
+    _init_style_session(item, key_prefix, default_font_size)
+    _render_presets_row(item, key_prefix, default_font_size)
+    st.caption("字体、字号、主文字色、描边与对齐已移到「评论 & 贴图」分页、评论输入框上方。")
+    new_style = _style_from_session(key_prefix, default_font_size)
+    if on_apply_all is not None:
+        if st.button("将此样式套用到全部曲目", key=f"{key_prefix}_apply_all_btn", width="stretch"):
+            on_apply_all(dict(new_style))
     txt = item.get("text", "") if preview_text is None else preview_text
     if show_live_preview:
         _render_live_preview_block(item, txt, key_prefix, default_width, default_font_size, "live_prev_s")
