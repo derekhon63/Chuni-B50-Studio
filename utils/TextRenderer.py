@@ -323,10 +323,91 @@ class LayoutConfig:
 
 
 _MD_INLINE_TRIGGER_RE = re.compile(
-    r'(\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|~~[^~\n]+?~~|`[^`\n]+?`|<color:[^>]+?>.*?</color>)',
+    r'(\*\*[^*\n]+?\*\*|\*[^*\n]+?\*|~~[^~\n]+?~~|`[^`\n]+?`'
+    r'|<u>.*?</u>'
+    r'|<color:[^>]+?>.*?</color>'
+    r'|<bg:[^>]+?>.*?</bg>'
+    r'|<size:[^>]+?>.*?</size>'
+    r'|<stroke:[^>]+?>.*?</stroke>'
+    r'|<font:[^>]+?>.*?</font>)',
     re.S | re.I,
 )
-_MD_LINE_PREFIX_RE = re.compile(r'^(#{1,3}\s+|[-*]\s+|>\s*)', re.M)
+_MD_LINE_PREFIX_RE = re.compile(r'^(\[(?:left|center|right)\]\s*|#{1,3}\s+|[-*]\s+|>\s*)', re.M | re.I)
+
+
+def list_available_fonts(fonts_dir: str) -> List[str]:
+    """列出可用字体文件名（.otf / .ttf）。"""
+    if not fonts_dir or not os.path.isdir(fonts_dir):
+        return []
+    return sorted(
+        f for f in os.listdir(fonts_dir)
+        if os.path.isfile(os.path.join(fonts_dir, f)) and f.lower().endswith(('.otf', '.ttf', '.ttc'))
+    )
+
+
+def resolve_font_path(font_name: Optional[str], default_font_path: str, fonts_dir: Optional[str] = None) -> str:
+    """根据字体名或文件名解析字体路径；找不到时回退到 default_font_path。"""
+    if not font_name or not str(font_name).strip():
+        return default_font_path
+    q = str(font_name).strip()
+    if os.path.isfile(q):
+        return q
+    search_dir = fonts_dir or (os.path.dirname(default_font_path) if default_font_path else '')
+    if not search_dir or not os.path.isdir(search_dir):
+        return default_font_path
+    candidates = list_available_fonts(search_dir)
+    q_lower = q.lower()
+    for fname in candidates:
+        if fname.lower() == q_lower:
+            return os.path.join(search_dir, fname)
+    for fname in candidates:
+        stem = os.path.splitext(fname)[0].lower()
+        if stem == q_lower or q_lower in fname.lower():
+            return os.path.join(search_dir, fname)
+    return default_font_path
+
+
+def resolve_text_style_params(base_params: dict, text_style: Optional[dict], fonts_dir: Optional[str] = None) -> dict:
+    """将单片段自定义样式覆写（text_style）合并到全局渲染参数上。"""
+    merged = dict(base_params)
+    if not isinstance(text_style, dict) or not text_style:
+        return merged
+
+    if text_style.get('font_name'):
+        merged['font_path'] = resolve_font_path(text_style.get('font_name'), merged.get('font_path', ''), fonts_dir)
+    if text_style.get('font_size') is not None:
+        try:
+            merged['font_size'] = max(10, min(140, int(text_style['font_size'])))
+        except (TypeError, ValueError):
+            pass
+    if text_style.get('color'):
+        merged['color'] = str(text_style['color']).strip()
+
+    if 'stroke_enable' in text_style:
+        if not text_style['stroke_enable']:
+            merged['stroke_color'] = None
+        else:
+            if text_style.get('stroke_color'):
+                merged['stroke_color'] = str(text_style['stroke_color']).strip()
+            elif not merged.get('stroke_color'):
+                merged['stroke_color'] = '#111827'
+    elif text_style.get('stroke_color'):
+        merged['stroke_color'] = str(text_style['stroke_color']).strip()
+
+    if text_style.get('stroke_width') is not None:
+        try:
+            merged['stroke_width'] = max(0, min(12, int(text_style['stroke_width'])))
+        except (TypeError, ValueError):
+            pass
+    if text_style.get('line_spacing') is not None:
+        try:
+            merged['line_spacing'] = max(0, min(60, int(text_style['line_spacing'])))
+        except (TypeError, ValueError):
+            pass
+    if text_style.get('horizontal_align') in ('left', 'center', 'right'):
+        merged['horizontal_align'] = text_style['horizontal_align']
+
+    return merged
 
 
 @dataclass
@@ -334,9 +415,15 @@ class _MdSpan:
     text: str
     bold: bool = False
     italic: bool = False
+    underline: bool = False
     strike: bool = False
     code: bool = False
     color: Optional[str] = None
+    bg_color: Optional[str] = None
+    stroke_color: Optional[str] = None
+    font_size_override: Optional[int] = None
+    font_scale: Optional[float] = None
+    font_name: Optional[str] = None
 
 
 @dataclass
@@ -348,6 +435,7 @@ class _MdVisualLine:
     line_width: int = 0
     line_height: int = 0
     is_empty: bool = False
+    align: Optional[str] = None
 
 
 def _has_markdown_syntax(text: str) -> bool:
@@ -356,14 +444,39 @@ def _has_markdown_syntax(text: str) -> bool:
     return bool(_MD_LINE_PREFIX_RE.search(text) or _MD_INLINE_TRIGGER_RE.search(text))
 
 
+def _parse_size_spec(raw_val: str) -> Tuple[Optional[int], Optional[float]]:
+    val = (raw_val or '').strip().lower()
+    if not val:
+        return None, None
+    if val.endswith('x'):
+        try:
+            scale = float(val[:-1])
+            return None, max(0.5, min(3.0, scale))
+        except ValueError:
+            return None, None
+    if val.endswith('px'):
+        val = val[:-2].strip()
+    try:
+        px = int(round(float(val)))
+        return max(10, min(160, px)), None
+    except ValueError:
+        return None, None
+
+
 def _parse_inline_markdown(
     text: str,
     bold: bool = False,
     italic: bool = False,
+    underline: bool = False,
     strike: bool = False,
     color: Optional[str] = None,
+    bg_color: Optional[str] = None,
+    stroke_color: Optional[str] = None,
+    font_size_override: Optional[int] = None,
+    font_scale: Optional[float] = None,
+    font_name: Optional[str] = None,
 ) -> List[_MdSpan]:
-    """解析行内 Markdown（**粗体**、*斜体*、~~删除线~~、`高亮`、<color:...>...</color>）。"""
+    """解析行内富文本（粗体/斜体/下划线/删除线/高亮/颜色/底色/字号/描边/字体）。"""
     if not text:
         return []
     spans: List[_MdSpan] = []
@@ -373,8 +486,36 @@ def _parse_inline_markdown(
 
     def _flush():
         if buf:
-            spans.append(_MdSpan("".join(buf), bold=bold, italic=italic, strike=strike, color=color))
+            spans.append(_MdSpan(
+                "".join(buf),
+                bold=bold,
+                italic=italic,
+                underline=underline,
+                strike=strike,
+                color=color,
+                bg_color=bg_color,
+                stroke_color=stroke_color,
+                font_size_override=font_size_override,
+                font_scale=font_scale,
+                font_name=font_name,
+            ))
             buf.clear()
+
+    def _recurse(sub: str, **overrides) -> List[_MdSpan]:
+        kw = {
+            "bold": bold,
+            "italic": italic,
+            "underline": underline,
+            "strike": strike,
+            "color": color,
+            "bg_color": bg_color,
+            "stroke_color": stroke_color,
+            "font_size_override": font_size_override,
+            "font_scale": font_scale,
+            "font_name": font_name,
+        }
+        kw.update(overrides)
+        return _parse_inline_markdown(sub, **kw)
 
     while i < n:
         ch = text[i]
@@ -387,9 +528,7 @@ def _parse_inline_markdown(
             end = text.find('**', i + 2)
             if end != -1 and end > i + 2:
                 _flush()
-                spans.extend(_parse_inline_markdown(
-                    text[i + 2:end], bold=True, italic=italic, strike=strike, color=color
-                ))
+                spans.extend(_recurse(text[i + 2:end], bold=True))
                 i = end + 2
                 continue
 
@@ -397,9 +536,7 @@ def _parse_inline_markdown(
             end = text.find('~~', i + 2)
             if end != -1 and end > i + 2:
                 _flush()
-                spans.extend(_parse_inline_markdown(
-                    text[i + 2:end], bold=bold, italic=italic, strike=True, color=color
-                ))
+                spans.extend(_recurse(text[i + 2:end], strike=True))
                 i = end + 2
                 continue
 
@@ -408,7 +545,18 @@ def _parse_inline_markdown(
             if end != -1 and end > i + 1:
                 _flush()
                 spans.append(_MdSpan(
-                    text[i + 1:end], bold=bold, italic=italic, strike=strike, code=True, color=color
+                    text[i + 1:end],
+                    bold=bold,
+                    italic=italic,
+                    underline=underline,
+                    strike=strike,
+                    code=True,
+                    color=color,
+                    bg_color=bg_color,
+                    stroke_color=stroke_color,
+                    font_size_override=font_size_override,
+                    font_scale=font_scale,
+                    font_name=font_name,
                 ))
                 i = end + 1
                 continue
@@ -417,24 +565,52 @@ def _parse_inline_markdown(
             end = text.find('*', i + 1)
             if end != -1 and end > i + 1:
                 _flush()
-                spans.extend(_parse_inline_markdown(
-                    text[i + 1:end], bold=bold, italic=True, strike=strike, color=color
-                ))
+                spans.extend(_recurse(text[i + 1:end], italic=True))
                 i = end + 1
                 continue
 
-        if text[i:i + 7].lower() == '<color:':
-            gt = text.find('>', i + 7)
-            if gt != -1:
-                close = text.lower().find('</color>', gt + 1)
-                if close != -1:
-                    _flush()
-                    tag_color = text[i + 7:gt].strip()
-                    spans.extend(_parse_inline_markdown(
-                        text[gt + 1:close], bold=bold, italic=italic, strike=strike, color=tag_color or color
-                    ))
-                    i = close + 8
-                    continue
+        lower_rest = text[i:].lower()
+        if lower_rest.startswith('<u>'):
+            close = text.lower().find('</u>', i + 3)
+            if close != -1:
+                _flush()
+                spans.extend(_recurse(text[i + 3:close], underline=True))
+                i = close + 4
+                continue
+
+        matched_tag = None
+        for tag_name in ('color', 'bg', 'size', 'stroke', 'font'):
+            prefix = f'<{tag_name}:'
+            if lower_rest.startswith(prefix):
+                gt = text.find('>', i + len(prefix))
+                if gt != -1:
+                    close_tag = f'</{tag_name}>'
+                    close = text.lower().find(close_tag, gt + 1)
+                    if close != -1:
+                        matched_tag = (tag_name, text[i + len(prefix):gt].strip(), gt + 1, close, len(close_tag))
+                break
+
+        if matched_tag is not None:
+            tag_name, tag_val, body_start, body_end, close_len = matched_tag
+            _flush()
+            if tag_name == 'color':
+                spans.extend(_recurse(text[body_start:body_end], color=tag_val or color))
+            elif tag_name == 'bg':
+                spans.extend(_recurse(text[body_start:body_end], bg_color=tag_val or bg_color))
+            elif tag_name == 'stroke':
+                spans.extend(_recurse(text[body_start:body_end], stroke_color=tag_val or stroke_color))
+            elif tag_name == 'font':
+                spans.extend(_recurse(text[body_start:body_end], font_name=tag_val or font_name))
+            elif tag_name == 'size':
+                px, sc = _parse_size_spec(tag_val)
+                if px is not None:
+                    spans.extend(_recurse(text[body_start:body_end], font_size_override=px, font_scale=None))
+                elif sc is not None:
+                    spans.extend(_recurse(text[body_start:body_end], font_size_override=None, font_scale=sc))
+                else:
+                    spans.extend(_recurse(text[body_start:body_end]))
+            i = body_end + close_len
+            continue
 
         buf.append(ch)
         i += 1
@@ -723,17 +899,33 @@ class TextRenderer:
         
     #     return image
     
-    def _get_font_by_size(self, size: int) -> ImageFont.FreeTypeFont:
+    def _get_font_by_size(self, size: int, font_path: Optional[str] = None) -> ImageFont.FreeTypeFont:
         size = max(8, int(size))
-        if size == self.style.font_size and self._font is not None:
+        target_path = font_path or self.style.font_path
+        if size == self.style.font_size and target_path == self.style.font_path and self._font is not None:
             return self._font
-        cached = self._font_cache.get(size)
+        cache_key = (target_path, size)
+        cached = self._font_cache.get(cache_key)
         if cached is None:
-            if not os.path.exists(self.style.font_path):
-                raise FileNotFoundError(f"Font file not found: {self.style.font_path}")
-            cached = ImageFont.truetype(self.style.font_path, size)
-            self._font_cache[size] = cached
+            if not os.path.exists(target_path):
+                raise FileNotFoundError(f"Font file not found: {target_path}")
+            cached = ImageFont.truetype(target_path, size)
+            self._font_cache[cache_key] = cached
         return cached
+
+    def _get_font_for_span(self, span: _MdSpan, base_font_size: int) -> ImageFont.FreeTypeFont:
+        if span.font_size_override is not None:
+            sz = span.font_size_override
+        elif span.font_scale is not None:
+            sz = max(10, int(round(base_font_size * span.font_scale)))
+        else:
+            sz = base_font_size
+        fpath = resolve_font_path(
+            span.font_name,
+            self.style.font_path,
+            os.path.dirname(self.style.font_path) if self.style.font_path else None,
+        )
+        return self._get_font_by_size(sz, fpath)
 
     def _measure_span(self, span: _MdSpan, font: ImageFont.FreeTypeFont) -> Tuple[int, int]:
         if not span.text:
@@ -748,7 +940,42 @@ class TextRenderer:
             w += max(2, int(round(h * 0.22)))
         if span.code:
             w += 10
+        elif span.bg_color:
+            w += 8
         return w, h
+
+    @staticmethod
+    def _same_span_style(a: _MdSpan, b: _MdSpan) -> bool:
+        return (
+            a.bold == b.bold
+            and a.italic == b.italic
+            and a.underline == b.underline
+            and a.strike == b.strike
+            and a.code == b.code
+            and a.color == b.color
+            and a.bg_color == b.bg_color
+            and a.stroke_color == b.stroke_color
+            and a.font_size_override == b.font_size_override
+            and a.font_scale == b.font_scale
+            and a.font_name == b.font_name
+        )
+
+    @staticmethod
+    def _clone_span_with_text(sp: _MdSpan, text: str) -> _MdSpan:
+        return _MdSpan(
+            text=text,
+            bold=sp.bold,
+            italic=sp.italic,
+            underline=sp.underline,
+            strike=sp.strike,
+            code=sp.code,
+            color=sp.color,
+            bg_color=sp.bg_color,
+            stroke_color=sp.stroke_color,
+            font_size_override=sp.font_size_override,
+            font_scale=sp.font_scale,
+            font_name=sp.font_name,
+        )
 
     def _wrap_md_paragraph(
         self,
@@ -758,12 +985,13 @@ class TextRenderer:
         first_indent: int,
         cont_indent: int,
         quote_bar: bool,
+        align: Optional[str] = None,
     ) -> List[_MdVisualLine]:
         ascent, descent = font.getmetrics()
         base_h = ascent + descent
         if not spans:
             return [_MdVisualLine([], font.size, indent=first_indent, quote_bar=quote_bar,
-                                 line_width=0, line_height=base_h, is_empty=True)]
+                                 line_width=0, line_height=base_h, is_empty=True, align=align)]
 
         # 拆分成带样式的词元，复用 TextTokenizer 保持中英日换行习惯一致
         styled_tokens: List[_MdSpan] = []
@@ -771,9 +999,7 @@ class TextRenderer:
             if not sp.text:
                 continue
             for tok in (self.tokenizer().tokenize(sp.text) or [sp.text]):
-                styled_tokens.append(_MdSpan(
-                    tok, bold=sp.bold, italic=sp.italic, strike=sp.strike, code=sp.code, color=sp.color
-                ))
+                styled_tokens.append(self._clone_span_with_text(sp, tok))
 
         lines: List[_MdVisualLine] = []
         cur_spans: List[_MdSpan] = []
@@ -786,18 +1012,14 @@ class TextRenderer:
             indent = first_indent if is_first else cont_indent
             merged: List[_MdSpan] = []
             for s in cur_spans:
-                if (merged and merged[-1].bold == s.bold and merged[-1].italic == s.italic
-                        and merged[-1].strike == s.strike and merged[-1].code == s.code
-                        and merged[-1].color == s.color):
-                    merged[-1] = _MdSpan(
-                        merged[-1].text + s.text,
-                        bold=s.bold, italic=s.italic, strike=s.strike, code=s.code, color=s.color,
-                    )
+                if merged and self._same_span_style(merged[-1], s):
+                    merged[-1] = self._clone_span_with_text(s, merged[-1].text + s.text)
                 else:
                     merged.append(s)
             lines.append(_MdVisualLine(
                 spans=merged, font_size=font.size, indent=indent,
-                quote_bar=quote_bar, line_width=cur_w, line_height=cur_h, is_empty=(len(merged) == 0),
+                quote_bar=quote_bar, line_width=cur_w, line_height=cur_h,
+                is_empty=(len(merged) == 0), align=align,
             ))
             cur_spans = []
             cur_w = 0
@@ -806,7 +1028,8 @@ class TextRenderer:
 
         for tok in styled_tokens:
             avail = max(40, max_width - (first_indent if is_first else cont_indent))
-            tw, th = self._measure_span(tok, font)
+            tok_font = self._get_font_for_span(tok, font.size)
+            tw, th = self._measure_span(tok, tok_font)
             if cur_w + tw <= avail:
                 cur_spans.append(tok)
                 cur_w += tw
@@ -823,11 +1046,8 @@ class TextRenderer:
                 cur_h = max(cur_h, th)
             else:
                 for ch in tok.text:
-                    ch_sp = _MdSpan(
-                        ch, bold=tok.bold, italic=tok.italic, strike=tok.strike,
-                        code=tok.code, color=tok.color,
-                    )
-                    cw, ch_h = self._measure_span(ch_sp, font)
+                    ch_sp = self._clone_span_with_text(tok, ch)
+                    cw, ch_h = self._measure_span(ch_sp, tok_font)
                     avail = max(40, max_width - (first_indent if is_first else cont_indent))
                     if cur_w + cw <= avail or not cur_spans:
                         cur_spans.append(ch_sp)
@@ -857,6 +1077,19 @@ class TextRenderer:
                 ))
                 continue
 
+            line_align: Optional[str] = None
+            align_match = re.match(r'^\[(left|center|right)\]\s*(.*)$', raw_para, re.I)
+            if align_match:
+                line_align = align_match.group(1).lower()
+                raw_para = align_match.group(2)
+
+            if not raw_para:
+                ascent, descent = base_font.getmetrics()
+                visual_lines.append(_MdVisualLine(
+                    [], base_size, line_width=0, line_height=ascent + descent, is_empty=True, align=line_align
+                ))
+                continue
+
             h_match = re.match(r'^(#{1,3})\s+(.*)$', raw_para)
             q_match = re.match(r'^>\s*(.*)$', raw_para)
             b_match = re.match(r'^[-*]\s+(.*)$', raw_para)
@@ -867,19 +1100,19 @@ class TextRenderer:
                 f_size = max(base_size + 2, int(round(base_size * scale)))
                 font = self._get_font_by_size(f_size)
                 spans = _parse_inline_markdown(h_match.group(2), bold=True)
-                visual_lines.extend(self._wrap_md_paragraph(spans, font, max_width, 0, 0, False))
+                visual_lines.extend(self._wrap_md_paragraph(spans, font, max_width, 0, 0, False, align=line_align))
             elif q_match:
                 spans = _parse_inline_markdown(q_match.group(1))
                 indent = max(16, int(base_size * 0.7))
-                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, indent, indent, True))
+                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, indent, indent, True, align=line_align))
             elif b_match:
                 bullet_span = _MdSpan("• ", bold=True)
                 spans = [bullet_span] + _parse_inline_markdown(b_match.group(1))
                 bw, _ = self._measure_span(bullet_span, base_font)
-                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, 0, bw, False))
+                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, 0, bw, False, align=line_align))
             else:
                 spans = _parse_inline_markdown(raw_para)
-                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, 0, 0, False))
+                visual_lines.extend(self._wrap_md_paragraph(spans, base_font, max_width, 0, 0, False, align=line_align))
 
         total_text_height = sum(vl.line_height for vl in visual_lines) + self.layout.line_spacing * max(0, len(visual_lines) - 1)
         has_emoji = self._has_emoji(text)
@@ -914,11 +1147,11 @@ class TextRenderer:
             if vl.is_empty:
                 current_y += vl.line_height + self.layout.line_spacing
                 continue
-            font = self._get_font_by_size(vl.font_size)
             total_w = vl.indent + vl.line_width
-            if self.layout.horizontal_align == "left":
+            eff_align = vl.align or self.layout.horizontal_align
+            if eff_align == "left":
                 line_x = self.layout.padding[3]
-            elif self.layout.horizontal_align == "center":
+            elif eff_align == "center":
                 line_x = self.layout.padding[3] + (max_width - total_w) // 2
             else:
                 line_x = self.layout.width - self.layout.padding[1] - total_w
@@ -934,11 +1167,15 @@ class TextRenderer:
 
             cursor_x = line_x + vl.indent
             for sp in vl.spans:
-                sp_w, sp_h = self._measure_span(sp, font)
+                sp_font = self._get_font_for_span(sp, vl.font_size)
+                sp_w, sp_h = self._measure_span(sp, sp_font)
                 sp_color = self._parse_color(sp.color) if sp.color else default_color
+                sp_stroke = self._parse_color(sp.stroke_color) if sp.stroke_color else stroke_rgba
+                span_y = current_y + max(0, int((vl.line_height - sp_h) * 0.65))
+
                 if sp.code:
                     draw.rounded_rectangle(
-                        [int(cursor_x + 1), int(current_y + 1), int(cursor_x + sp_w - 1), int(current_y + sp_h - 1)],
+                        [int(cursor_x + 1), int(span_y + 1), int(cursor_x + sp_w - 1), int(span_y + sp_h - 1)],
                         radius=5,
                         fill=(40, 48, 64, 150),
                         outline=(255, 255, 255, 90),
@@ -946,15 +1183,28 @@ class TextRenderer:
                     )
                     if sp.color is None:
                         sp_color = (255, 232, 163, 255)
-                text_x = cursor_x + (5 if sp.code else 0)
+                elif sp.bg_color:
+                    bg_rgba = self._parse_color(sp.bg_color)
+                    draw.rounded_rectangle(
+                        [int(cursor_x + 1), int(span_y + 1), int(cursor_x + sp_w - 1), int(span_y + sp_h - 1)],
+                        radius=5,
+                        fill=(bg_rgba[0], bg_rgba[1], bg_rgba[2], 190 if bg_rgba[3] == 255 else bg_rgba[3]),
+                    )
+
+                h_pad = 5 if sp.code else (4 if sp.bg_color else 0)
+                text_x = cursor_x + h_pad
                 self._draw_md_span(
-                    image, draw, sp, font, text_x, current_y, sp_w, sp_h,
-                    sp_color, stroke_rgba, pilmoji_cls
+                    image, draw, sp, sp_font, text_x, span_y, sp_w, sp_h,
+                    sp_color, sp_stroke, pilmoji_cls
                 )
+                if sp.underline:
+                    ul_y = int(span_y + sp_h - max(2, sp_font.size // 10))
+                    draw.line([(int(text_x), ul_y), (int(cursor_x + sp_w - h_pad), ul_y)],
+                              fill=sp_color, width=max(2, sp_font.size // 14))
                 if sp.strike:
-                    strike_y = int(current_y + sp_h * 0.54)
-                    draw.line([(int(text_x), strike_y), (int(cursor_x + sp_w - (5 if sp.code else 0)), strike_y)],
-                              fill=sp_color, width=max(2, vl.font_size // 12))
+                    strike_y = int(span_y + sp_h * 0.54)
+                    draw.line([(int(text_x), strike_y), (int(cursor_x + sp_w - h_pad), strike_y)],
+                              fill=sp_color, width=max(2, sp_font.size // 12))
                 cursor_x += sp_w
 
             current_y += vl.line_height + self.layout.line_spacing

@@ -7,7 +7,8 @@ from typing import cast
 from utils.DataUtils import (download_one_video, search_one_video, merge_b50_data,
                             rank_video_candidates, video_match_warning, apply_playlist_matches,
                             migrate_search_args,
-                            is_video_cached, load_video_cache_index, video_clip_name)
+                            is_video_cached, load_video_cache_index, video_clip_name,
+                            describe_video_source, apply_local_handcam_video, infer_video_source)
 from utils.Variables import REVERSE_LEVEL_LABELS, VIDEO_LISTS
 from utils.PageUtils import escape_markdown_text
 from utils.fetch_settings import (render_fetch_settings, apply_fetch_settings, settings_from_config,
@@ -149,28 +150,41 @@ def video_part_link(video_info):
         return f"{url}/?p={p_index + 1}", f"P{p_index + 1}链接"
     return url, "打开视频"
 
-def update_match_info(placeholder, video_info):
-    """增强的视频信息展示"""
+def update_match_info(placeholder, video_info, source_desc=None):
+    """增强的视频信息展示（含下载源类型与本地缓存状态）"""
     with placeholder.container():
-        # 基础信息展示 - 改进的格式
-        id = video_info['id']
-        title = escape_markdown_text(video_info['title'])
-        st.markdown(f"**📺 视频标题：** {title}")
-        
-        p_index = video_info['p_index'] if 'p_index' in video_info else 0
-        link_url, link_label = video_part_link(video_info)
+        vid_id = video_info.get('id', '')
+        title = escape_markdown_text(video_info.get('title', ''))
+        source_type, source_label = infer_video_source(video_info)
+        cache_label = (source_desc or {}).get('cache_status_label', '')
+
+        st.markdown(
+            f"**📺 视频标题：** {title} &nbsp;&nbsp;|&nbsp;&nbsp; "
+            f"**📡 当前下载源：** `{source_label}` (`{vid_id or '—'}`)"
+            + (f" &nbsp;&nbsp;|&nbsp;&nbsp; **📦 状态：** {cache_label}" if cache_label else "")
+        )
+
+        p_index = video_info.get('p_index', 0)
         info_col1, info_col2, info_col3 = st.columns(3)
         with info_col1:
-            st.markdown(f"**⏱️ 总时长：** {video_info['duration']} 秒")
+            st.markdown(f"**⏱️ 总时长：** {video_info.get('duration', 0)} 秒")
         with info_col2:
-            page_count = video_info.get('page_count') or 0
-            st.markdown(f"**📑 分P序号：** p{p_index + 1}" + (f" / 共 {page_count} P" if page_count > 1 else ""))
+            if source_type == 'local':
+                st.markdown(f"**🎞️ 本地来源：** `{escape_markdown_text(video_info.get('local_origin') or vid_id)}`")
+            else:
+                page_count = video_info.get('page_count') or 0
+                st.markdown(f"**📑 分P序号：** p{p_index + 1}" + (f" / 共 {page_count} P" if page_count > 1 else ""))
         with info_col3:
-            st.markdown(f"**🔗 视频链接：** [{link_label}]({link_url})")
-        
-        # 显示修改分P按钮
-        if st.button("修改分P视频", key=f"change_p_{id}", width='stretch'):
-            change_video_page({'video_info_match': video_info, 'clip_id': id}, p_index)
+            if source_type == 'local':
+                clip_file = (source_desc or {}).get('clip_file', '')
+                st.markdown(f"**📁 目标文件：** `videos/downloads/{clip_file}`")
+            else:
+                link_url, link_label = video_part_link(video_info)
+                st.markdown(f"**🔗 视频链接：** [{link_label}]({link_url})")
+
+        if source_type == 'bilibili':
+            if st.button("修改分P视频", key=f"change_p_{vid_id}", width='stretch'):
+                change_video_page({'video_info_match': video_info, 'clip_id': vid_id}, p_index)
 
 def polite_wait(search_wait_time, attempted):
     """向平台发过请求就要隔一段再发下一次；纯缓存命中没发请求，不用等。
@@ -209,8 +223,17 @@ def st_download_video(placeholder, dl_instance, settings, b30_config, max_worker
                     write_container.write(f"❌［{i}/{total_songs}］跳过 →  {song['song_name']}：无视频信息")
                     done_count += 1
                     continue
+                src_type, src_label = infer_video_source(song.get('video_info_match'))
                 if is_video_cached(song, video_download_path, cache_index):
-                    write_container.write(f"☑️［{i}/{total_songs}］已缓存 →  {song['song_name']}")
+                    icon = "🎥" if src_type == "local" else "☑️"
+                    status_txt = "已就绪" if src_type == "local" else "已缓存"
+                    write_container.write(f"{icon}［{i}/{total_songs}］[{src_label}] {status_txt} →  {song['song_name']}")
+                    done_count += 1
+                    continue
+                if src_type == "local":
+                    msg = f"[{src_label}] 本地手元文件缺失（{video_clip_name(song)}.mp4）"
+                    write_container.write(f"❌［{i}/{total_songs}］{msg} →  {song['song_name']}")
+                    failed_songs.append((song['song_name'], msg))
                     done_count += 1
                     continue
                 clip_name = video_clip_name(song)
@@ -229,11 +252,12 @@ def st_download_video(placeholder, dl_instance, settings, b30_config, max_worker
                         result = download_one_video(dl_instance, lead_song, video_download_path,
                                                     download_high_res, cache_index=cache_index)
                         for idx, item in group:
+                            _, src_label = infer_video_source(item.get('video_info_match'))
                             done_count += 1
                             if result['status'] == 'success':
-                                write_container.write(f"✅［{idx}/{total_songs}］下载成功 →  {item['song_name']}")
+                                write_container.write(f"✅［{idx}/{total_songs}］[{src_label}] 下载成功 →  {item['song_name']}")
                             else:
-                                write_container.write(f"❌［{idx}/{total_songs}］下载失败 →  {item['song_name']}: {result['info']}")
+                                write_container.write(f"❌［{idx}/{total_songs}］[{src_label}] 下载失败 →  {item['song_name']}: {result['info']}")
                                 failed_songs.append((item['song_name'], result['info']))
                         progress_bar.progress(min(done_count / total_songs, 1.0),
                                               text=f"下载进度［{done_count}/{total_songs}］ →  {lead_song['song_name']}")
@@ -262,11 +286,12 @@ def st_download_video(placeholder, dl_instance, settings, b30_config, max_worker
                             except Exception as exc:
                                 result = {"status": "error", "info": str(exc)}
                             for idx, item in group:
+                                _, src_label = infer_video_source(item.get('video_info_match'))
                                 done_count += 1
                                 if result['status'] == 'success':
-                                    write_container.write(f"✅［{idx}/{total_songs}］下载成功 →  {item['song_name']}")
+                                    write_container.write(f"✅［{idx}/{total_songs}］[{src_label}] 下载成功 →  {item['song_name']}")
                                 else:
-                                    write_container.write(f"❌［{idx}/{total_songs}］下载失败 →  {item['song_name']}: {result['info']}")
+                                    write_container.write(f"❌［{idx}/{total_songs}］[{src_label}] 下载失败 →  {item['song_name']}: {result['info']}")
                                     failed_songs.append((item['song_name'], result['info']))
                             progress_bar.progress(min(done_count / total_songs, 1.0),
                                                   text=f"下载进度［{done_count}/{total_songs}］ →  {lead_song['song_name']}")
@@ -400,19 +425,29 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
                 else:
                     st.toast("已经是当前记录！")
 
-        # 当前曲目信息头
-        st.info(f"**🎯 片段ID:** {song['clip_id']} &nbsp;&nbsp;|&nbsp;&nbsp; **📝 曲名:** {song['song_name']} &nbsp;&nbsp;|&nbsp;&nbsp; **🎚️ 难度:** {REVERSE_LEVEL_LABELS.get(song['level_index'])}")
-        
-        # 显示匹配信息 - 添加第二版的提示
-        # st.write("该谱面目前已确认的视频信息是: ")
-        
+        # 当前曲目与下载源状态头
+        diff_lbl = REVERSE_LEVEL_LABELS.get(song['level_index'])
+        cache_index = load_video_cache_index()
+        src_desc = describe_video_source(song, DOWNLOADS_DIR, cache_index)
+        st.info(
+            f"**🎯 正在编辑下载源：【{song['clip_id']} · {escape_markdown_text(song['song_name'])} [{diff_lbl}]】**  \n"
+            f"**📡 当前来源：** `{src_desc['source_label']}` (`{src_desc['source_id'] or '—'}`) &nbsp;|&nbsp; "
+            f"**📦 本地状态：** {src_desc['cache_status_label']} &nbsp;|&nbsp; "
+            f"**📁 目标文件：** `{src_desc['clip_file']}` &nbsp;|&nbsp; "
+            f"**⚙️ 全局下载器：** `{downloader_type}`"
+        )
+
         match_info_placeholder = st.empty()
         video_info = song.get('video_info_match', None)
-        
+
         if video_info:
-            update_match_info(match_info_placeholder, video_info)
+            update_match_info(match_info_placeholder, video_info, source_desc=src_desc)
+            if src_desc['source_type'] == 'local' and src_desc['cache_status'] == 'local_ok':
+                local_vid_file = os.path.join(DOWNLOADS_DIR, src_desc['clip_file'])
+                with st.expander("🎥 预览当前本地手元影片", expanded=False):
+                    st.video(local_vid_file)
         else:
-            match_info_placeholder.warning("未找到匹配的视频信息，请使用下方的手动搜索功能添加视频信息", icon="⚠️")
+            match_info_placeholder.warning("未找到匹配的视频信息，请使用下方的手动搜索或本地手元功能添加视频信息", icon="⚠️")
 
         # 备选视频选择
         st.divider()
@@ -478,33 +513,58 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
         else:
             st.info("暂无备选视频信息，请使用下方的手动搜索功能", icon="ℹ️")
 
-        # 手动搜索区域
+        # 手动搜索 / 替换下载源区域
         st.divider()
-        st.markdown("### 🔍 手动搜索")
-        
-        # 添加跳转搜索页功能
+        st.markdown("### 🔍 手动搜索 / 更换下载源")
+
         search_url = get_web_search_url(song, downloader_type)
-        st.info('以上都不对？手动输入谱面确认视频的 ID', icon="ℹ️")
-        col1, col2, col3 = st.columns([.5, .5, 1.5])
+        st.info(
+            f"当前正在修改：**【{song['clip_id']} · {escape_markdown_text(song['song_name'])} [{diff_lbl}]】** 的下载源（可输入线上 ID、批量列表或直接选用本地手元影片）",
+            icon="ℹ️",
+        )
+        col1, col2, col3 = st.columns([.65, .5, 1.35])
         with col1:
             search_mode = st.radio(
-                "搜索方式",
-                ["视频 ID", "列表 ID"],
-                captions=["适合单个视频", "适合播放列表/合集"],
+                "搜索/替换方式",
+                ["视频 ID", "列表 ID", "本地手元影片"],
+                captions=["适合单个视频", "适合播放列表/合集", "上传或指定本机手元录像"],
                 horizontal=True,
                 key=f"search_mode_{song['clip_id']}",
             )
         with col2:
-            search_platform = st.radio(
-                "选择视频所在的平台",
-                ["YouTube", "Bilibili"], 0,
-                captions=["油管", "哔哩哔哩"],
-                key=f"search_platform_{song['clip_id']}",
-                horizontal=True
-            )
+            if search_mode == "本地手元影片":
+                search_platform = "Local"
+                st.markdown("**来源类型**")
+                st.caption("🎥 本机手元影片（直接保存为目标 mp4，不经过平台下载）")
+            else:
+                search_platform = st.radio(
+                    "选择视频所在的平台",
+                    ["YouTube", "Bilibili"], 0,
+                    captions=["油管", "哔哩哔哩"],
+                    key=f"search_platform_{song['clip_id']}",
+                    horizontal=True
+                )
         with col3:
             part_index = 1
-            if search_mode == "视频 ID":
+            handcam_upload = None
+            handcam_path = ""
+            if search_mode == "本地手元影片":
+                has_cache = False
+                refresh_cache = False
+                selected_lists = []
+                replace_id = ""
+                handcam_upload = st.file_uploader(
+                    "上传本地手元影片 (mp4/mov/mkv/webm)",
+                    type=["mp4", "mov", "mkv", "webm"],
+                    key=f"handcam_upload_{song['clip_id']}",
+                    help="上传后会自动保存/封装为 videos/downloads/{曲ID}-{难度}.mp4",
+                )
+                handcam_path = st.text_input(
+                    "或输入本机视频完整路径（大文件免上传）",
+                    key=f"handcam_path_{song['clip_id']}",
+                    placeholder=r"例如 D:\Videos\handcam.mp4",
+                )
+            elif search_mode == "视频 ID":
                 has_cache = False
                 refresh_cache = False
                 selected_lists = []   # 视频 ID 模式不用列表选择（对面那条分支同样把 replace_id 置空）
@@ -548,25 +608,43 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
                 else:
                     st.info("暂无预设列表", icon="ℹ️")
                     selected_lists = []
-        
+
         is_list_mode = search_mode == "列表 ID"
+        is_local_mode = search_mode == "本地手元影片"
 
         col1, col2, col3 = st.columns([1, 1, 1.5], vertical_alignment="center")
         with col1:
-            st.markdown(f"[➡点击跳转到搜索页]({search_url})", unsafe_allow_html=True)
+            if is_local_mode:
+                st.caption(f"将直接写入：`videos/downloads/{src_desc['clip_file']}`")
+            else:
+                st.markdown(f"[➡点击跳转到搜索页]({search_url})", unsafe_allow_html=True)
 
         with col2:
-            refresh_cache = st.checkbox("刷新缓存", key="refresh_cache", disabled=not has_cache,
+            refresh_cache = st.checkbox("刷新缓存", key="refresh_cache", disabled=(not has_cache or is_local_mode),
                                                      help="勾选后重新从平台拉取谱面列表" if has_cache else "暂无缓存或处在不受支持的搜索方式")
-            
+
         with col3:
-            btn_disabled = (not selected_lists) if is_list_mode else (not replace_id)
-            search_btn = st.button("替换当前选项" if not is_list_mode else "执行批量匹配",
-                                   help="替换当前选项的视频 ID 为输入的 ID" if not is_list_mode else "批量匹配选中的难度等级",
+            if is_local_mode:
+                btn_disabled = (handcam_upload is None) and (not (handcam_path or "").strip())
+                btn_label = "使用此手元影片"
+                btn_help = "将上传或指定的本机手元影片设为本曲视频源"
+                btn_icon = "🎥"
+            elif is_list_mode:
+                btn_disabled = not selected_lists
+                btn_label = "执行批量匹配"
+                btn_help = "批量匹配选中的难度等级"
+                btn_icon = "📋"
+            else:
+                btn_disabled = not replace_id
+                btn_label = "替换当前选项"
+                btn_help = "替换当前选项的视频 ID 为输入的 ID"
+                btn_icon = "🔍"
+            search_btn = st.button(btn_label,
+                                   help=btn_help,
                                 key=f"search_replace_id_{song['clip_id']}",
                                 disabled=btn_disabled,
                                 width='stretch',
-                                icon="🔍" if not is_list_mode else "📋")
+                                icon=btn_icon)
 
         # 导航按钮区域
         col1, col2, col3 = st.columns([1, 1, 1])
@@ -595,7 +673,31 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
                 st.toast("配置已保存！", icon="✅")
 
         if search_btn:
-            with st.spinner("搜索中..."):
+            if search_mode == "本地手元影片":
+                with st.spinner("正在保存/处理本地手元影片..."):
+                    try:
+                        uploaded_bytes = handcam_upload.getvalue() if handcam_upload is not None else None
+                        orig_name = handcam_upload.name if handcam_upload is not None else None
+                        video_info = apply_local_handcam_video(
+                            song,
+                            DOWNLOADS_DIR,
+                            src_path=handcam_path if not uploaded_bytes else None,
+                            uploaded_bytes=uploaded_bytes,
+                            original_name=orig_name,
+                            cache_index=cache_index,
+                        )
+                        save_config(b30_config_file, config)
+                        matched_count, unmatched_count, _ = check_matched_songs(b30_config)
+                        st.session_state.matched_count = matched_count
+                        st.session_state.unmatched_count = unmatched_count
+                        st.success(f"已绑定本地手元影片：{video_info['title']}（{video_info['duration']} 秒）", icon="✅")
+                        st.toast("本地手元影片已保存！", icon="🎥")
+                        time.sleep(0.6)
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"设置本地手元影片失败: {e}", icon="❌")
+            else:
+              with st.spinner("搜索中..."):
                 to_replace_video_info = None
                 videos = []
                 input_error = False
@@ -640,6 +742,8 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
                         st.rerun()
                     elif search_platform == "YouTube":
                             video_info = dl_instance.get_video_info(replace_id)
+                            if isinstance(video_info, dict):
+                                video_info['source'] = 'youtube'
                             videos = [video_info]
                     elif search_platform == "Bilibili":
                             bv_match = re.search(r'BV[0-9A-Za-z]{10}', replace_id or '')
@@ -648,6 +752,8 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
                                 st.error("未识别到 BV 号。可填 BV1319DBAErC，也可直接粘贴视频链接", icon="❌")
                             else:
                                 video_info = dl_instance.get_video_info(bv_match.group())
+                                if isinstance(video_info, dict):
+                                    video_info['source'] = 'bilibili'
                                 pages = dl_instance.get_video_pages(video_info['id']) \
                                     if (video_info.get('page_count') or 0) > 1 else []
                                 total_pages = len(pages) or (video_info.get('page_count') or 1)

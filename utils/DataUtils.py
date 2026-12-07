@@ -2,7 +2,7 @@ import pandas as pd
 import streamlit as st
 from datetime import datetime, timezone
 from utils.PathUtils import *
-import json, random, os, base64, hashlib, requests, threading, time, re, unicodedata, html
+import json, random, os, base64, hashlib, requests, threading, time, re, unicodedata, html, shutil, subprocess, tempfile
 from utils.Variables import (DIFFICULTY_MAP, music_info_path, jp_music_info_path, intl_music_info_path,
                              jp_music_info_url, intl_music_info_url,
                              MUSIC_DATA_USER_AGENT, music_status_dir)
@@ -906,6 +906,78 @@ def load_video_cache_index():
     except (OSError, ValueError):
         return {}
 
+def infer_video_source(video_info):
+    """推断视频来源类型及可读标签: (source_type, source_label)"""
+    if not isinstance(video_info, dict) or not video_info:
+        return ("none", "未指定")
+    src = str(video_info.get("source") or "").strip().lower()
+    if src == "local":
+        return ("local", "本地手元影片")
+    if src in ("youtube", "yt-dlp"):
+        return ("youtube", "YouTube")
+    if src == "bilibili":
+        return ("bilibili", "Bilibili")
+
+    vid = str(video_info.get("id") or "").strip()
+    url = str(video_info.get("url") or "").lower()
+    if vid.startswith("local:"):
+        return ("local", "本地手元影片")
+    if "bilibili.com" in url or "b23.tv" in url or re.match(r"^BV[0-9A-Za-z]{10}$", vid):
+        return ("bilibili", "Bilibili")
+    if "youtube.com" in url or "youtu.be" in url or vid:
+        return ("youtube", "YouTube")
+    return ("none", "未指定")
+
+
+def describe_video_source(song, video_download_path, cache_index=None):
+    """汇总曲目当前视频下载源及本地缓存状态，供界面和日志展示。"""
+    clip_name = video_clip_name(song)
+    clip_file = f"{clip_name}.mp4"
+    video_path = os.path.join(video_download_path, clip_file)
+    video_info = song.get("video_info_match") or {}
+    source_type, source_label = infer_video_source(video_info)
+    source_id = str(video_info.get("id") or "")
+    title = str(video_info.get("title") or "")
+
+    if cache_index is None:
+        cache_index = load_video_cache_index()
+    record = cache_index.get(clip_name) if isinstance(cache_index, dict) else None
+    cached_video_id = record.get("video_id") if isinstance(record, dict) else None
+
+    if not video_info:
+        cache_status = "none"
+        cache_status_label = "❌ 未指定来源"
+    elif source_type == "local":
+        if is_artifact_valid(video_path):
+            cache_status = "local_ok"
+            cache_status_label = "✅ 本地手元已就绪"
+        else:
+            cache_status = "local_missing"
+            cache_status_label = "❌ 本地手元文件缺失"
+    else:
+        if is_video_cached(song, video_download_path, cache_index):
+            cache_status = "cached"
+            cache_status_label = "✅ 已缓存（与当前来源一致）"
+        elif is_artifact_valid(video_path):
+            cache_status = "stale"
+            cache_status_label = "⚠️ 本地已有旧缓存，下载时将替换为当前来源"
+        else:
+            cache_status = "missing"
+            cache_status_label = "⏳ 尚未下载"
+
+    return {
+        "clip_name": clip_name,
+        "clip_file": clip_file,
+        "source_type": source_type,
+        "source_label": source_label,
+        "source_id": source_id,
+        "title": title,
+        "cache_status": cache_status,
+        "cache_status_label": cache_status_label,
+        "cached_video_id": cached_video_id,
+    }
+
+
 def is_video_cached(song, video_download_path, cache_index=None):
     """缓存命中 = 视频文件存在，且索引记录与当前选定的视频/分P一致
 
@@ -917,6 +989,8 @@ def is_video_cached(song, video_download_path, cache_index=None):
     if not is_artifact_valid(video_path):
         return False
     video_info = song.get('video_info_match') or {}
+    if video_info.get('source') == 'local':
+        return True
     p_index = video_info.get('p_index') or 0
     if cache_index is None:
         cache_index = load_video_cache_index()
@@ -946,6 +1020,111 @@ def mark_video_cached(song, cache_index=None):
         save_config(VIDEO_CACHE_INDEX_FILE, cache_index)
         return cache_index
 
+def apply_local_handcam_video(
+    song,
+    video_download_path,
+    src_path=None,
+    uploaded_bytes=None,
+    original_name=None,
+    cache_index=None,
+):
+    """将本地手元影片复制或封装为标准 mp4 写入 downloads 目录，并更新曲目匹配来源。"""
+    if not src_path and uploaded_bytes is None:
+        raise ValueError("请先上传手元影片文件，或填写有效的本机视频路径")
+
+    os.makedirs(video_download_path, exist_ok=True)
+    clip_name = video_clip_name(song)
+    target_path = os.path.abspath(os.path.join(video_download_path, f"{clip_name}.mp4"))
+
+    if src_path:
+        src_path = os.path.abspath(os.path.expanduser(str(src_path).strip().strip('"').strip("'")))
+        if not os.path.isfile(src_path):
+            raise FileNotFoundError(f"找不到本机视频文件：{src_path}")
+        raw_name = original_name or os.path.basename(src_path)
+    else:
+        raw_name = original_name or f"{clip_name}.mp4"
+
+    safe_name = os.path.basename(str(raw_name).strip()) or f"{clip_name}.mp4"
+    ext = os.path.splitext(safe_name)[1].lower() or ".mp4"
+
+    tmp_input = None
+    tmp_output = None
+    try:
+        if ext == ".mp4":
+            if src_path and os.path.normcase(src_path) == os.path.normcase(target_path):
+                pass
+            else:
+                fd, tmp_output = tempfile.mkstemp(prefix=".handcam_", suffix=".mp4", dir=video_download_path)
+                os.close(fd)
+                if uploaded_bytes is not None:
+                    with open(tmp_output, "wb") as f:
+                        f.write(uploaded_bytes)
+                else:
+                    shutil.copy2(src_path, tmp_output)
+                os.replace(tmp_output, target_path)
+                tmp_output = None
+        else:
+            if uploaded_bytes is not None:
+                fd_in, tmp_input = tempfile.mkstemp(prefix=".handcam_in_", suffix=ext, dir=video_download_path)
+                os.close(fd_in)
+                with open(tmp_input, "wb") as f:
+                    f.write(uploaded_bytes)
+                in_file = tmp_input
+            else:
+                in_file = src_path
+
+            fd_out, tmp_output = tempfile.mkstemp(prefix=".handcam_out_", suffix=".mp4", dir=video_download_path)
+            os.close(fd_out)
+
+            copy_cmd = [
+                "ffmpeg", "-y", "-i", in_file,
+                "-c", "copy", "-movflags", "+faststart",
+                tmp_output,
+            ]
+            proc = subprocess.run(copy_cmd, capture_output=True, text=True)
+            if proc.returncode != 0 or not is_artifact_valid(tmp_output):
+                transcode_cmd = [
+                    "ffmpeg", "-y", "-i", in_file,
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                    "-c:a", "aac", "-movflags", "+faststart",
+                    tmp_output,
+                ]
+                proc2 = subprocess.run(transcode_cmd, capture_output=True, text=True)
+                if proc2.returncode != 0 or not is_artifact_valid(tmp_output):
+                    err_tail = (proc2.stderr or proc.stderr or "").strip()[-400:]
+                    raise RuntimeError(f"FFmpeg 封装/转码手元影片失败：{err_tail}")
+            os.replace(tmp_output, target_path)
+            tmp_output = None
+    finally:
+        for p in (tmp_input, tmp_output):
+            if p and os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+    if not is_artifact_valid(target_path):
+        raise RuntimeError(f"手元影片写入失败或文件为空：{target_path}")
+
+    probed_dur = get_video_duration(target_path)
+    duration_sec = int(round(probed_dur)) if probed_dur else 0
+    video_info = {
+        "id": f"local:{safe_name}",
+        "title": f"[手元] {safe_name}",
+        "duration": duration_sec,
+        "url": "",
+        "source": "local",
+        "local_origin": src_path or safe_name,
+        "p_index": 0,
+        "page_count": 1,
+    }
+    song["video_info_match"] = video_info
+    prev_list = [v for v in (song.get("video_info_list") or []) if not str(v.get("id") or "").startswith("local:")]
+    song["video_info_list"] = [video_info] + prev_list
+    mark_video_cached(song, cache_index)
+    return video_info
+
+
 def download_one_video(downloader, song, video_download_path, high_res=False, cache_index=None):
     """同步版本的视频下载函数
 
@@ -960,9 +1139,21 @@ def download_one_video(downloader, song, video_download_path, high_res=False, ca
         print(message)
         return {"status": "error", "info": message}
 
+    video_info = song['video_info_match']
+    source_type, source_label = infer_video_source(video_info)
+
+    if source_type == 'local':
+        if is_artifact_valid(video_path):
+            message = f"[{source_label}] 已就绪: {clip_name}"
+            print(message.encode('gbk', errors='replace').decode('gbk'))
+            return {"status": "skip", "info": message}
+        message = f"[{source_label}] 错误: 文件缺失（{clip_name}.mp4），请重新指定手元影片"
+        print(message)
+        return {"status": "error", "info": message}
+
     # 缓存检查：文件在且与当前选定的视频/分P一致才算命中
     if is_video_cached(song, video_download_path, cache_index):
-        message = f"已找到【{song['song_name']}】的缓存: {clip_name}"
+        message = f"[{source_label}] 已找到【{song['song_name']}】的缓存: {clip_name}"
         print(message.encode('gbk', errors='replace').decode('gbk'))
         return {"status": "skip", "info": message}
 
@@ -972,11 +1163,10 @@ def download_one_video(downloader, song, video_download_path, high_res=False, ca
         try:
             os.remove(video_path)
         except OSError as e:
-            message = f"错误: 旧缓存文件被占用无法覆盖（请关闭正在使用它的程序后重试）: {e}"
+            message = f"[{source_label}] 错误: 旧缓存文件被占用无法覆盖（请关闭正在使用它的程序后重试）: {e}"
             print(message)
             return {"status": "error", "info": message}
 
-    video_info = song['video_info_match']
     v_id = video_info['id']
 
     # 获取分P索引（默认为 0）
@@ -985,18 +1175,18 @@ def download_one_video(downloader, song, video_download_path, high_res=False, ca
     try:
         downloader.download_video(v_id, clip_name, video_download_path, high_res=high_res, p_index=p_index)
     except Exception as e:
-        message = f"错误: 下载【{song['song_name']}】（{clip_name}）失败: {e}"
+        message = f"[{source_label}] 错误: 下载【{song['song_name']}】（{clip_name}）失败: {e}"
         print(message)
         return {"status": "error", "info": message}
 
     # 下载器内部可能吞掉异常，以文件是否真正生成作为成功依据
     if not is_artifact_valid(video_path):
-        message = f"错误: 【{song['song_name']}】（{clip_name}）未生成有效视频文件"
+        message = f"[{source_label}] 错误: 【{song['song_name']}】（{clip_name}）未生成有效视频文件"
         print(message)
         return {"status": "error", "info": message}
 
     mark_video_cached(song, cache_index)
-    return {"status": "success", "info": f"下载【{song['song_name']}】（{clip_name}）完成"}
+    return {"status": "success", "info": f"[{source_label}] 下载【{song['song_name']}】（{clip_name}）完成"}
 
 def st_init_cache_pathes():
     cache_pathes = [

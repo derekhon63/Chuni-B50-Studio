@@ -6,7 +6,7 @@ from PIL.Image import Resampling
 from PIL import Image, ImageDraw, ImageFont
 from utils.PageUtils import calculate_rating, parse_oped_text_markers
 from utils.PathUtils import load_config, save_config, is_artifact_valid
-from utils.TextRenderer import get_failed_emojis, render_text_to_image
+from utils.TextRenderer import get_failed_emojis, render_text_to_image, resolve_text_style_params
 from utils.Variables import image_root_path, ui_font_path, title_font_path, level_font_path, combo_img_path, font_path, REVERSE_LEVEL_LABELS, music_info_path
 
 # def get_splited_text(text, text_max_bytes=70):
@@ -1795,7 +1795,8 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
                 else:
                     bg_path = intro_bg_path
                     position_ratio = intro_position
-                signature = render_signature(seg_type, text.strip(), params, position_ratio, bg_path)
+                seg_params = resolve_text_style_params(params, seg.get('text_style'), font_path)
+                signature = render_signature(seg_type, text.strip(), seg_params, position_ratio, bg_path)
 
                 # 跳过条件必须同时满足：产物可用，且文本/样式/位置/底图都没变。
                 if (not force_regen
@@ -1811,7 +1812,7 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
                 rendered = render_text_to_image(
                     text=text.strip(),
                     output_path=text_path,
-                    **params
+                    **seg_params
                 )
                 # 给了 output_path 才回 (图, 路径)，没给就只回图（见 render_text_to_image 末尾
                 # 那两个 return）。这里恒定传了路径，但"哪一格是路径"按签名说不清，就按形状判一次。

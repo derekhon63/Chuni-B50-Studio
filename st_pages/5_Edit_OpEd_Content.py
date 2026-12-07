@@ -3,6 +3,7 @@ import os, traceback
 import streamlit as st
 from datetime import datetime
 from utils.ImageUtils import render_all_images
+from utils.CommentEditorUI import render_rich_comment_editor
 from utils.PageUtils import parse_oped_text_markers
 from utils.Variables import font_path, image_root_path
 from utils.PathUtils import read_global_config, save_config, load_config, get_data_paths, get_user_versions, is_artifact_valid
@@ -45,15 +46,20 @@ def edit_context_widget(name, config, config_file_path):
             with st.expander(f"{name} 展示：第 {idx + 1} 页", expanded=True, icon="⏮️" if name == "intro" else "⏭️"):
                 # 文本编辑框（内联标记就写在文本里，保留可见、可随时增删，
                 # 点保存时解析生效）
-                new_text = st.text_area(
-                    "文本内容", item["text"],
-                    key=f"{item['id']}_text",
-                    help="""
+                new_text = render_rich_comment_editor(
+                    item,
+                    text_key=f"{item['id']}_text",
+                    key_prefix=f"oped5_{item['id']}",
+                    label="文本内容（支持富文本工具栏、样式编辑与自动实时预览）",
+                    placeholder="输入要展示的文本；使用 [静音] [无底图] 标记以控制本页行为",
+                    default_width=1080,
+                    default_font_size=34,
+                    height=160,
+                    help_text="""
                         内联标记（填写在文本中，保存时解析并生效，可随时增删）：
                         - [静音] 本页不放 BGM；
                         - [无底图] 本页不叠加任何底图（纯背景视频页，留空文本即可）。
                         - 可组合，如 [静音,无底图]，含未知内容的方括号（如 [Chorus]）不会被当作标记，照常渲染。""",
-                    placeholder="输入要展示的文本；使用 [静音] [无底图] 标记以控制本页行为",
                 )
 
                 scol1, scol2 = st.columns(2, vertical_alignment="bottom")

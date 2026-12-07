@@ -3,7 +3,7 @@ import time, os, shutil, traceback
 from datetime import datetime
 from utils.PathUtils import *
 from utils.DataUtils import gen_video_config, merge_b50_data
-from utils.TextRenderer import render_text_to_image
+from utils.CommentEditorUI import render_rich_comment_editor
 from utils.TimelineUtils import (
     ensure_oped_sections,
     apply_oped_markers,
@@ -227,38 +227,6 @@ def copy_video_args(config_path, old_config_path):
     print(f"已成功更新 {updated_count} 条记录的剪辑参数，跳过 {skipped_count} 条无需更新（不符合）的记录")
     return new_config_data
 
-def _render_md_preview_box(text: str, key_prefix: str, width: int = 760, font_size: int = 28):
-    """在页面中按需预览 Markdown 文字渲染结果（使用 TextRenderer 实际绘制）。"""
-    with st.expander("Markdown 语法说明（支持在评论与片头/片尾中使用）", expanded=False):
-        st.markdown(
-            "- `**粗体**`、`*斜体*`、`~~删除线~~`、`` `高亮` ``\n"
-            "- `# 大标题`、`## 中标题`、`### 小标题`\n"
-            "- `- 列表项`、`> 引用提示`\n"
-            "- `<color:#ff6699>自定义颜色</color>`（支持十六进制与常见颜色名）"
-        )
-    if st.button("🖼️ 预览文字渲染效果", key=f"{key_prefix}_md_preview_btn"):
-        if not (text or "").strip():
-            st.info("当前内容为空。")
-        else:
-            from PIL import Image
-            txt_img = render_text_to_image(
-                text,
-                font_path=ui_font_path,
-                font_size=font_size,
-                color="#FFFFFF",
-                stroke_color="#111827",
-                stroke_width=2,
-                width=width,
-                height=None,
-                padding=(16, 16, 16, 16),
-                line_spacing=8,
-                auto_height=True,
-            )
-            bg = Image.new("RGBA", txt_img.size, (28, 33, 46, 255))
-            bg.alpha_composite(txt_img)
-            st.image(bg, caption="实际出片文字渲染效果预览")
-
-
 def _format_clip_label(item: dict, idx: int) -> str:
     cid = str(item.get("clip_id") or f"#{idx + 1}")
     diff = REVERSE_LEVEL_LABELS.get(item.get("level_index"), "MAS")
@@ -358,15 +326,24 @@ def render_main_inspector(config: dict, current_index: int):
                     icon="⚠️",
                 )
 
-        # Markdown 评论编辑 + 预览
-        item['text'] = st.text_area(
-            "编辑评论（支持 Markdown 与 <color:#hex>颜色</color>）",
-            value=item.get('text', ''),
-            key=f"text_{item.get('clip_id')}_{current_index}",
+        # 富文本评论编辑 + 样式编辑器 + 自动实时预览
+        def _apply_style_to_all_main(style_dict: dict):
+            for mc in main_items:
+                mc["text_style"] = dict(style_dict)
+            save_config(video_config_output_file, config)
+            st.toast(f"已将当前样式应用到全部 {len(main_items)} 首曲目并保存！", icon="🪄")
+
+        render_rich_comment_editor(
+            item,
+            text_key=f"text_{item.get('clip_id')}_{current_index}",
+            key_prefix=f"main_{item.get('clip_id')}_{current_index}",
+            label="编辑评论（支持富文本格式工具栏、颜色/底色/字号标签与自动实时预览）",
             placeholder="填写 Best50 评论，例如：**手感极佳** / <color:#ff6699>15.1 必推</color>",
+            default_width=760,
+            default_font_size=26,
             height=130,
+            on_apply_all=_apply_style_to_all_main,
         )
-        _render_md_preview_box(item['text'], f"main_{current_index}", width=760, font_size=26)
 
         # 时间区间控制
         video_path = item.get('video') or ''
@@ -483,20 +460,22 @@ def render_oped_inspector(config: dict, section: str, idx: int):
 
     with st.container(border=True):
         st.subheader(f"{title_label} — 第 {idx + 1} 页 / 共 {len(items)} 页")
-        item["text"] = st.text_area(
-            "文本内容（支持 Markdown 及 [静音] [无底图] 标记）",
-            value=item.get("text", ""),
-            key=f"timeline_{section}_{idx}_text",
+        render_rich_comment_editor(
+            item,
+            text_key=f"timeline_{section}_{idx}_text",
+            key_prefix=f"{section}_{idx}",
+            label="文本内容（支持富文本工具栏及 [静音] [无底图] 标记）",
+            placeholder="输入片头/片尾介绍文本，可用 [静音] [无底图] 与富文本语法",
+            default_width=1080,
+            default_font_size=34,
             height=180,
-            help=(
+            help_text=(
                 "内联标记（保存时自动解析生效）：\n"
                 "- `[静音]` 本页不放 BGM；\n"
                 "- `[无底图]` 本页不叠加任何底图（纯背景视频页）。\n"
-                "同时支持 Markdown 语法与 `<color:#hex>颜色</color>`。"
+                "同时支持富文本语法与 `<color:#hex>颜色</color>`。"
             ),
-            placeholder="输入片头/片尾介绍文本，可用 [静音] [无底图] 与 Markdown 语法",
         )
-        _render_md_preview_box(item["text"], f"{section}_{idx}", width=1080, font_size=34)
 
         dcol1, dcol2 = st.columns([1, 1], vertical_alignment="bottom")
         with dcol1:
