@@ -10,7 +10,8 @@ from utils.PathUtils import *
 from utils.DataUtils import (_process_b50_data, st_init_cache_pathes, update_b50_data,
                              build_cn_pool, cn_filter_assets, cn_filter_options, fetch_cn_pool_raw,
                              POOL_BRIEF, POOL_FULL, MODE_SERVER, MODE_LOCAL, PART_BEST, PART_NEW,
-                             PART_ORDER, EmptyFilterResult, music_data_state, MUSIC_DATA_FILTER_ONLY)
+                             PART_ORDER, EmptyFilterResult, music_data_state, MUSIC_DATA_FILTER_ONLY,
+                             start_music_data_update)
 from utils.FilterUtils import FIELD_LABELS
 from utils.Variables import (jp_music_info_path, music_info_path, image_root_path, CN_FILTER_RANGES,
                              CHUNI_LEVEL_NAMES, CHUNI_FULL_CHAIN_TYPES, CHUNI_CLEAR_TYPES,
@@ -288,6 +289,55 @@ def _save_version_label(username, save_id):
         tag = ''
     parts = [p for p in (date_txt, tag) if p]
     return f"{save_id} ({' · '.join(parts)})" if parts else str(save_id)
+
+
+def _missing_meta_titles(records):
+    """存檔裡曲師／定數／rating 有缺的曲目（建檔時曲庫還沒收錄就會這樣）。"""
+    missing = []
+    for r in records or []:
+        if not isinstance(r, dict):
+            continue
+        artist = str(r.get("artist") or "").strip()
+        level = r.get("level")
+        level_ok = level not in (None, "", 0, "0")
+        try:
+            rating_ok = float(r.get("rating") or 0) > 0
+        except (TypeError, ValueError):
+            rating_ok = False
+        if not artist or not level_ok or not rating_ok:
+            missing.append(str(r.get("song_name") or r.get("clip_id") or "?"))
+    return missing
+
+
+@st.dialog("有曲目没对上曲库")
+def _missing_meta_dialog(save_id, missing):
+    st.warning(
+        f"这份存档（{save_id}）有 {len(missing)} 首曲目在本地曲库里查不到曲师／定数，"
+        f"底图文字与评分会不完整：",
+        icon="⚠️",
+    )
+    st.code("\n".join(missing[:12]) + ("\n…" if len(missing) > 12 else ""), language=None)
+    st.info(
+        "通常是建檔时曲库还没收进这几首歌。先更新曲库，再回来重新建立一次存档即可补上。",
+        icon="ℹ️",
+    )
+    col_update, col_dismiss = st.columns(2)
+    with col_update:
+        if st.button("更新曲库数据", type="primary", width="stretch", key=f"update_music_{save_id}"):
+            try:
+                started = start_music_data_update(force=True)
+                if started:
+                    st.toast("已在后台更新曲库；完成后回 Step 1 重新建立存档即可补上", icon="ℹ️")
+                else:
+                    st.toast("曲库更新已在执行，或目前无需更新", icon="ℹ️")
+                st.session_state.pop("_missing_meta_notice", None)
+            except Exception as exc:
+                st.error(f"启动曲库更新失败：{exc}", icon="❌")
+    with col_dismiss:
+        if st.button("知道了", width="stretch", key=f"dismiss_missing_{save_id}"):
+            st.session_state.pop("_missing_meta_notice", None)
+            st.rerun()
+
     
 # ========== 新增：自动加载用户配置 ==========
 def load_user_info_from_file(username):
@@ -1036,6 +1086,9 @@ if st.session_state.get('config_saved', False):
                                         st.session_state.save_id = _save_id
                                         st.session_state.data_updated_step1 = True
                                         st.session_state.config_saved = True
+                                        _miss = _missing_meta_titles(_processed)
+                                        if _miss:
+                                            st.session_state["_missing_meta_notice"] = (_save_id, _miss)
                                         st.toast(f"成功建立存档：{len(_processed)} 首曲目（B30 {len(_filtered.get('best') or [])}／N20 {len(_filtered.get('new') or [])}）", icon="✅")
                             except Exception as _e:
                                 st.error(f"建档失败：{_e}", icon="❌")
@@ -1171,6 +1224,9 @@ if st.session_state.get('config_saved', False):
                                             save_config(os.path.join(save_dir, "all_records_raw.json"), full_uploaded_raw)
                                 
                                     # 成功
+                                    _miss = _missing_meta_titles(processed_data)
+                                    if _miss:
+                                        st.session_state["_missing_meta_notice"] = (save_id, _miss)
                                     st.toast(f"成功解析 {len(processed_data)} 首曲目", icon="✅")
                                     st.session_state.data_updated_step1 = True
                                     st.session_state.config_saved = True
@@ -1348,6 +1404,11 @@ if st.session_state.get('config_saved', False):
                         st.success(f"已新建空白存档！用户名：{username}，区服：{selected_region}，存档时间：{save_id}", icon="✅")
                         st.rerun()
         
+        # 建檔後若發現曲目在曲庫裡查不到，彈窗提醒並提供更新曲庫入口
+        _pending_missing = st.session_state.get("_missing_meta_notice")
+        if _pending_missing:
+            _missing_meta_dialog(_pending_missing[0], _pending_missing[1])
+
         if st.session_state.get('data_updated_step1', False):
             st.divider()
             col1, col2 = st.columns(2, gap="small", vertical_alignment="center")
