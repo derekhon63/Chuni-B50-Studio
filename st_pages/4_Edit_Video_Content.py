@@ -1,9 +1,9 @@
 import streamlit as st
-import time, os, re, shutil, traceback
+import json, time, os, re, shutil, traceback
 from datetime import datetime
 from typing import Optional
 from utils.PathUtils import *
-from utils.DataUtils import gen_video_config, merge_b50_data
+from utils.DataUtils import gen_video_config, get_b50_data, merge_b50_data
 from utils.CommentEditorUI import render_nle_comment_tab, render_nle_style_tab
 from utils.NleTimelineComponent import render_nle_timeline
 from utils.ProgramMonitorComponent import compose_program_frame, render_program_monitor
@@ -17,6 +17,10 @@ from utils.TimelineUtils import (
     delete_main_clip,
     reorder_section_clip,
     resize_section_clip,
+    sort_main_clips_countdown,
+    import_transition_video,
+    parse_b30_json_records,
+    create_b30_template_clip,
     split_clip_text_segment,
     delete_clip_text_segment,
     build_main_clip_from_b30,
@@ -34,33 +38,44 @@ class overflowErr(Exception):
     pass
 
 
-# Premiere Pro 风格紧凑工具栏与标签页样式
+# Premiere Pro 风格紧凑工具栏、无框扁平按钮与统一浅色工作室样式
 st.markdown(
     """
     <style>
-    .block-container { padding-top: 1.15rem !important; padding-bottom: 1.2rem !important; }
+    .block-container { padding-top: 1.05rem !important; padding-bottom: 1.0rem !important; }
     div[data-testid="stButton"] > button,
     div[data-testid="stPopover"] > button {
-        min-height: 1.85rem !important;
-        padding: 0.18rem 0.45rem !important;
+        min-height: 1.75rem !important;
+        padding: 0.16rem 0.42rem !important;
         font-size: 0.78rem !important;
         line-height: 1.15 !important;
         white-space: nowrap !important;
         border-radius: 4px !important;
     }
-    div[data-testid="stHorizontalBlock"] { gap: 0.4rem !important; }
+    div[data-testid="stButton"] > button[kind="tertiary"],
+    div[data-testid="stPopover"] > button[kind="tertiary"] {
+        border: none !important;
+        background: transparent !important;
+        box-shadow: none !important;
+        padding: 0.14rem 0.34rem !important;
+        min-height: 1.6rem !important;
+        color: #334155 !important;
+        font-weight: 600 !important;
+    }
+    div[data-testid="stButton"] > button[kind="tertiary"]:hover,
+    div[data-testid="stPopover"] > button[kind="tertiary"]:hover {
+        background: rgba(15, 23, 42, 0.08) !important;
+        color: #0f172a !important;
+    }
+    div[data-testid="stButton"] > button[kind="tertiary"]:disabled {
+        opacity: 0.35 !important;
+    }
+    div[data-testid="stHorizontalBlock"] { gap: 0.32rem !important; }
     button[data-baseweb="tab"] {
-        padding: 0.28rem 0.7rem !important;
+        padding: 0.25rem 0.65rem !important;
         font-size: 0.82rem !important;
         font-weight: 600 !important;
     }
-    div[data-testid="stMetric"] {
-        padding: 0.25rem 0.45rem !important;
-        background: rgba(255, 255, 255, 0.02);
-        border-radius: 4px;
-    }
-    div[data-testid="stMetricValue"] { font-size: 1.05rem !important; }
-    div[data-testid="stMetricLabel"] { font-size: 0.72rem !important; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -85,7 +100,7 @@ with bar_col1:
     st.markdown("#### 🎬 Step 4-1 · B50 视频剪辑工作台")
 with bar_col2:
     pop_label = f"💾 {username} / {save_id or '未选择存档'}"
-    with st.popover(pop_label, width="stretch"):
+    with st.popover(pop_label, type="tertiary", width="stretch"):
         st.caption("切换当前用户的 Best50 存档（更换用户请回到 Step 1）")
         versions = get_user_versions(username)
         if versions:
@@ -384,7 +399,7 @@ if video_config:
     summary = calc_timeline_summary(video_config)
     tot_min, tot_sec = summary["total_seconds"] // 60, summary["total_seconds"] % 60
     with st.container(border=True):
-        s_col1, s_col2, s_col3, s_col4 = st.columns([2.3, 0.9, 0.85, 0.95], vertical_alignment="center")
+        s_col1, s_col2, s_col3, s_col4, s_col5 = st.columns([2.1, 0.75, 0.9, 0.7, 0.85], vertical_alignment="center")
         with s_col1:
             st.markdown(
                 f"**🎞️ 序列：** 片頭 `{summary['intro_count']}` ｜ 曲目 `{summary['main_count']}` ｜ 片尾 `{summary['ending_count']}`"
@@ -392,11 +407,20 @@ if video_config:
         with s_col2:
             st.markdown(f"**⏱️** `{tot_min:02d}:{tot_sec:02d}`")
         with s_col3:
+            if st.button("↕️ N20→B1", key="bar_sort_countdown", type="tertiary", help="一鍵按 N20 → N1 → B30 → B1 倒序重排", width="stretch"):
+                video_config["main"] = sort_main_clips_countdown(video_config.get("main") or [])
+                _save_all_and_apply(video_config)
+                st.session_state.current_index = 0
+                st.session_state.editor_selection = ("main", 0)
+                st.session_state["sel_text_seg_idx"] = 0
+                st.toast("已按 N20 → N1 → B30 → B1 倒序排列！", icon="↕️")
+                st.rerun()
+        with s_col4:
             if st.button("💾 保存", key="timeline_save_all", type="primary", width="stretch"):
                 _save_all_and_apply(video_config)
                 st.toast("全部时间轴配置已保存！", icon="✅")
-        with s_col4:
-            if st.button("下一步 4-2 ➡️", key="goto_step42", width="stretch"):
+        with s_col5:
+            if st.button("下一步 4-2 ➡️", key="goto_step42", type="tertiary", width="stretch"):
                 _save_all_and_apply(video_config)
                 st.switch_page("st_pages/5_Edit_OpEd_Content.py")
 
@@ -417,7 +441,7 @@ if video_config:
     active_text_val = active_item.get("text", "") if active_item else ""
 
     with col_inspector:
-        with st.container(border=True):
+        with st.container(border=True, height=580):
             tab_comment, tab_style, tab_media = st.tabs(["💬 评论 & 贴图", "🎨 样式", "➕ 素材库"])
 
             if active_item is None:
@@ -450,7 +474,7 @@ if video_config:
                                 st.session_state["sel_text_seg_idx"] = picked_seg
                                 sel_text_seg_idx = picked_seg
                         with seg_c2:
-                            if st.button("🗑️删段", key=f"del_seg_{key_prefix}_{sel_text_seg_idx}", width="stretch"):
+                            if st.button("🗑️删段", key=f"del_seg_{key_prefix}_{sel_text_seg_idx}", type="tertiary", width="stretch"):
                                 new_si = delete_clip_text_segment(video_config, sel_sec, sel_idx, sel_text_seg_idx)
                                 st.session_state["sel_text_seg_idx"] = new_si
                                 _save_all_and_apply(video_config)
@@ -550,7 +574,7 @@ if video_config:
                                 )
                                 ov["opacity"] = float(new_op)
                             with oc4:
-                                if st.button("🗑️", key=f"ov_del_{key_prefix}_{ov_id}", help="删除此图片图层", width="stretch"):
+                                if st.button("🗑️", key=f"ov_del_{key_prefix}_{ov_id}", type="tertiary", help="删除此图片图层", width="stretch"):
                                     ov_list.pop(oi)
                                     _save_all_and_apply(video_config)
                                     st.rerun()
@@ -574,61 +598,237 @@ if video_config:
 
             with tab_media:
                 main_items = video_config.get("main") or []
-                existing_pairs = {(str(c.get("clip_id")), int(c.get("level_index", -1))) for c in main_items}
-                unused_b30 = [
-                    s for s in (b30_config or [])
-                    if s.get("clip_id") and (str(s.get("clip_id")), int(s.get("level_index", -1))) not in existing_pairs
-                ]
-                st.markdown("**从存档补充曲目**")
-                if unused_b30:
-                    opt_labels = [
-                        f"[{s.get('clip_id')}] {s.get('song_name', '')} ({REVERSE_LEVEL_LABELS.get(s.get('level_index'), '?')})"
-                        for s in unused_b30
-                    ]
-                    pick_idx = st.selectbox("未上轨曲目", range(len(opt_labels)), format_func=lambda k: opt_labels[k], key="add_b30_pick")
-                    if st.button("➕ 插入所选曲目", key="add_b30_btn", width="stretch"):
-                        new_clip = build_main_clip_from_b30(
-                            unused_b30[pick_idx],
-                            image_output_path,
-                            video_download_path,
-                            duration=G_config.get("CLIP_PLAY_TIME", 10),
-                        )
-                        ins_pos = (sel_idx + 1) if sel_sec == "main" else None
-                        new_i = add_main_clip(video_config, new_clip, insert_at=ins_pos)
-                        _save_all_and_apply(video_config)
-                        st.session_state.current_index = new_i
-                        st.session_state.editor_selection = ("main", new_i)
-                        st.rerun()
-                else:
-                    st.caption("存档曲目已全在时间轴上。")
 
-                st.divider()
-                st.markdown("**新增自定义曲目**")
-                c_name = st.text_input("曲名", key="custom_add_name", placeholder="输入曲名")
-                cm1, cm2 = st.columns(2)
-                with cm1:
-                    c_diff = st.selectbox("难度", options=list(REVERSE_LEVEL_LABELS.keys()), format_func=lambda k: REVERSE_LEVEL_LABELS[k], index=3, key="custom_add_diff")
-                with cm2:
-                    c_vid = st.text_input("视频路径", key="custom_add_vid", placeholder="videos/downloads/123-MASTER.mp4")
-                if st.button("➕ 插入自定义曲目", key="custom_add_btn", width="stretch"):
-                    if not c_name.strip():
-                        st.warning("请先填写曲名")
+                def _resolve_insert_pos(pos_choice: str) -> Optional[int]:
+                    if pos_choice == "当前片段之后" and sel_sec == "main":
+                        return sel_idx + 1
+                    if pos_choice == "N1 与 B30 交界处":
+                        for k, c in enumerate(main_items):
+                            if str(c.get("clip_id") or "").startswith("Best_"):
+                                return k
+                    return None
+
+                media_mode = st.radio(
+                    "新增类型",
+                    ["🎵 存档曲目", "🎞️ 插入过渡影片", "🃏 插入 B30 模版卡"],
+                    horizontal=True,
+                    key="media_bin_mode",
+                    label_visibility="collapsed",
+                )
+
+                if media_mode == "🎵 存档曲目":
+                    existing_pairs = {(str(c.get("clip_id")), int(c.get("level_index", -1))) for c in main_items}
+                    unused_b30 = [
+                        s for s in (b30_config or [])
+                        if s.get("clip_id") and (str(s.get("clip_id")), int(s.get("level_index", -1))) not in existing_pairs
+                    ]
+                    if unused_b30:
+                        opt_labels = [
+                            f"[{s.get('clip_id')}] {s.get('song_name', '')} ({REVERSE_LEVEL_LABELS.get(s.get('level_index'), '?')})"
+                            for s in unused_b30
+                        ]
+                        pick_idx = st.selectbox("未上轨曲目", range(len(opt_labels)), format_func=lambda k: opt_labels[k], key="add_b30_pick")
+                        if st.button("➕ 插入所选曲目", key="add_b30_btn", width="stretch"):
+                            new_clip = build_main_clip_from_b30(
+                                unused_b30[pick_idx],
+                                image_output_path,
+                                video_download_path,
+                                duration=G_config.get("CLIP_PLAY_TIME", 10),
+                            )
+                            ins_pos = (sel_idx + 1) if sel_sec == "main" else None
+                            new_i = add_main_clip(video_config, new_clip, insert_at=ins_pos)
+                            _save_all_and_apply(video_config)
+                            st.session_state.current_index = new_i
+                            st.session_state.editor_selection = ("main", new_i)
+                            st.rerun()
                     else:
-                        new_clip = build_custom_main_clip(
-                            song_name=c_name,
-                            level_index=int(c_diff),
-                            video_path=c_vid,
-                            duration=G_config.get("CLIP_PLAY_TIME", 10),
-                        )
-                        ins_pos = (sel_idx + 1) if sel_sec == "main" else None
-                        new_i = add_main_clip(video_config, new_clip, insert_at=ins_pos)
-                        _save_all_and_apply(video_config)
-                        st.session_state.current_index = new_i
-                        st.session_state.editor_selection = ("main", new_i)
-                        st.rerun()
+                        st.caption("存档曲目已全在时间轴上。")
+
+                    st.divider()
+                    st.markdown("**快速新增无图自定义片段**")
+                    c_name = st.text_input("曲名", key="custom_add_name", placeholder="输入曲名")
+                    cm1, cm2 = st.columns(2)
+                    with cm1:
+                        c_diff = st.selectbox("难度", options=list(REVERSE_LEVEL_LABELS.keys()), format_func=lambda k: REVERSE_LEVEL_LABELS[k], index=3, key="custom_add_diff")
+                    with cm2:
+                        c_vid = st.text_input("视频路径", key="custom_add_vid", placeholder="videos/downloads/123-MASTER.mp4")
+                    if st.button("➕ 插入自定义曲目", key="custom_add_btn", width="stretch"):
+                        if not c_name.strip():
+                            st.warning("请先填写曲名")
+                        else:
+                            new_clip = build_custom_main_clip(
+                                song_name=c_name,
+                                level_index=int(c_diff),
+                                video_path=c_vid,
+                                duration=G_config.get("CLIP_PLAY_TIME", 10),
+                            )
+                            ins_pos = (sel_idx + 1) if sel_sec == "main" else None
+                            new_i = add_main_clip(video_config, new_clip, insert_at=ins_pos)
+                            _save_all_and_apply(video_config)
+                            st.session_state.current_index = new_i
+                            st.session_state.editor_selection = ("main", new_i)
+                            st.rerun()
+
+                elif media_mode == "🎞️ 插入过渡影片":
+                    tr_title = st.text_input("过渡片段名称", value="B30 过渡过场", key="tr_title")
+                    tr_upload = st.file_uploader("上传过渡影片 (mp4/mov/mkv/webm)", type=["mp4", "mov", "mkv", "webm"], key="tr_upload")
+                    tr_path = st.text_input("或输入本机视频路径（大文件免上传）", key="tr_path", placeholder=r"例如 D:\Videos\transition.mp4")
+                    tr_c1, tr_c2, tr_c3 = st.columns([1.0, 1.0, 0.8], vertical_alignment="bottom")
+                    with tr_c1:
+                        tr_dur = st.number_input("时长(秒, 0=自动)", min_value=0, max_value=180, value=0, step=1, key="tr_dur")
+                    with tr_c2:
+                        tr_pos = st.selectbox("插入位置", ["当前片段之后", "N1 与 B30 交界处", "轨道末尾"], key="tr_pos")
+                    with tr_c3:
+                        tr_mute = st.checkbox("静音", value=False, key="tr_mute")
+                    if st.button("🎞️ 汇入并插入过渡影片", key="tr_insert_btn", type="primary", width="stretch", disabled=(tr_upload is None and not tr_path.strip())):
+                        try:
+                            up_b = tr_upload.getvalue() if tr_upload is not None else None
+                            up_n = tr_upload.name if tr_upload is not None else None
+                            new_tr = import_transition_video(
+                                tr_title,
+                                os.path.join("videos", "transitions"),
+                                src_path=tr_path if up_b is None else None,
+                                uploaded_bytes=up_b,
+                                original_name=up_n,
+                                duration=int(tr_dur) if tr_dur > 0 else None,
+                                no_sound=tr_mute,
+                            )
+                            new_i = add_main_clip(video_config, new_tr, insert_at=_resolve_insert_pos(tr_pos))
+                            _save_all_and_apply(video_config)
+                            st.session_state.current_index = new_i
+                            st.session_state.editor_selection = ("main", new_i)
+                            st.toast(f"已插入过渡影片：{new_tr['song_name']}", icon="🎞️")
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"插入过渡影片失败：{exc}", icon="❌")
+
+                else:
+                    tpl_src = st.radio(
+                        "分数来源",
+                        ["✏️ 自己填", "📄 导入 JSON", "🌐 导入查分器"],
+                        horizontal=True,
+                        key="tpl_src_mode",
+                        label_visibility="collapsed",
+                    )
+                    tpl_pos = st.selectbox("插入位置", ["当前片段之后", "N1 与 B30 交界处", "轨道末尾"], key="tpl_pos")
+                    if tpl_src == "✏️ 自己填":
+                        m1, m2 = st.columns([1.6, 1.0])
+                        with m1:
+                            t_song = st.text_input("曲名 *", key="tpl_song", placeholder="输入曲库中存在的准确曲名")
+                        with m2:
+                            t_cid = st.text_input("编号 (如 Best_31)", key="tpl_cid", placeholder="留空自动分配")
+                        m3, m4, m5 = st.columns(3)
+                        with m3:
+                            t_diff = st.selectbox("难度", list(REVERSE_LEVEL_LABELS.keys()), index=3, format_func=lambda k: REVERSE_LEVEL_LABELS[k], key="tpl_diff")
+                        with m4:
+                            t_lvl = st.number_input("定数", min_value=1.0, max_value=16.0, value=14.5, step=0.1, format="%.1f", key="tpl_lvl")
+                        with m5:
+                            t_score = st.number_input("分数", min_value=0, max_value=1010000, value=1009000, step=100, key="tpl_score")
+                        m6, m7, m8 = st.columns(3)
+                        with m6:
+                            t_fc = st.selectbox("FC/AJ", ["", "fullcombo", "alljustice"], format_func=lambda x: {"": "无", "fullcombo": "FC", "alljustice": "AJ"}[x], key="tpl_fc")
+                        with m7:
+                            t_artist = st.text_input("曲师 (可选)", key="tpl_artist")
+                        with m8:
+                            t_vid = st.text_input("谱面视频 (可选)", key="tpl_vid", placeholder="留空自动匹配")
+                        if st.button("🃏 生成 B30 模版卡并插入", key="tpl_manual_btn", type="primary", width="stretch"):
+                            if not t_song.strip():
+                                st.warning("请先填写曲名")
+                            else:
+                                try:
+                                    rec = {
+                                        "clip_id": t_cid.strip() or None,
+                                        "song_name": t_song.strip(),
+                                        "artist": t_artist.strip(),
+                                        "level_index": int(t_diff),
+                                        "level": float(t_lvl),
+                                        "score": int(t_score),
+                                        "full_combo": t_fc or None,
+                                    }
+                                    new_clip = create_b30_template_clip(
+                                        rec, style_cfg, current_paths["image_dir"], video_download_path,
+                                        existing_clips=main_items, video_path=t_vid, duration=G_config.get("CLIP_PLAY_TIME", 10),
+                                    )
+                                    new_i = add_main_clip(video_config, new_clip, insert_at=_resolve_insert_pos(tpl_pos))
+                                    _save_all_and_apply(video_config)
+                                    st.session_state.current_index = new_i
+                                    st.session_state.editor_selection = ("main", new_i)
+                                    st.toast(f"已生成并插入：{new_clip['clip_id']} · {new_clip['song_name']}", icon="🃏")
+                                    st.rerun()
+                                except Exception as exc:
+                                    st.error(f"生成模版卡失败：{exc}", icon="❌")
+                    elif tpl_src == "📄 导入 JSON":
+                        j_up = st.file_uploader("上传成绩 JSON 文件", type=["json"], key="tpl_json_up")
+                        j_txt = st.text_area("或直接粘贴单条/数组/查分器 JSON", key="tpl_json_txt", height=85, placeholder='{"song_name": "...", "level_index": 3, "level": 14.9, "score": 1009500}')
+                        if st.button("🔍 解析 JSON", key="tpl_json_parse_btn", width="stretch"):
+                            try:
+                                raw_str = j_up.getvalue().decode("utf-8") if j_up is not None else j_txt
+                                st.session_state["tpl_json_pool"] = parse_b30_json_records(json.loads(raw_str))
+                                st.toast(f"已解析 {len(st.session_state['tpl_json_pool'])} 条成绩！", icon="✅")
+                            except Exception as exc:
+                                st.error(f"JSON 解析失败：{exc}", icon="❌")
+                        j_pool = st.session_state.get("tpl_json_pool") or []
+                        if j_pool:
+                            j_idx = st.selectbox(
+                                "选择要生成的曲目",
+                                range(len(j_pool)),
+                                format_func=lambda k: f"{j_pool[k]['song_name']} [{REVERSE_LEVEL_LABELS.get(j_pool[k]['level_index'])}] · {j_pool[k]['score']}",
+                                key="tpl_json_pick",
+                            )
+                            if st.button("🃏 生成所选模版卡并插入", key="tpl_json_add_btn", type="primary", width="stretch"):
+                                try:
+                                    new_clip = create_b30_template_clip(
+                                        j_pool[j_idx], style_cfg, current_paths["image_dir"], video_download_path,
+                                        existing_clips=main_items, duration=G_config.get("CLIP_PLAY_TIME", 10),
+                                    )
+                                    new_i = add_main_clip(video_config, new_clip, insert_at=_resolve_insert_pos(tpl_pos))
+                                    _save_all_and_apply(video_config)
+                                    st.session_state.current_index = new_i
+                                    st.session_state.editor_selection = ("main", new_i)
+                                    st.toast(f"已生成并插入：{new_clip['clip_id']}", icon="🃏")
+                                    st.rerun()
+                                except Exception as exc:
+                                    st.error(f"生成失败：{exc}", icon="❌")
+                    else:
+                        pr1, pr2 = st.columns([1.2, 1.0], vertical_alignment="bottom")
+                        with pr1:
+                            prober_srv = st.selectbox("选择查分器", ["fish", "lxns"], format_func=lambda s: "水鱼 (Diving-Fish)" if s == "fish" else "落雪 (LXNS)", key="tpl_prober_srv")
+                        with pr2:
+                            if st.button("📡 拉取查分器成绩", key="tpl_prober_fetch", width="stretch"):
+                                try:
+                                    raw_resp = get_b50_data(prober_srv)
+                                    if isinstance(raw_resp, dict) and raw_resp.get("error"):
+                                        st.error(f"查分器未授权或请求失败：{raw_resp['error']}（请先在 Step 1 登录授权）", icon="❌")
+                                    else:
+                                        st.session_state["tpl_prober_pool"] = parse_b30_json_records(raw_resp)
+                                        st.toast(f"已拉取 {len(st.session_state['tpl_prober_pool'])} 条成绩！", icon="✅")
+                                except Exception as exc:
+                                    st.error(f"拉取失败：{exc}", icon="❌")
+                        p_pool = st.session_state.get("tpl_prober_pool") or []
+                        if p_pool:
+                            p_idx = st.selectbox(
+                                "选择查分器曲目",
+                                range(len(p_pool)),
+                                format_func=lambda k: f"{p_pool[k]['song_name']} [{REVERSE_LEVEL_LABELS.get(p_pool[k]['level_index'])}] · {p_pool[k]['score']}",
+                                key="tpl_prober_pick",
+                            )
+                            if st.button("🃏 生成模版卡并插入", key="tpl_prober_add_btn", type="primary", width="stretch"):
+                                try:
+                                    new_clip = create_b30_template_clip(
+                                        p_pool[p_idx], style_cfg, current_paths["image_dir"], video_download_path,
+                                        existing_clips=main_items, duration=G_config.get("CLIP_PLAY_TIME", 10),
+                                    )
+                                    new_i = add_main_clip(video_config, new_clip, insert_at=_resolve_insert_pos(tpl_pos))
+                                    _save_all_and_apply(video_config)
+                                    st.session_state.current_index = new_i
+                                    st.session_state.editor_selection = ("main", new_i)
+                                    st.toast(f"已生成并插入：{new_clip['clip_id']}", icon="🃏")
+                                    st.rerun()
+                                except Exception as exc:
+                                    st.error(f"生成失败：{exc}", icon="❌")
 
     with col_monitor:
-        with st.container(border=True):
+        with st.container(border=True, height=580):
             if active_item is None:
                 st.info("当前轨道为空，请在右侧或下方时间轴添加片段。")
             elif sel_sec == "main":
@@ -757,19 +957,19 @@ if video_config:
                             st.error(f"删除失败：{traceback.format_exc()}")
 
                 tc1, tc2, tc3, tc4, tc5, tc6, tc7, tc8, tc9 = st.columns(
-                    [1.5, 0.6, 0.6, 0.65, 0.65, 0.65, 0.65, 0.6, 0.6],
+                    [1.55, 0.48, 0.48, 0.56, 0.56, 0.56, 0.56, 0.48, 0.48],
                     vertical_alignment="center",
                 )
                 with tc1:
                     st.caption(f"⏱️ `{trim_s//60:02d}:{trim_s%60:02d}` ~ `{trim_e//60:02d}:{trim_e%60:02d}` (**{active_item['duration']}s**)")
                 with tc2:
-                    if st.button("⏮️", key="mon_prev_main", help="上一段", width="stretch", disabled=(sel_idx == 0)):
+                    if st.button("⏮️", key="mon_prev_main", type="tertiary", help="上一段", width="stretch", disabled=(sel_idx == 0)):
                         _save_all_and_apply(video_config)
                         st.session_state.current_index = sel_idx - 1
                         st.session_state.editor_selection = ("main", sel_idx - 1)
                         st.rerun()
                 with tc3:
-                    if st.button("⏭️", key="mon_next_main", help="下一段", width="stretch", disabled=(sel_idx >= len(video_config["main"]) - 1)):
+                    if st.button("⏭️", key="mon_next_main", type="tertiary", help="下一段", width="stretch", disabled=(sel_idx >= len(video_config["main"]) - 1)):
                         _save_all_and_apply(video_config)
                         st.session_state.current_index = sel_idx + 1
                         st.session_state.editor_selection = ("main", sel_idx + 1)
@@ -779,6 +979,7 @@ if video_config:
                         st.button(
                             f"{d_sec}s",
                             key=f"qdur_{d_sec}_{sel_idx}",
+                            type="tertiary",
                             help=f"快速设为 {d_sec} 秒",
                             width="stretch",
                             on_click=_set_quick_dur,
@@ -786,10 +987,10 @@ if video_config:
                         )
                 with tc8:
                     vid_dir = os.path.abspath(os.path.dirname(video_path)) if video_path else os.path.abspath(video_download_path)
-                    if st.button("📂", key="mon_open_dir", help=f"打开目录 {vid_dir}", width="stretch"):
+                    if st.button("📂", key="mon_open_dir", type="tertiary", help=f"打开目录 {vid_dir}", width="stretch"):
                         open_file_explorer(vid_dir)
                 with tc9:
-                    if st.button("🗑️", key="mon_del_vid", help="删除本地视频文件", width="stretch", disabled=not has_vid):
+                    if st.button("🗑️", key="mon_del_vid", type="tertiary", help="删除本地视频文件", width="stretch", disabled=not has_vid):
                         _delete_video_dialog()
             else:
                 sec_title = "片头" if sel_sec == "intro" else "片尾"
@@ -830,17 +1031,17 @@ if video_config:
 
                 op1, op2, op3 = st.columns(3)
                 with op1:
-                    if st.button("⏮️ 上页", key="mon_prev_oped", width="stretch", disabled=(sel_idx == 0)):
+                    if st.button("⏮️ 上页", key="mon_prev_oped", type="tertiary", width="stretch", disabled=(sel_idx == 0)):
                         _save_all_and_apply(video_config)
                         st.session_state.editor_selection = (sel_sec, sel_idx - 1)
                         st.rerun()
                 with op2:
-                    if st.button("⏭️ 下页", key="mon_next_oped", width="stretch", disabled=(sel_idx >= len(active_list) - 1)):
+                    if st.button("⏭️ 下页", key="mon_next_oped", type="tertiary", width="stretch", disabled=(sel_idx >= len(active_list) - 1)):
                         _save_all_and_apply(video_config)
                         st.session_state.editor_selection = (sel_sec, sel_idx + 1)
                         st.rerun()
                 with op3:
-                    if st.button("💾 保存页", key="mon_save_oped", width="stretch"):
+                    if st.button("💾 保存页", key="mon_save_oped", type="tertiary", width="stretch"):
                         _save_all_and_apply(video_config)
                         st.toast("介绍页已保存！", icon="✅")
 
@@ -873,6 +1074,14 @@ if video_config:
             st.session_state["sel_text_seg_idx"] = seg_i
             if sec == "main":
                 st.session_state.current_index = idx
+            st.rerun()
+        elif act_type == "sort_countdown":
+            video_config["main"] = sort_main_clips_countdown(video_config.get("main") or [])
+            _save_all_and_apply(video_config)
+            st.session_state.current_index = 0
+            st.session_state.editor_selection = ("main", 0)
+            st.session_state["sel_text_seg_idx"] = 0
+            st.toast("已按 N20 → N1 → B30 → B1 倒序排列！", icon="↕️")
             st.rerun()
         elif act_type == "split_text":
             new_seg_i = split_clip_text_segment(video_config, sel_sec, sel_idx, sel_text_seg_idx)

@@ -95,6 +95,18 @@ def board_has_transparency(path: Optional[str]) -> bool:
     except Exception:
         return False
 
+def _video_has_audio(video_path: str) -> bool:
+    """用 ffprobe 判斷過渡／素材影片是否含有音軌。"""
+    try:
+        proc = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_type", "-of", "csv=p=0", video_path],
+            capture_output=True, text=True, timeout=6,
+        )
+        return proc.returncode == 0 and bool((proc.stdout or "").strip())
+    except Exception:
+        return True
+
+
 def resolve_clip_board_image(clip_config: dict) -> str:
     """成绩板图（full_image 优先，否则 main_image）的唯一判据，两条路共用。
     缺失就报缺失，别拼一条打不开的命令、也别静默用透明底板出一段没有成绩板的画面。"""
@@ -931,6 +943,26 @@ class VideoSegmentGenerator(VideoGenerator):
         duration = clip_config['duration']
         start_time = clip_config['start']
         darkness = self.style_config['darkness']
+
+        if clip_config.get('is_transition'):
+            video_path = self._get_video_path(clip_config)
+            seek_chart = ['-ss', f'{float(start_time):.3f}'] if float(start_time or 0) > 0 else []
+            use_silence = bool(clip_config.get('no_sound')) or (not _video_has_audio(video_path))
+            w, h = self.resolution[0], self.resolution[1]
+            v_chain = (
+                f'[0:v]fps={self.out_fps},'
+                f'scale={w}:{h}:force_original_aspect_ratio=decrease,'
+                f'pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,'
+                f'trim=duration={duration},setpts=PTS-STARTPTS{self._v_fx}[v_out];'
+            )
+            if use_silence:
+                input_args = [*seek_chart, '-i', video_path, '-f', 'lavfi', '-i',
+                              f'anullsrc=channel_layout=stereo:sample_rate=44100:d={duration}']
+                a_chain = f'[1:a]atrim=duration={duration},asetpts=PTS-STARTPTS[a_out]'
+            else:
+                input_args = [*seek_chart, '-i', video_path]
+                a_chain = f'[0:a]atrim=duration={duration},asetpts=PTS-STARTPTS{self._a_fx}[a_out]'
+            return input_args, v_chain + a_chain, 'a_out'
         
         bg_video_path = os.path.abspath(f"{bgclips_path}/bg.mp4").replace('\\', '/')
         main_image_path = self._get_main_image_path(clip_config)

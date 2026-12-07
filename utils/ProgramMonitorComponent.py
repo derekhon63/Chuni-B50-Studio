@@ -32,8 +32,8 @@ _PM_CSS = """
 * { box-sizing: border-box; user-select: none; }
 .pm-shell {
   width: 100%;
-  background: #0b0d13;
-  border: 1px solid #2b3145;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
   border-radius: 6px;
   padding: 4px;
 }
@@ -369,7 +369,23 @@ def compose_program_frame(
     canvas = Image.new("RGBA", (1920, 1080), (18, 22, 32, 255))
     cfg = style_cfg or {}
 
-    if section == "main":
+    if section == "main" and item.get("is_transition"):
+        vid_path = str(item.get("video") or "")
+        sec_to_grab = int(preview_sec if preview_sec is not None else (item.get("start") or 0))
+        mtime = os.path.getmtime(vid_path) if vid_path and os.path.exists(vid_path) else 0.0
+        frame_bytes = extract_video_frame_bytes(vid_path, sec_to_grab, mtime=mtime)
+        if frame_bytes:
+            try:
+                with Image.open(BytesIO(frame_bytes)) as f_im:
+                    f_rgba = f_im.convert("RGBA")
+                    ratio = min(1920 / max(1, f_rgba.width), 1080 / max(1, f_rgba.height))
+                    nw = max(1, int(round(f_rgba.width * ratio)))
+                    nh = max(1, int(round(f_rgba.height * ratio)))
+                    resized = f_rgba.resize((nw, nh), Image.Resampling.LANCZOS)
+                    canvas.paste(resized, ((1920 - nw) // 2, (1080 - nh) // 2), resized)
+            except Exception:
+                pass
+    elif section == "main":
         pos_vid = (cfg.get("position") or {}).get("video") or {}
         overlay_ratio = pos_vid.get("overlay") or [0.02135, 0.03056]
         vid_h = int(pos_vid.get("height") or 742)

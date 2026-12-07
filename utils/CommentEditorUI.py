@@ -159,12 +159,13 @@ def _render_toolbar(text_key: str, key_prefix: str, default_font_size: int) -> N
                 btn_txt,
                 key=f"{key_prefix}_tb_{btn_txt}",
                 help=tip,
+                type="tertiary",
                 width="stretch",
                 on_click=_append_snippet_cb,
                 args=(text_key, snippet, is_block),
             )
     with tb_cols[8]:
-        with st.popover("🎨", width="stretch", help="插入彩色、背景底色或局部字号标签"):
+        with st.popover("🎨", type="tertiary", width="stretch", help="插入彩色、背景底色或局部字号标签"):
             tag_fg = st.color_picker("文字颜色", "#FF6699", key=f"{key_prefix}_tag_fg")
             tag_bg = st.color_picker("背景底色", "#1E293B", key=f"{key_prefix}_tag_bg")
             tag_sz = st.slider("局部字号", 16, 60, max(30, default_font_size + 6), key=f"{key_prefix}_tag_sz")
@@ -211,6 +212,7 @@ def _render_style_controls(
                 pname,
                 key=f"{key_prefix}_preset_{pname}",
                 help=f"套用「{pname}」预设样式",
+                type="tertiary",
                 width="stretch",
                 on_click=_apply_preset_cb,
                 args=(key_prefix, pvals, item),
@@ -220,6 +222,7 @@ def _render_style_controls(
             "重设",
             key=f"{key_prefix}_preset_reset",
             help="恢复为全局默认样式",
+            type="tertiary",
             width="stretch",
             on_click=_reset_style_cb,
             args=(key_prefix, item, default_font_size),

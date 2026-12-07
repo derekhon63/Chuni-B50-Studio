@@ -21,6 +21,7 @@ _NLE_HTML = """
       <button type="button" class="nle-btn" data-act="move_left" title="將選中片段左移一位">⬅️ 前移</button>
       <button type="button" class="nle-btn" data-act="move_right" title="將選中片段右移一位">➡️ 後移</button>
       <button type="button" class="nle-btn" data-act="split_text" title="剃刀工具：將目前片段的評論文字剪開成兩段">✂️ 剪開文字</button>
+      <button type="button" class="nle-btn" data-act="sort_countdown" title="一鍵按 N20 → N1 → B30 → B1 倒序重排曲目">↕️ N20→B1</button>
       <button type="button" class="nle-btn nle-btn-danger" data-act="delete" title="從時間軸移除選中片段">🗑️ 移除</button>
     </div>
     <div class="nle-tb-group">
@@ -38,75 +39,75 @@ _NLE_HTML = """
 _NLE_CSS = """
 * { box-sizing: border-box; user-select: none; }
 .nle-shell {
-  background: #12151f;
-  color: #e6e9f2;
-  border: 1px solid #2b3145;
-  border-radius: 10px;
+  background: #ffffff;
+  color: #1e293b;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
   font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
   font-size: 12px;
   overflow: hidden;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
 }
 .nle-toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 7px 10px;
-  background: #181c29;
-  border-bottom: 1px solid #2b3145;
+  gap: 6px;
+  padding: 5px 10px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
 }
 .nle-tb-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 2px;
   flex-wrap: wrap;
 }
 .nle-sep {
   width: 1px;
-  height: 18px;
-  background: #2b3145;
-  margin: 0 2px;
+  height: 16px;
+  background: #cbd5e1;
+  margin: 0 4px;
 }
 .nle-btn {
-  background: #23283a;
-  color: #e6e9f2;
-  border: 1px solid #343b54;
-  border-radius: 5px;
-  padding: 4px 9px;
+  background: transparent;
+  color: #334155;
+  border: none;
+  border-radius: 4px;
+  padding: 4px 8px;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s;
+  transition: background 0.12s, color 0.12s;
 }
-.nle-btn:hover { background: #2d344b; border-color: #4f7cff; }
-.nle-btn-danger:hover { background: rgba(239, 68, 68, 0.22); border-color: #ef4444; color: #fca5a5; }
+.nle-btn:hover { background: #e2e8f0; color: #0f172a; }
+.nle-btn-danger:hover { background: #fee2e2; color: #dc2626; }
 .nle-zoom-label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: #9aa4bf;
+  color: #475569;
   font-size: 11px;
 }
-.nle-zoom-label input { width: 84px; accent-color: #38bdf8; cursor: pointer; }
+.nle-zoom-label input { width: 80px; accent-color: #2563eb; cursor: pointer; }
 .nle-tc {
   font-family: Consolas, "Courier New", monospace;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
-  color: #38bdf8;
-  background: #0e111a;
-  border: 1px solid #2b3145;
-  border-radius: 5px;
-  padding: 3px 8px;
+  color: #2563eb;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 4px;
+  padding: 2px 7px;
+  margin-left: 4px;
 }
 .nle-sel-pill {
   font-size: 11px;
-  color: #cbd5e1;
-  background: #23283a;
-  border-radius: 5px;
-  padding: 3px 8px;
-  max-width: 240px;
+  color: #334155;
+  background: #f1f5f9;
+  border-radius: 4px;
+  padding: 2px 8px;
+  max-width: 220px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -115,8 +116,8 @@ _NLE_CSS = """
   position: relative;
   overflow-x: auto;
   overflow-y: hidden;
-  background: #10131d;
-  scrollbar-color: #3a425c #10131d;
+  background: #f8fafc;
+  scrollbar-color: #cbd5e1 #f1f5f9;
   scrollbar-width: thin;
 }
 .nle-stage {
@@ -126,7 +127,7 @@ _NLE_CSS = """
 .nle-row {
   display: flex;
   align-items: stretch;
-  border-bottom: 1px solid #23283a;
+  border-bottom: 1px solid #e2e8f0;
 }
 .nle-row:last-child { border-bottom: 0; }
 .nle-hdr {
@@ -135,15 +136,15 @@ _NLE_CSS = """
   z-index: 6;
   width: 82px;
   min-width: 82px;
-  background: #171b27;
-  border-right: 1px solid #2b3145;
+  background: #ffffff;
+  border-right: 1px solid #e2e8f0;
   padding: 4px 8px;
   display: flex;
   flex-direction: column;
   justify-content: center;
   font-size: 11px;
   font-weight: 700;
-  color: #9aa4bf;
+  color: #334155;
 }
 .nle-hdr small { font-size: 9px; font-weight: 400; color: #64748b; }
 .nle-lane {
@@ -156,16 +157,16 @@ _NLE_CSS = """
 .nle-ruler-lane {
   position: relative;
   height: 26px;
-  background: #151926;
+  background: #f1f5f9;
   cursor: pointer;
 }
 .nle-tick {
   position: absolute;
   bottom: 0;
   width: 1px;
-  background: #333b54;
+  background: #cbd5e1;
 }
-.nle-tick.major { height: 12px; background: #5a6585; }
+.nle-tick.major { height: 12px; background: #64748b; }
 .nle-tick.minor { height: 6px; }
 .nle-tick-lbl {
   position: absolute;
@@ -173,7 +174,7 @@ _NLE_CSS = """
   left: 3px;
   font-family: Consolas, monospace;
   font-size: 10px;
-  color: #8a94b0;
+  color: #475569;
   white-space: nowrap;
 }
 .nle-playhead {
@@ -181,10 +182,10 @@ _NLE_CSS = """
   top: 0;
   bottom: 0;
   width: 2px;
-  background: #ff4d6d;
+  background: #e11d48;
   z-index: 8;
   pointer-events: none;
-  box-shadow: 0 0 8px rgba(255, 77, 109, 0.7);
+  box-shadow: 0 0 6px rgba(225, 29, 72, 0.35);
 }
 .nle-playhead::before {
   content: "";
@@ -193,14 +194,14 @@ _NLE_CSS = """
   left: -5px;
   width: 12px;
   height: 10px;
-  background: #ff4d6d;
+  background: #e11d48;
   clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 /* V2 評論軌 */
 .nle-v2-block {
-  height: 28px;
-  border-radius: 5px;
-  padding: 3px 6px;
+  height: 26px;
+  border-radius: 4px;
+  padding: 2px 6px;
   font-size: 10px;
   display: flex;
   align-items: center;
@@ -211,26 +212,26 @@ _NLE_CSS = """
   flex-shrink: 0;
 }
 .nle-v2-block.has-txt {
-  background: rgba(16, 185, 129, 0.16);
-  border: 1px solid rgba(16, 185, 129, 0.45);
-  color: #a7f3d0;
+  background: #ecfdf5;
+  border: 1px solid #6ee7b7;
+  color: #065f46;
 }
 .nle-v2-block.empty-txt {
-  background: rgba(30, 35, 51, 0.45);
-  border: 1px dashed #2b3145;
-  color: #64748b;
+  background: #ffffff;
+  border: 1px dashed #cbd5e1;
+  color: #94a3b8;
 }
-.nle-v2-block.selected { border-color: #38bdf8; box-shadow: 0 0 0 1px #38bdf8; }
+.nle-v2-block.selected { border-color: #2563eb; box-shadow: 0 0 0 1px #2563eb; }
 .nle-v2-group {
-  height: 28px;
+  height: 26px;
   display: flex;
   gap: 2px;
   flex-shrink: 0;
 }
 .nle-v2-sub {
-  height: 28px;
+  height: 26px;
   border-radius: 4px;
-  padding: 3px 5px;
+  padding: 2px 5px;
   font-size: 10px;
   display: flex;
   align-items: center;
@@ -241,56 +242,60 @@ _NLE_CSS = """
   min-width: 18px;
 }
 .nle-v2-sub.has-txt {
-  background: rgba(16, 185, 129, 0.2);
-  border: 1px solid rgba(16, 185, 129, 0.5);
-  color: #a7f3d0;
+  background: #d1fae5;
+  border: 1px solid #34d399;
+  color: #065f46;
 }
 .nle-v2-sub.empty-txt {
-  background: rgba(30, 35, 51, 0.55);
-  border: 1px dashed #3a425a;
-  color: #94a3b8;
+  background: #ffffff;
+  border: 1px dashed #94a3b8;
+  color: #64748b;
 }
 .nle-v2-sub.selected {
-  border-color: #38bdf8;
-  box-shadow: 0 0 0 1px #38bdf8;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 1px #2563eb;
 }
 /* V1 畫面軌 */
 .nle-v1-block {
   position: relative;
-  height: 62px;
-  border-radius: 6px;
-  padding: 6px 10px 5px 8px;
+  height: 60px;
+  border-radius: 5px;
+  padding: 6px 10px 4px 8px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   cursor: pointer;
   flex-shrink: 0;
   overflow: hidden;
-  border: 1px solid #30374f;
+  border: 1px solid #cbd5e1;
   transition: border-color 0.12s, box-shadow 0.12s;
 }
 .nle-v1-block.sec-intro {
-  background: linear-gradient(135deg, #3730a3, #1e1b4b);
-  border-color: #4f46e5;
+  background: linear-gradient(135deg, #eef2ff, #e0e7ff);
+  border-color: #818cf8;
 }
 .nle-v1-block.sec-ending {
-  background: linear-gradient(135deg, #92400e, #451a03);
-  border-color: #d97706;
+  background: linear-gradient(135deg, #fffbeb, #fef3c7);
+  border-color: #f59e0b;
+}
+.nle-v1-block.sec-trans {
+  background: linear-gradient(135deg, #ecfeff, #ccfbf1);
+  border-color: #14b8a6;
 }
 .nle-v1-block.sec-main {
-  background: #1c2233;
+  background: #ffffff;
 }
 .nle-v1-block .diff-stripe {
   position: absolute;
   top: 0; left: 0; right: 0;
-  height: 3px;
+  height: 3.5px;
 }
 .nle-v1-block.selected {
-  border-color: #38bdf8;
-  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.45), 0 4px 12px rgba(0, 0, 0, 0.45);
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.35), 0 3px 10px rgba(15, 23, 42, 0.08);
 }
 .nle-v1-block.drag-over {
-  outline: 2px dashed #facc15;
+  outline: 2px dashed #eab308;
   outline-offset: -2px;
 }
 .nle-v1-top {
@@ -299,12 +304,12 @@ _NLE_CSS = """
   align-items: center;
   gap: 4px;
   font-size: 10px;
-  color: #94a3b8;
+  color: #64748b;
 }
 .nle-v1-title {
   font-size: 11px;
   font-weight: 700;
-  color: #f1f5f9;
+  color: #0f172a;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -314,13 +319,14 @@ _NLE_CSS = """
   justify-content: space-between;
   align-items: center;
   font-size: 10px;
-  color: #94a3b8;
+  color: #64748b;
 }
 .nle-dur-tag {
-  background: rgba(15, 23, 42, 0.72);
-  color: #38bdf8;
-  padding: 1px 5px;
-  border-radius: 4px;
+  background: #eff6ff;
+  color: #2563eb;
+  border: 1px solid #dbeafe;
+  padding: 0px 5px;
+  border-radius: 3px;
   font-family: Consolas, monospace;
   font-weight: 700;
 }
@@ -335,12 +341,12 @@ _NLE_CSS = """
   z-index: 3;
 }
 .trim-handle:hover, .trim-handle.active {
-  background: rgba(56, 189, 248, 0.7);
+  background: rgba(37, 99, 235, 0.45);
 }
 /* A1 音訊軌 */
 .nle-a1-block {
-  height: 26px;
-  border-radius: 5px;
+  height: 24px;
+  border-radius: 4px;
   padding: 2px 6px;
   display: flex;
   align-items: center;
@@ -349,24 +355,24 @@ _NLE_CSS = """
   flex-shrink: 0;
   cursor: pointer;
   overflow: hidden;
-  background: linear-gradient(180deg, rgba(14, 116, 144, 0.38), rgba(15, 23, 42, 0.65));
-  border: 1px solid rgba(34, 211, 238, 0.35);
-  color: #67e8f9;
+  background: #ecfeff;
+  border: 1px solid #a5f3fc;
+  color: #0e7490;
 }
 .nle-a1-block.muted-audio {
-  background: repeating-linear-gradient(-45deg, #1e2230, #1e2230 5px, #2a2f42 5px, #2a2f42 10px);
-  border-color: #475569;
-  color: #94a3b8;
+  background: repeating-linear-gradient(-45deg, #f1f5f9, #f1f5f9 5px, #e2e8f0 5px, #e2e8f0 10px);
+  border-color: #cbd5e1;
+  color: #64748b;
 }
-.nle-a1-block.selected { border-color: #38bdf8; }
+.nle-a1-block.selected { border-color: #2563eb; }
 .nle-wave {
   flex: 1;
-  height: 12px;
+  height: 10px;
   margin-right: 4px;
   background-image: repeating-linear-gradient(
     90deg,
-    rgba(103, 232, 249, 0.65) 0px,
-    rgba(103, 232, 249, 0.65) 2px,
+    rgba(14, 116, 144, 0.5) 0px,
+    rgba(14, 116, 144, 0.5) 2px,
     transparent 2px,
     transparent 5px
   );
@@ -495,14 +501,16 @@ export default function(component) {
     }).join('');
 
     const v1Html = positioned.map((it) => {
-      const secCls = `sec-${it.section}`;
+      const secCls = it.is_transition ? 'sec-trans' : `sec-${it.section}`;
       const selCls = it.isSel ? 'selected' : '';
-      const stripe = it.section === 'main'
+      const stripe = (it.section === 'main' && !it.is_transition)
         ? `<div class="diff-stripe" style="background:${DIFF_COLORS[it.diff] || '#a855f7'}"></div>`
         : '';
-      const statusDots = it.section === 'main'
-        ? `${it.has_image ? '🖼️' : '⚠️'}${it.has_video ? '🎬' : '⏳'}`
-        : (it.no_overlay ? '無底圖' : '介紹頁');
+      const statusDots = it.is_transition
+        ? '🎞️過渡'
+        : (it.section === 'main'
+            ? `${it.has_image ? '🖼️' : '⚠️'}${it.has_video ? '🎬' : '⏳'}`
+            : (it.no_overlay ? '無底圖' : '介紹頁'));
       return `
         <div class="nle-v1-block ${secCls} ${selCls}" draggable="true" data-sec="${it.section}" data-idx="${it.idx}" data-dur="${it.dur}" style="width:${it.w}px" title="${esc(it.label)} (${it.dur}s) — 點擊選取 / 拖曳換位 / 拖拉右緣調時長">
           ${stripe}
@@ -757,8 +765,9 @@ def build_nle_timeline_payload(
         vid_path = str(mc.get("video") or "")
         main_list.append({
             "label": str(mc.get("song_name") or mc.get("clip_id") or f"Clip {i + 1}"),
-            "sub": f"{i + 1:02d}·{mc.get('clip_id') or ''}",
+            "sub": f"{i + 1:02d}·{'過渡' if mc.get('is_transition') else (mc.get('clip_id') or '')}",
             "diff": diff,
+            "is_transition": bool(mc.get("is_transition")),
             "duration": max(1, int(mc.get("duration") or 10)),
             "start": int(mc.get("start") or 0),
             "end": int(mc.get("end") or 10),
@@ -766,7 +775,7 @@ def build_nle_timeline_payload(
             "text_segments": _serialize_text_segments(mc),
             "has_image": bool(img_path and is_artifact_valid(img_path)),
             "has_video": bool(vid_path and is_artifact_valid(vid_path)),
-            "no_sound": False,
+            "no_sound": bool(mc.get("no_sound")),
         })
 
     return {

@@ -442,6 +442,20 @@ def render_video_segment(
     bg_start_offset: float = 0.0,
 ) -> dict:
     """渲染主片段（成绩板 + 谱面确认视频）。bg_start_offset: 背景视频起始偏移（秒）。"""
+    if clip_config.get('is_transition'):
+        from datetime import datetime
+        from utils.SegmentUtils import VideoSegmentGenerator
+        br_val = int(str(ctx.bitrate).rstrip('kK') or 5000)
+        gen = VideoSegmentGenerator(
+            {'resolution': ctx.resolution, 'bitrate': br_val, 'fps': ctx.fps, 'codec': ctx.codec},
+            ctx.style_config,
+            timestamp=datetime.now().strftime("%Y-%m-%d_%H-%M-%S"),
+        )
+        ok = gen.generate(clip_config, output_path, fade_duration=max(float(fade_in or 0), float(fade_out or 0)))
+        if not ok:
+            return {"status": "error", "info": gen.last_error or "過渡片段渲染失敗"}
+        return {"status": "success", "info": f"渲染過渡片段 {clip_config.get('song_name', '')} 完成", "path": output_path}
+
     song_name = clip_config.get('song_name', str(clip_config.get('id', 'clip')))
     level_index = clip_config['level_index']
     level_label = REVERSE_LEVEL_LABELS[level_index]

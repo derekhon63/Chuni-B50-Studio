@@ -295,8 +295,9 @@ def gen_video_config(b50_data, images_path, videoes_path, output_file,
         }
         main_clips.append(main_clip_data)
 
-    # 倒序排列（b30在前，b1在后）
-    # main_clips.reverse() # 此行代码已在生成图像的步骤被代替
+    # 倒序排列（N20 → N1 → B30 → B1）
+    from utils.TimelineUtils import sort_main_clips_countdown
+    main_clips = sort_main_clips_countdown(main_clips)
 
     video_config_data["main"] = main_clips
 
