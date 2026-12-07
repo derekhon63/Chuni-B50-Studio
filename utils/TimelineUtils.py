@@ -231,6 +231,41 @@ def add_main_clip(video_config: dict, new_clip: dict, insert_at: Optional[int] =
     return insert_at
 
 
+def reorder_section_clip(video_config: dict, section: str, from_idx: int, to_idx: int) -> int:
+    """在指定軌道區段內拖放重排片段，回傳移動後的新索引。"""
+    ensure_oped_sections(video_config)
+    items = video_config.get(section) or []
+    if not items or not (0 <= from_idx < len(items)):
+        return max(0, min(from_idx, len(items) - 1))
+    target = max(0, min(int(to_idx), len(items) - 1))
+    if from_idx == target:
+        return from_idx
+    moved = items.pop(from_idx)
+    items.insert(target, moved)
+    if section in ("intro", "ending"):
+        _renumber_oped_ids(items, section)
+    return target
+
+
+def resize_section_clip(video_config: dict, section: str, idx: int, new_duration: int) -> int:
+    """調整指定片段的持續時長（秒），回傳實際套用的時長。"""
+    ensure_oped_sections(video_config)
+    items = video_config.get(section) or []
+    if not items or not (0 <= idx < len(items)):
+        return 0
+    item = items[idx]
+    if section in ("intro", "ending"):
+        dur = max(1, min(60, int(round(new_duration))))
+        item["duration"] = dur
+        return dur
+    dur = max(1, min(180, int(round(new_duration))))
+    start_val = max(0, int(item.get("start") or 0))
+    item["start"] = start_val
+    item["duration"] = dur
+    item["end"] = start_val + dur
+    return dur
+
+
 def calc_timeline_summary(video_config: dict) -> dict:
     """統計時間軸各區段頁數與預估總時長（秒）。"""
     intro = video_config.get("intro") or []
