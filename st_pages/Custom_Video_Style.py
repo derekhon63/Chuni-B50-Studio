@@ -309,6 +309,44 @@ elif has_style:
 else:
     st.caption("当前：尚未套用模板；「套用此模板」看效果，「套用并编辑」直接开改")
 
+# 模板能力：先说清楚这个模板会画什么、什么能改、什么没有，
+# 下面的素材选项再按能力显示（不再让 mmj 掉进 ra16 的提示里）。
+_TEMPLATE_CAPS = {
+    "default": {
+        "draw": "Best 序号、曲名、曲师、难度与定数、分数、rating（含新旧对比 / B30 变化）、FC/AJ、Chain、游玩次数",
+        "edit": "谱面确认框架、难度框",
+        "no": "版本 Logo、曲绘",
+    },
+    "init": {
+        "draw": "Best 序号、曲名、难度与定数、分数、rating（含新旧对比）、FC/AJ",
+        "edit": "难度框",
+        "no": "谱面确认框架（与难度框合并）、曲师、游玩次数、版本 Logo、曲绘",
+    },
+    "ra16": {
+        "draw": "排名、曲名、难度与定数、游玩次数、分数、RATING、FC/AJ",
+        "edit": "底图（替换文件，本页不上传）",
+        "no": "难度框、rating 新旧对比（B30 变化）、版本 Logo、曲绘",
+    },
+    "mmj": {
+        "draw": "Best/NEW 序号、曲名（多行）、难度与定数、游玩次数（PC 数）、分数、rating、FC/AJ、版本 Logo、曲绘",
+        "edit": "版本 Logo、曲绘（开关）",
+        "no": "难度框、rating 新旧对比（B30 变化）、曲师",
+    },
+}
+# 能力表跟着「所选模板」走（下拉换了就看新模板的能力）；没存过档时也一致。
+_caps_theme = template_choice if template_choice in _TEMPLATE_CAPS else (
+    _base_theme if _base_theme in _TEMPLATE_CAPS else "default"
+)
+_caps = _TEMPLATE_CAPS.get(_caps_theme)
+if _caps:
+    with st.container(border=True):
+        st.markdown(f"**{_caps_theme} 模板：有什么 / 没什么**")
+        st.markdown(
+            f"- **成绩图会画**：{_caps['draw']}\n"
+            f"- **本页可改**：{_caps['edit']}（背景视频 / 背景音乐所有模板共用，见右栏）\n"
+            f"- **不支援**：{_caps['no']}"
+        )
+
 # 先绑定：custom_data/themes 只在下面的存在性分支里赋值，却在文件末尾的编辑区
 # 无条件使用（实测 10 处）——customization.json 不存在时旧写法是 UnboundLocalError。
 custom_data: dict = {}
