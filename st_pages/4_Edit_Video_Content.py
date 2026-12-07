@@ -36,7 +36,8 @@ from utils.TimelineUtils import (
     add_main_clip,
     calc_timeline_summary,
 )
-from utils.Variables import REVERSE_LEVEL_LABELS, image_root_path
+from utils.Variables import REVERSE_LEVEL_LABELS, image_root_path, font_path
+from utils.ImageUtils import render_all_images
 
 DEFAULT_VIDEO_MAX_DURATION = 180
 
@@ -336,6 +337,204 @@ def _resolve_intro_bg_path(style_cfg: dict) -> Optional[str]:
     theme = t[7:] if t.startswith("custom_") else t
     cand = os.path.join(image_root_path, "Base", "intro", theme, "IntroBase.png")
     return cand if is_artifact_valid(cand) else None
+
+
+@st.fragment
+def _render_oped_style_settings(config_file_path):
+    """全域文本渲染參數（自 Step 4-2 併入 4-1）。
+
+    這裡改的是 custom_style 檔裡 styleConfig / layoutConfig 的 intro、content 兩組，
+    出片時 ImageUtils 與監視器實際吃的是這一層；「評論 & 貼圖」工具列改的是單片段覆寫。
+    """
+    if not config_file_path or not os.path.exists(config_file_path):
+        st.info("未找到样式配置文件，请先到「视频样式编辑器」生成样式。", icon="ℹ️")
+        return
+    config = load_config(config_file_path)
+    if not isinstance(config, dict):
+        st.warning("样式配置读取失败，请到「视频样式编辑器」重新保存一次。", icon="⚠️")
+        return
+
+    with st.expander("文本渲染参数（全片）", expanded=False):
+        st.caption("这里的字体与布局是全片出片用的底层样式；评论输入框工具列里改的是单个片段的覆盖。")
+        setting_area = st.selectbox(
+            "要修改的区域",
+            ["intro", "content"],
+            key="oped_style_area",
+            help="intro 为片头／片尾，content 为谱面确认片段",
+            format_func=lambda x: "片头 / 片尾（intro）" if x == "intro" else "曲目评论（content）",
+        )
+        try:
+            style_config = config['styleConfig'][setting_area]
+            layout_config = config['layoutConfig'][setting_area]
+        except (KeyError, TypeError):
+            st.warning("样式配置缺少 intro / content 结构，请到「视频样式编辑器」重新保存一次。", icon="⚠️")
+            return
+
+        st.markdown("**文本样式**")
+        f_col1, f_col2 = st.columns([1.4, 0.9], vertical_alignment="bottom")
+        with f_col1:
+            font_options = sorted(os.listdir(font_path))
+            saved_font = style_config.get('font')
+            font_index = font_options.index(saved_font) if saved_font in font_options else 0
+            new_font = st.selectbox("字体", font_options, index=font_index, key=f"oped_style_font_{setting_area}")
+            style_config['font'] = new_font
+        with f_col2:
+            new_font_size = st.number_input(
+                "字体大小", min_value=1, step=1,
+                value=int(style_config.get("size", 34)),
+                key=f"oped_style_size_{setting_area}",
+            )
+            style_config['size'] = int(new_font_size)
+
+        cur_color = style_config.get("color") or [255, 255, 255]
+        hex_color = "#{:02x}{:02x}{:02x}".format(*[max(0, min(255, int(v))) for v in cur_color])
+        new_color = st.color_picker("文本颜色", hex_color, key=f"oped_style_color_{setting_area}")
+        style_config['color'] = [int(new_color[1:3], 16), int(new_color[3:5], 16), int(new_color[5:7], 16)]
+
+        stroke_settings = style_config.setdefault('stroke', {"enable": False, "color": [0, 0, 0], "width": 2})
+        st.markdown("**描边**")
+        s_col1, s_col2, s_col3 = st.columns(3, vertical_alignment="bottom")
+        with s_col1:
+            stroke_settings["enable"] = st.checkbox(
+                "启用描边", value=bool(stroke_settings.get("enable", False)),
+                key=f"oped_style_stroke_on_{setting_area}",
+            )
+        with s_col2:
+            cur_sc = stroke_settings.get("color") or [0, 0, 0]
+            hex_sc = "#{:02x}{:02x}{:02x}".format(*[max(0, min(255, int(v))) for v in cur_sc])
+            new_sc = st.color_picker("描边颜色", hex_sc, key=f"oped_style_stroke_color_{setting_area}")
+            stroke_settings["color"] = [int(new_sc[1:3], 16), int(new_sc[3:5], 16), int(new_sc[5:7], 16)]
+        with s_col3:
+            stroke_settings["width"] = int(st.number_input(
+                "描边线宽", min_value=0, step=1,
+                value=int(stroke_settings.get("width", 2)),
+                help="px（0 则不显示）",
+                key=f"oped_style_stroke_width_{setting_area}",
+            ))
+
+        st.markdown("**文本布局**")
+        l_col1, l_col2 = st.columns(2, vertical_alignment="bottom")
+        with l_col1:
+            layout_config["width"] = int(st.number_input(
+                "宽度(px)", min_value=1, step=1,
+                value=int(layout_config.get("width", 1080)),
+                key=f"oped_layout_width_{setting_area}",
+            ))
+        with l_col2:
+            layout_config["lineSpacing"] = int(st.number_input(
+                "行间距(px)", min_value=1, step=1,
+                value=int(layout_config.get("lineSpacing", 12)),
+                key=f"oped_layout_spacing_{setting_area}",
+            ))
+
+        p_top, p_right, p_bottom, p_left = layout_config.get("padding") or (0, 0, 0, 0)
+        p_col1, p_col2 = st.columns(2, vertical_alignment="bottom")
+        with p_col1:
+            new_top = st.number_input("内边距上(px)", min_value=0, step=1, value=int(p_top), key=f"oped_pad_top_{setting_area}")
+            new_right = st.number_input("内边距右(px)", min_value=0, step=1, value=int(p_right), key=f"oped_pad_right_{setting_area}")
+        with p_col2:
+            new_bottom = st.number_input("内边距下(px)", min_value=0, step=1, value=int(p_bottom), key=f"oped_pad_bottom_{setting_area}")
+            new_left = st.number_input("内边距左(px)", min_value=0, step=1, value=int(p_left), key=f"oped_pad_left_{setting_area}")
+        layout_config["padding"] = (int(new_top), int(new_right), int(new_bottom), int(new_left))
+
+        h_col1, h_col2 = st.columns(2, vertical_alignment="bottom")
+        with h_col1:
+            auto_height = st.checkbox(
+                "自动计算高度", value=bool(layout_config.get("autoHeight", False)),
+                help="若启用，则高度将自动适配内容",
+                key=f"oped_layout_auto_h_{setting_area}",
+            )
+            layout_config["autoHeight"] = auto_height
+        with h_col2:
+            layout_config["height"] = int(st.number_input(
+                "高度(px)", min_value=1, step=1,
+                value=int(layout_config.get("height", 300)),
+                disabled=auto_height,
+                key=f"oped_layout_height_{setting_area}",
+            ))
+
+        align_cfg = layout_config.setdefault('AlignConfig', {"horizontal": "center", "vertical": "center"})
+        a_col1, a_col2 = st.columns(2, vertical_alignment="bottom")
+        with a_col1:
+            cur_h = str(align_cfg.get("horizontal", "center"))
+            align_cfg["horizontal"] = st.selectbox(
+                "水平对齐", ["left", "center", "right"],
+                index=["left", "center", "right"].index(cur_h) if cur_h in ("left", "center", "right") else 1,
+                key=f"oped_align_h_{setting_area}",
+            )
+        with a_col2:
+            cur_v = str(align_cfg.get("vertical", "center"))
+            align_cfg["vertical"] = st.selectbox(
+                "垂直对齐", ["top", "center", "bottom"],
+                index=["top", "center", "bottom"].index(cur_v) if cur_v in ("top", "center", "bottom") else 1,
+                key=f"oped_align_v_{setting_area}",
+            )
+
+        if st.button("保存文本渲染参数", key="oped_style_save", type="primary", width="stretch"):
+            try:
+                save_config(config_file_path, config)
+                st.toast("文本渲染参数已保存！", icon="✅")
+            except Exception as e:
+                st.toast(f"保存失败：{str(e)}", icon="❌")
+                st.error(traceback.format_exc(), icon="❗")
+
+
+@st.fragment
+def _render_comment_image_tools(video_config, video_config_file, style_file, save_paths):
+    """生成评论图 / 图像预览（自 Step 4-2 併入 4-1，可选的预先生成步骤）。"""
+    with st.expander("生成评论图 / 图像预览", expanded=False):
+        st.info(
+            "出片时文字会先「印」成透明文字图再贴到底图；这里可以先一次性印好，出片阶段更省时。"
+            "不按也能出片，只是改到出片时才现印。",
+            icon="ℹ️",
+        )
+        col1, col2 = st.columns(2)
+        main_items = video_config.get('main') or []
+        first_main = main_items[0] if main_items else {}
+        main_preview = (first_main.get('full_image') or '').strip()
+        main_fallback = (first_main.get('main_image') or '').strip()
+        if not main_fallback and first_main.get('clip_id'):
+            main_fallback = os.path.join(
+                save_paths['image_dir'], 'background', f"{first_main['clip_id']}.png"
+            )
+        with col1:
+            if is_artifact_valid(main_preview):
+                st.image(main_preview, caption="Best #1 预览")
+            elif is_artifact_valid(main_fallback):
+                st.warning("未找到带文字的 Best #1 图像，显示无文字版本", icon="⚠️")
+                st.image(main_fallback, caption="Best #1（无文字）预览")
+            else:
+                st.warning("未找到 Best #1 图像，请先生成成绩板底图", icon="⚠️")
+        with col2:
+            intro_preview = ""
+            for seg in (video_config.get('intro') or []) + (video_config.get('ending') or []):
+                candidate = (seg.get('full_image') or '').strip()
+                if is_artifact_valid(candidate):
+                    intro_preview = candidate
+                    break
+            if intro_preview:
+                st.image(intro_preview, caption="片头/尾预览")
+            else:
+                st.warning("未找到片头/尾图像，您是否【作为背景板展示】或【未渲染图像】！", icon="⚠️")
+
+        r_info, r_force, r_btn = st.columns([1.1, 0.7, 0.9], vertical_alignment="center")
+        with r_info:
+            st.caption("【可选】预先生成所需的评论文本图像。")
+        with r_force:
+            force_render = st.checkbox(
+                "强制重新生成", value=False,
+                help="强制重新生成已存在的文件，无论其是否已存在。",
+                key="oped_render_force",
+            )
+        with r_btn:
+            if st.button("生成评论图", key="oped_render_text_btn", width="stretch",
+                         help="如果上方没有文字版图像预览，也请使用此按钮生成"):
+                # 先把当前时间轴/文字状态写盘，生成用的就是画面上这一版
+                _save_all_and_apply(video_config)
+                st.toast("正在生成图像。", icon="⏳")
+                st.session_state.pop('render_error', None)
+                render_all_images(video_config_file, style_file, save_paths, force_render)
+                st.rerun()
 
 
 missing_report = st.session_state.get('vc_missing_report')
@@ -640,9 +839,9 @@ if video_config:
                 _save_all_and_apply(video_config)
                 st.toast("全部时间轴配置已保存！", icon="✅")
         with s_col5:
-            if st.button("下一步 4-2", key="goto_step42", type="tertiary", width="stretch"):
+            if st.button("下一步 生成影片", key="goto_step6", type="tertiary", width="stretch"):
                 _save_all_and_apply(video_config)
-                st.switch_page("st_pages/5_Edit_OpEd_Content.py")
+                st.switch_page("st_pages/6_Compostie_Videos.py")
 
     active_list = video_config.get(sel_sec) or []
     active_item = active_list[sel_idx] if active_list else None
@@ -814,6 +1013,9 @@ if video_config:
                         show_live_preview=False,
                         preview_text=active_text_val,
                     )
+
+                    # 片頭／片尾與全片共用的底層渲染參數（原 Step 4-2 搬入）
+                    _render_oped_style_settings(current_paths.get("custom_style"))
 
             with tab_media:
                 main_items = video_config.get("main") or []
@@ -1368,6 +1570,14 @@ if video_config:
                 st.session_state["sel_text_seg_idx"] = 0
                 st.toast("已从时间轴移除该曲目片段")
                 st.rerun()
+
+# ================= 生成评论图 / 图像预览（原 Step 4-2 搬入） =================
+_render_comment_image_tools(
+    video_config,
+    current_paths.get('video_config'),
+    current_paths.get('custom_style'),
+    current_paths,
+)
 
 # ================= 折叠高级设置 / 迁移 / 危险区域 =================
 with st.expander("高级设置 / 存档迁移 / 危险区域", expanded=False):

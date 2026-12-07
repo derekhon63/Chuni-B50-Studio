@@ -8,6 +8,10 @@ from utils.PageUtils import parse_oped_text_markers
 from utils.Variables import font_path, image_root_path
 from utils.PathUtils import read_global_config, save_config, load_config, get_data_paths, get_user_versions, is_artifact_valid
 
+# 【已併入 Step 4-1】此頁自 2026-12-08 起不再出現在左側導覽：
+# 片頭／片尾的文字、時長、增刪頁在 4-1 時間軸上直接編輯；
+# 「文本渲染參數」與「生成評論圖」也搬進 4-1。檔案保留備查，勿再從導覽加回。
+
 st.header("Step 4-2: 片头/片尾内容编辑")
 
 G_config = read_global_config()

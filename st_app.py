@@ -140,11 +140,6 @@ edit_comment = st.Page("st_pages/4_Edit_Video_Content.py",
                        icon=":material/movie_edit:",
                        visibility="visible" if has_valid_save() else "hidden")
 
-edit_intro_ending = st.Page("st_pages/5_Edit_OpEd_Content.py",
-                            title="编辑开场和结尾",
-                            icon=":material/edit_note:",
-                            visibility="visible" if has_valid_save() else "hidden")
-
 composite = st.Page("st_pages/6_Compostie_Videos.py",
                     title="合成视频",
                     icon=":material/animated_images:",
@@ -155,7 +150,7 @@ nav_dict = {
     "主页 & 存档准备": [homepage, setup],
     "[可选]个性化 & 自定义": [custom_save, custom_style],
     "预生成": [img_gen, download],
-    "内容编辑": [edit_comment, edit_intro_ending],
+    "内容编辑": [edit_comment],
     "最终生成": [composite]
 }
 
