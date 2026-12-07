@@ -120,8 +120,10 @@ def _text_layer_url(item: dict, section: str, style_cfg: Optional[dict]) -> str:
 
 
 def _still_url(item: dict, section: str, style_cfg: Optional[dict]) -> str:
-    key = {"kind": "still", "text": item.get("text") or "", "style": item.get("text_style") or {},
-           "section": section, "no_overlay": bool(item.get("no_overlay")), "cfg": style_cfg or {}}
+    # v2：片頭／片尾的靜態幀改成「背景影片幀＋依設定疊模板」，舊快取是黑底那一版，用版本號作廢。
+    key = {"v": 2, "kind": "still", "text": item.get("text") or "", "style": item.get("text_style") or {},
+           "section": section, "no_overlay": bool(item.get("no_overlay")), "bg_page": bool(item.get("bg_page")),
+           "cfg": style_cfg or {}}
     def _build():
         jpeg, _, _ = compose_program_frame(item, section, style_cfg, item.get("text") or "", max_w=1280)
         return jpeg

@@ -7,7 +7,6 @@ from utils.DataUtils import gen_video_config, get_b50_data, merge_b50_data
 from utils.PageUtils import read_save_meta
 from utils.CommentEditorUI import render_nle_comment_tab, render_nle_style_tab
 from utils.NleTimelineComponent import render_nle_timeline
-from utils.ProgramMonitorComponent import compose_program_frame, render_program_monitor
 from utils.NlePlayerComponent import build_player_payload, render_nle_player
 from utils.TimelineUtils import (
     ensure_oped_sections,
@@ -1397,55 +1396,121 @@ if video_config:
             else:
                 sec_title = "片头" if sel_sec == "intro" else "片尾"
                 apply_oped_markers(active_item)
-                st.markdown(f"**{sec_title} #{sel_idx + 1}**")
+                oped_pages = active_list
+                oped_label = f"{sec_title} #{sel_idx + 1}"
 
-                tab_prog, tab_src = st.tabs([f"Program: {sec_title}合成预览", "Source: 底图原素材"])
-                with tab_prog:
-                    base_jpeg, _, _ = compose_program_frame(active_item, sel_sec, style_cfg, active_text_val)
-                    pm_action = render_program_monitor(
-                        base_jpeg,
-                        active_item.get("overlay_images") or [],
-                        selected_overlay_id=st.session_state.get("selected_overlay_id"),
-                        key="chugen_prog_mon_oped",
+                def _goto_oped(delta: int):
+                    new_i = max(0, min(sel_idx + delta, len(oped_pages) - 1))
+                    if new_i == sel_idx:
+                        return
+                    _save_all_and_apply(video_config)
+                    st.session_state["_nle_nav_pending"] = (sel_sec, new_i)
+                    st.rerun()
+
+                def _set_oped_dur(dur_sec: int):
+                    active_item["duration"] = max(1, int(dur_sec))
+                    _save_all_and_apply(video_config)
+                    st.rerun()
+
+                mh1, mh2, mh3 = st.columns([1.62, 1.3, 0.4], vertical_alignment="center")
+                with mh1:
+                    st.markdown(f"**{oped_label}**")
+                with mh2:
+                    oped_opts = [
+                        f"{sec_title} #{i + 1}（{max(1, int(it.get('duration') or 10))}s）"
+                        for i, it in enumerate(oped_pages)
+                    ]
+                    picked = st.selectbox(
+                        "快速跳转",
+                        range(len(oped_opts)),
+                        index=sel_idx,
+                        format_func=lambda k: oped_opts[k],
+                        key=f"oped_jump_{sel_sec}_{len(oped_opts)}_{sel_idx}",
+                        label_visibility="collapsed",
                     )
-                    if pm_action and pm_action.get("type") == "update_overlay":
-                        tid = pm_action.get("id")
-                        for ov in active_item.get("overlay_images") or []:
-                            if str(ov.get("id")) == str(tid):
-                                ov["x"] = float(pm_action.get("x", ov.get("x", 0.5)))
-                                ov["y"] = float(pm_action.get("y", ov.get("y", 0.5)))
-                                ov["scale"] = float(pm_action.get("scale", ov.get("scale", 0.25)))
-                                break
-                        st.session_state["selected_overlay_id"] = tid
+                    if picked != sel_idx:
                         _save_all_and_apply(video_config)
+                        st.session_state["_nle_nav_pending"] = (sel_sec, picked)
                         st.rerun()
+                with mh3:
+                    with st.popover("⋯", width="stretch", help="时长、新增/删除页"):
+                        st.caption("本页时长（秒）")
+                        cur_dur = max(1, int(active_item.get("duration") or 10))
+                        new_dur = st.number_input(
+                            "时长", min_value=1, max_value=60, value=cur_dur, step=1,
+                            key=f"oped_dur_num_{sel_sec}_{sel_idx}", label_visibility="collapsed",
+                        )
+                        if int(new_dur) != cur_dur:
+                            _set_oped_dur(int(new_dur))
+                        qcols = st.columns(4, gap="small")
+                        for qc, d_sec in zip(qcols, (8, 10, 12, 15)):
+                            with qc:
+                                if st.button(f"{d_sec}s", key=f"oped_qdur_{d_sec}_{sel_sec}_{sel_idx}", width="stretch"):
+                                    _set_oped_dur(d_sec)
+                        if st.button("新增一页", key=f"oped_add_{sel_sec}", width="stretch"):
+                            new_i = add_oped_page(video_config, sel_sec)
+                            _save_all_and_apply(video_config)
+                            st.session_state.editor_selection = (sel_sec, new_i)
+                            st.rerun()
+                        if st.button("删除本页", key=f"oped_del_{sel_sec}", width="stretch",
+                                     disabled=(len(oped_pages) <= 1)):
+                            if len(oped_pages) > 1:
+                                new_i = delete_oped_page(video_config, sel_sec, sel_idx)
+                                _save_all_and_apply(video_config)
+                                st.session_state.editor_selection = (sel_sec, new_i)
+                                st.rerun()
+
+                tab_prog, tab_src = st.tabs([
+                    f"Program: {sec_title}合成预览（与成品一致）",
+                    "Source: 底图原素材",
+                ])
+                with tab_prog:
+                    # 與曲目片段同一套播放器走帶：◀/▶ 換頁、播放整條序列、I/O 設點。
+                    oped_payload = build_player_payload(video_config, sel_sec, sel_idx, style_cfg)
+                    opaction = render_nle_player(oped_payload, key="chugen_nle_player_oped")
+                    if opaction:
+                        oa_type = opaction.get("type")
+                        if oa_type == "select_step":
+                            delta = int(opaction.get("delta") or 0)
+                            if delta:
+                                _goto_oped(delta)
+                        elif oa_type == "sync_clip":
+                            _sync_sec = str(opaction.get("section") or sel_sec)
+                            _sync_idx = int(opaction.get("idx") or 0)
+                            st.session_state["_nle_nav_pending"] = (_sync_sec, _sync_idx)
+                            st.rerun()
+                        elif oa_type == "select_overlay":
+                            st.session_state["selected_overlay_id"] = opaction.get("id")
+                            st.rerun()
+                        elif oa_type == "update_overlay":
+                            tid = opaction.get("id")
+                            for ov in active_item.get("overlay_images") or []:
+                                if str(ov.get("id")) == str(tid):
+                                    ov["x"] = float(opaction.get("x", ov.get("x", 0.5)))
+                                    ov["y"] = float(opaction.get("y", ov.get("y", 0.5)))
+                                    ov["scale"] = float(opaction.get("scale", ov.get("scale", 0.25)))
+                                    break
+                            st.session_state["selected_overlay_id"] = tid
+                            _save_all_and_apply(video_config)
+                            st.rerun()
                 with tab_src:
                     intro_bg = _resolve_intro_bg_path(style_cfg)
                     if intro_bg and not active_item.get("no_overlay"):
                         st.image(intro_bg, caption="IntroBase 底图")
                     else:
-                        st.info("纯背景视频模式（无底图）")
-
-                oped_dur_key = f"nle_oped_dur_{sel_sec}_{sel_idx}"
-                st.session_state.setdefault(oped_dur_key, max(0, min(60, int(active_item.get("duration") or 10))))
-                new_oped_dur = st.slider("时长（秒）", 0, 60, key=oped_dur_key, format="%ds")
-                active_item["duration"] = int(new_oped_dur)
-
-                op1, op2, op3 = st.columns(3)
-                with op1:
-                    if st.button("上页", key="mon_prev_oped", type="tertiary", width="stretch", disabled=(sel_idx == 0)):
+                        st.info("纯背景视频模式（[无底图]）：成品只有背景影片与 BGM。")
+                    # 背景板页＝成品会铺上片头模板底图（不论有没有文字），对应存檔的 bg_page。
+                    cur_bg_page = bool(active_item.get("bg_page"))
+                    new_bg_page = st.checkbox(
+                        "以背景板展示（铺上片头模板底图）",
+                        value=cur_bg_page,
+                        key=f"oped_bgpage_{sel_sec}_{sel_idx}",
+                        help="勾选后，这一页的成品＝背景影片＋片头模板底图（可再叠文字）；不勾则只有填了文字才会叠模板。",
+                    )
+                    if new_bg_page != cur_bg_page:
+                        active_item["bg_page"] = new_bg_page
                         _save_all_and_apply(video_config)
-                        st.session_state.editor_selection = (sel_sec, sel_idx - 1)
                         st.rerun()
-                with op2:
-                    if st.button("下页", key="mon_next_oped", type="tertiary", width="stretch", disabled=(sel_idx >= len(active_list) - 1)):
-                        _save_all_and_apply(video_config)
-                        st.session_state.editor_selection = (sel_sec, sel_idx + 1)
-                        st.rerun()
-                with op3:
-                    if st.button("保存页", key="mon_save_oped", type="tertiary", width="stretch"):
-                        _save_all_and_apply(video_config)
-                        st.toast("介绍页已保存！", icon="✅")
 
     # ================= Zone 3: 底部全宽水平多轨时间轴 =================
     nle_action = render_nle_timeline(

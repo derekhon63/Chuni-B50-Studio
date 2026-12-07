@@ -16,7 +16,7 @@ from utils.PageUtils import parse_oped_text_markers
 from utils.PathUtils import is_artifact_valid
 from utils.SegmentUtils import board_has_transparency
 from utils.TextRenderer import render_text_to_image, resolve_text_style_params
-from utils.Variables import font_path as FONTS_DIR, image_root_path, ui_font_path
+from utils.Variables import font_path as FONTS_DIR, image_root_path, ui_font_path, bgclips_path
 
 _PM_HTML = """
 <div class="pm-shell">
@@ -431,7 +431,44 @@ def compose_program_frame(
             if vid_img is not None:
                 canvas.paste(vid_img, (vid_left, vid_top), vid_img)
     else:
-        if not item.get("no_overlay"):
+        # 片頭／片尾：預覽要跟成品影片的那一幀一致——
+        # 成品 = 背景影片 bg.mp4（出片時調暗）＋（依設定）片頭模板底圖＋文字。
+        # 底圖規則與出片端 ImageUtils 對齊：
+        #   [无底图] → 不疊；背景板頁 → 疊模板；有文字 → 疊模板再由下方文字層疊字；
+        #   沒文字又非背景板 → 出片就是純背景影片，這裡也不疊。
+        bg_clip = os.path.join(bgclips_path, "bg.mp4")
+        if is_artifact_valid(bg_clip):
+            try:
+                fb = extract_video_frame_bytes(bg_clip, 0, mtime=os.path.getmtime(bg_clip))
+                if fb:
+                    with Image.open(BytesIO(fb)) as b_im:
+                        b_rgba = b_im.convert("RGBA")
+                        sc = max(1920 / max(1, b_rgba.width), 1080 / max(1, b_rgba.height))
+                        nw = max(1, int(round(b_rgba.width * sc)))
+                        nh = max(1, int(round(b_rgba.height * sc)))
+                        b_rgba = b_rgba.resize((nw, nh), Image.Resampling.LANCZOS)
+                        try:
+                            darkness = float(cfg.get("darkness") or 0)
+                        except (TypeError, ValueError):
+                            darkness = 0.0
+                        b_rgb = b_rgba.convert("RGB")
+                        if darkness:
+                            # 對齊出片 ffmpeg 的 eq=brightness（-1..1 對應 ±255 的加值）；
+                            # 只調 RGB 三個通道，alpha 不參與，否則會變半透明透出底色。
+                            shift = int(round(darkness * 255))
+                            _ch = b_rgb.split()
+                            b_rgb = Image.merge(
+                                "RGB",
+                                tuple(Image.eval(c, lambda v: max(0, min(255, v + shift))) for c in _ch),
+                            )
+                        canvas.paste(b_rgb, ((1920 - nw) // 2, (1080 - nh) // 2))
+            except Exception:
+                pass
+
+        raw_oped_text, _ = parse_oped_text_markers(text_val or "")
+        oped_has_text = bool(raw_oped_text.strip()) or bool(item.get("overlay_images"))
+        show_board = (not item.get("no_overlay")) and (bool(item.get("bg_page")) or oped_has_text)
+        if show_board:
             raw_theme = str(cfg.get("themes") or "default")
             intro_theme = raw_theme[7:] if raw_theme.startswith("custom_") else raw_theme
             intro_bg = os.path.join(image_root_path, "Base", "intro", intro_theme, "IntroBase.png")
