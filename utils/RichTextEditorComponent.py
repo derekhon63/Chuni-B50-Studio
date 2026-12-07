@@ -116,9 +116,9 @@ _RTE_CSS = """
 .rte-menu {
   position: absolute;
   top: calc(100% + 4px);
-  right: 0;
-  left: auto;
-  z-index: 60;
+  left: 0;
+  right: auto;
+  z-index: 200;
   width: 206px;
   background: #ffffff;
   border: 1px solid var(--rte-border);
@@ -1882,6 +1882,24 @@ export default function (component) {
     host.className = 'rte-shell';
     parentElement.appendChild(host);
     host.__rteState = createEditor(host, setTriggerValue, memKey, memory);
+    // 下拉選單的層級：Streamlit 的欄位容器本身沒有 z-index，工具列選單會被
+    // 後面的兄弟欄位（例如左邊的監視器）蓋住。往上幾層把容器抬成定位元素、
+    // 給一個夠高的 z-index，並確保不被 overflow 裁切。
+    (function raiseStacking(node) {
+      let n = node;
+      for (let level = 0; n && level < 5 && n !== document.body; level += 1) {
+        try {
+          const cs = window.getComputedStyle(n);
+          if (cs.position === 'static') n.style.position = 'relative';
+          const want = 30 - level;
+          if (!n.style.zIndex || Number(n.style.zIndex) < want) n.style.zIndex = String(want);
+          if (cs.overflow !== 'visible') n.style.overflow = 'visible';
+        } catch (err) {
+          /* 單層失敗不影響其他層 */
+        }
+        n = n.parentElement;
+      }
+    })(host);
   }
   host.__rteState.applyData(data);
   return function cleanup() {
