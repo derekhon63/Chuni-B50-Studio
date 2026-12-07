@@ -14,6 +14,7 @@ from utils.TextRenderer import (
     resolve_font_path,
     resolve_text_style_params,
 )
+from utils.RichTextEditorComponent import render_rich_text_editor as _mount_rich_text_editor
 from utils.Variables import font_path as FONTS_DIR, ui_font_path
 
 STYLE_PRESETS = {
@@ -84,18 +85,6 @@ def _cached_render_preview_png(
     return buf.getvalue()
 
 
-def _append_snippet_cb(text_key: str, snippet: str, block_line: bool = False) -> None:
-    cur = str(st.session_state.get(text_key) or "")
-    if block_line:
-        if not cur or cur.endswith("\n"):
-            st.session_state[text_key] = cur + snippet
-        else:
-            st.session_state[text_key] = cur + "\n" + snippet
-    else:
-        sep = "" if (not cur or cur.endswith((" ", "\n", "\t"))) else " "
-        st.session_state[text_key] = cur + sep + snippet
-
-
 def _apply_preset_cb(key_prefix: str, preset: dict, item: dict) -> None:
     st.session_state[f"{key_prefix}_sty_color"] = preset["color"]
     st.session_state[f"{key_prefix}_sty_stroke_en"] = preset["stroke_enable"]
@@ -141,61 +130,36 @@ def _init_style_session(item: dict, key_prefix: str, default_font_size: int) -> 
     return fonts, default_font_name
 
 
-def _render_toolbar(text_key: str, key_prefix: str, default_font_size: int) -> None:
-    # 颜色按钮要容得下「颜色 + 折叠箭头」；以前给 0.62 单位（约 30px），标题被挤成「颜」
-    tb_cols = st.columns([0.52, 0.52, 0.52, 0.52, 0.58, 0.58, 0.52, 0.52, 1.6, 2.8], gap="small")
-    toolbar_specs = [
-        ("B", "**粗体文字**", False, "粗体 **...**"),
-        ("I", "*斜体文字*", False, "斜体 *...*"),
-        ("U", "<u>下划线</u>", False, "下划线 <u>...</u>"),
-        ("S", "~~删除线~~", False, "删除线 ~~...~~"),
-        ("<>", "`高亮标签`", False, "高亮胶囊 `...`"),
-        ("H1", "# 大标题", True, "大标题 # "),
-        ("❞", "> 引用说明", True, "引用区块 > "),
-        ("⫶", "[center] 居中文字", True, "段落居中 [center] "),
-    ]
-    for col, (btn_txt, snippet, is_block, tip) in zip(tb_cols[:8], toolbar_specs):
-        with col:
-            st.button(
-                btn_txt,
-                key=f"{key_prefix}_tb_{btn_txt}",
-                help=tip,
-                type="tertiary",
-                width="stretch",
-                on_click=_append_snippet_cb,
-                args=(text_key, snippet, is_block),
-            )
-    with tb_cols[8]:
-        with st.popover("颜色", type="tertiary", width="stretch", help="插入彩色、背景底色或局部字号标签"):
-            tag_fg = st.color_picker("文字颜色", "#FF6699", key=f"{key_prefix}_tag_fg")
-            tag_bg = st.color_picker("背景底色", "#1E293B", key=f"{key_prefix}_tag_bg")
-            tag_sz = st.slider("局部字号", 16, 60, max(30, default_font_size + 6), key=f"{key_prefix}_tag_sz")
-            tag_sample = st.text_input("标签示例文字", "重点内容", key=f"{key_prefix}_tag_txt")
-            pcol1, pcol2, pcol3 = st.columns(3, gap="small")
-            with pcol1:
-                st.button(
-                    "彩色",
-                    key=f"{key_prefix}_ins_fg",
-                    width="stretch",
-                    on_click=_append_snippet_cb,
-                    args=(text_key, f"<color:{tag_fg}>{tag_sample}</color>", False),
-                )
-            with pcol2:
-                st.button(
-                    "底色",
-                    key=f"{key_prefix}_ins_bg",
-                    width="stretch",
-                    on_click=_append_snippet_cb,
-                    args=(text_key, f"<bg:{tag_bg}>{tag_sample}</bg>", False),
-                )
-            with pcol3:
-                st.button(
-                    "字号",
-                    key=f"{key_prefix}_ins_sz",
-                    width="stretch",
-                    on_click=_append_snippet_cb,
-                    args=(text_key, f"<size:{tag_sz}>{tag_sample}</size>", False),
-                )
+def _render_rich_text_editor(
+    item: dict,
+    text_key: str,
+    label: str,
+    placeholder: str,
+    height: int,
+    help_text: Optional[str],
+    default_font_size: int,
+    initial_text: Optional[str] = None,
+    sync_item: bool = True,
+) -> str:
+    """掛載所見即所得富文本編輯器，並把值同步回 session_state 與 item["text"]。
+
+    簽名/回傳值與舊的 text_area 版本一致（回傳目前文字），呼叫端不需改動。
+    """
+    if text_key not in st.session_state:
+        st.session_state[text_key] = item.get("text", "") if initial_text is None else initial_text
+    text_val = _mount_rich_text_editor(
+        str(st.session_state.get(text_key) or ""),
+        key=text_key,
+        label=label,
+        help_text=help_text,
+        placeholder=placeholder,
+        min_height=height,
+        base_font_size=default_font_size,
+    )
+    st.session_state[text_key] = text_val
+    if sync_item:
+        item["text"] = text_val
+    return text_val
 
 
 def _render_style_controls(
@@ -206,8 +170,9 @@ def _render_style_controls(
 ) -> dict:
     fonts, default_font_name = _init_style_session(item, key_prefix, default_font_size)
 
-    preset_cols = st.columns([0.85] * (len(STYLE_PRESETS) + 1) + [3.6], gap="small")
-    for pcol, (pname, pvals) in zip(preset_cols[:len(STYLE_PRESETS)], STYLE_PRESETS.items()):
+    # ---- 預設樣式 chips：整齊一排（不再留右側空白填充欄）----
+    preset_cols = st.columns(len(STYLE_PRESETS) + 1, gap="small")
+    for pcol, (pname, pvals) in zip(preset_cols[:-1], STYLE_PRESETS.items()):
         with pcol:
             st.button(
                 pname,
@@ -218,7 +183,7 @@ def _render_style_controls(
                 on_click=_apply_preset_cb,
                 args=(key_prefix, pvals, item),
             )
-    with preset_cols[len(STYLE_PRESETS)]:
+    with preset_cols[-1]:
         st.button(
             "重设",
             key=f"{key_prefix}_preset_reset",
@@ -229,14 +194,17 @@ def _render_style_controls(
             args=(key_prefix, item, default_font_size),
         )
 
-    sc1, sc2, sc3, sc4 = st.columns([1.4, 1.0, 0.7, 1.0])
-    with sc1:
+    # ---- 文字 ----
+    st.caption("文字")
+    tc1, tc2 = st.columns([1.55, 1.0], gap="small")
+    with tc1:
         sel_font = st.selectbox("字体", fonts or [default_font_name], key=f"{key_prefix}_sty_font")
-    with sc2:
-        sel_size = st.slider("字号 (px)", 16, 56, key=f"{key_prefix}_sty_size")
-    with sc3:
+    with tc2:
         sel_color = st.color_picker("主文字色", key=f"{key_prefix}_sty_color")
-    with sc4:
+    td1, td2 = st.columns([1.0, 1.62], gap="small")
+    with td1:
+        sel_size = st.slider("字号 (px)", 16, 56, key=f"{key_prefix}_sty_size")
+    with td2:
         sel_align = st.radio(
             "段落对齐",
             ["left", "center", "right"],
@@ -245,7 +213,9 @@ def _render_style_controls(
             key=f"{key_prefix}_sty_align",
         )
 
-    sk1, sk2, sk3, sk4 = st.columns([0.9, 0.8, 1.1, 1.2])
+    # ---- 描边 ----
+    st.caption("描边")
+    sk1, sk2, sk3, sk4 = st.columns([1.02, 0.92, 1.0, 1.0], gap="small")
     with sk1:
         sel_stroke_en = st.checkbox("启用描边", key=f"{key_prefix}_sty_stroke_en")
     with sk2:
@@ -351,20 +321,19 @@ def render_nle_comment_tab(
     sync_item_text: bool = True,
     show_live_preview: bool = True,
 ) -> str:
-    """NLE 检视器分頁1：紧凑型富文本工具栏 + 编辑框 + 可选单图层预览。"""
-    if text_key not in st.session_state:
-        st.session_state[text_key] = item.get("text", "") if initial_text is None else initial_text
+    """NLE 检视器分頁1：内置工具栏的所見即所得富文本编辑框 + 可选单图层预览。"""
     _init_style_session(item, key_prefix, default_font_size)
-    _render_toolbar(text_key, key_prefix, default_font_size)
-    text_val = st.text_area(
+    text_val = _render_rich_text_editor(
+        item,
+        text_key,
         label,
-        key=text_key,
-        placeholder=placeholder,
-        height=height,
-        help=help_text,
+        placeholder,
+        height,
+        help_text,
+        default_font_size,
+        initial_text=initial_text,
+        sync_item=sync_item_text,
     )
-    if sync_item_text:
-        item["text"] = text_val
     if show_live_preview:
         _render_live_preview_block(item, text_val, key_prefix, default_width, default_font_size, "live_prev_c")
     else:
@@ -405,19 +374,16 @@ def render_rich_comment_editor(
     help_text: Optional[str] = None,
     on_apply_all: Optional[Callable[[dict], None]] = None,
 ) -> str:
-    """渲染富文本编辑框、快捷格式工具栏、单片段样式编辑器与自动实时预览。"""
-    if text_key not in st.session_state:
-        st.session_state[text_key] = item.get("text", "")
-
-    _render_toolbar(text_key, key_prefix, default_font_size)
-    text_val = st.text_area(
+    """渲染富文本编辑框、单片段样式编辑器与自动实时预览。"""
+    text_val = _render_rich_text_editor(
+        item,
+        text_key,
         label,
-        key=text_key,
-        placeholder=placeholder,
-        height=height,
-        help=help_text,
+        placeholder,
+        height,
+        help_text,
+        default_font_size,
     )
-    item["text"] = text_val
 
     with st.expander("评论样式编辑器（预设 / 字体 / 字号 / 描边 / 对齐）", expanded=False):
         _render_style_controls(item, key_prefix, default_font_size, on_apply_all=on_apply_all)
