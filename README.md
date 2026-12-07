@@ -164,7 +164,7 @@ flowchart LR
 │   ├── video_crawler.py           # Bilibili / pytubefix / yt-dlp 搜尋與下載器
 │   ├── SegmentUtils.py            # CPU (FFmpeg) 單段生成與濾鏡鏈
 │   └── Quadrants/                 # GPU (Quadrants Vulkan/CUDA) 合成核心與 I/O
-├── docs/                          # 使用指南與工作交接文件（HANDOFF_20261207.md）
+├── docs/                          # 使用指南與工作交接文件（HANDOFF_20261208.md）
 ├── external_scripts/              # CHUNITHM-NET 油猴匯出腳本 (v5.3) 與輔助腳本
 ├── assets/                        # 底圖模板、版本圖標、思源黑體、BGM 與封面快取
 ├── music_datasets/                # 本機三服曲庫、定數歷史表與曲名別名表
