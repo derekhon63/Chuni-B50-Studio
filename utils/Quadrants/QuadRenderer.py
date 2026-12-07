@@ -38,7 +38,7 @@ from utils.PathUtils import is_artifact_valid
 # 算了一遍（info，夹在 ±9.5）并且对 main 干脆写死 0，两条路对同一段素材的音量不一致。
 from utils.SegmentUtils import (MissingClipInputError, resolve_clip_board_image,
                                 resolve_clip_video_path, measure_audio_gain_db,
-                                board_has_transparency)
+                                board_has_transparency, resolve_clip_overlay_timeline)
 
 from . import QuadAccel
 from .QuadAccel import (
@@ -298,20 +298,33 @@ def render_info_segment(
     full_image_path = clip_config.get('full_image') or ''
 
     overlay_image = None
+    default_overlay_path: Optional[str] = None
     if no_overlay:
         print(f"[QuadRenderer] 信息片段 {clip_id}: 无底图，纯背景渲染")
     elif bg_page:
         if full_image_path and is_artifact_valid(full_image_path):
-            overlay_image = _load_layer_or_missing(full_image_path, ctx.resolution)
+            default_overlay_path = os.path.abspath(full_image_path).replace('\\', '/')
             print(f"[QuadRenderer] 信息片段 {clip_id}: 使用默认底板图")
         else:
             print(f"[QuadRenderer] 信息片段 {clip_id}: 默认底板图不存在，跳过")
     else:  # 普通文本页
         if full_image_path and is_artifact_valid(full_image_path):
-            overlay_image = _load_layer_or_missing(full_image_path, ctx.resolution)
+            default_overlay_path = os.path.abspath(full_image_path).replace('\\', '/')
             print(f"[QuadRenderer] 信息片段 {clip_id}: 使用含文字底板")
         else:
             print(f"[QuadRenderer] 信息片段 {clip_id}: 含文字底板不存在，跳过")
+
+    overlay_timeline = (
+        [(0.0, float(duration), None)]
+        if no_overlay
+        else resolve_clip_overlay_timeline(clip_config, default_overlay_path, float(duration))
+    )
+    loaded_overlays: dict = {}
+    for _, _, p in overlay_timeline:
+        if p and p not in loaded_overlays:
+            loaded_overlays[p] = _load_layer_or_missing(p, ctx.resolution)
+    cur_ov_path = overlay_timeline[0][2] if overlay_timeline else None
+    overlay_image = loaded_overlays.get(cur_ov_path) if cur_ov_path else None
 
     print(f"[QuadRenderer] 正在渲染信息片段: {clip_id} (时长: {duration}s)")
 
@@ -385,6 +398,17 @@ def render_info_segment(
             return last_bg_frame
 
         def _composite(idx, frames):
+            nonlocal cur_ov_path
+            if len(overlay_timeline) >= 2:
+                t_sec = idx / max(1, ctx.fps)
+                target_ov = overlay_timeline[-1][2]
+                for s, e, p in overlay_timeline:
+                    if s <= t_sec < e:
+                        target_ov = p
+                        break
+                if target_ov != cur_ov_path:
+                    compositor.update_overlay(loaded_overlays.get(target_ov) if target_ov else None)
+                    cur_ov_path = target_ov
             compositor.update_bg(frames[0])
             out_frame = compositor.composite()
             return _apply_fade(out_frame, idx, total_frames, fade_in_frames, fade_out_frames)
@@ -471,7 +495,13 @@ def render_video_segment(
     _is_full = bool(_full) and overlay_image_path == os.path.abspath(_full).replace('\\', '/')
     print(f"[QuadRenderer] 视频片段 {song_name}: "
           f"使用 {'full_image（已含文字）' if _is_full else 'main_image（纯成绩图）'}")
-    overlay_image = _load_layer_or_missing(overlay_image_path, ctx.resolution)
+    overlay_timeline = resolve_clip_overlay_timeline(clip_config, overlay_image_path, float(duration))
+    loaded_overlays: dict = {}
+    for _, _, p in overlay_timeline:
+        if p and p not in loaded_overlays:
+            loaded_overlays[p] = _load_layer_or_missing(p, ctx.resolution)
+    cur_ov_path = overlay_timeline[0][2]
+    overlay_image = loaded_overlays[cur_ov_path]
 
     print(f"[QuadRenderer] 正在渲染视频片段: {song_name} - {level_label} (时长: {duration}s)")
 
@@ -526,7 +556,7 @@ def render_video_segment(
         placeholder_bg = np.zeros((ctx.resolution[1], ctx.resolution[0], 3), dtype=np.uint8)
 
         # 5. 合成器（main 3 层模式；底图带透明洞时压在影片之上，与 CPU 路径一致）
-        board_above = board_has_transparency(overlay_image_path)
+        board_above = any(board_has_transparency(p) for p in loaded_overlays)
         compositor = FrameCompositor(
             "main", placeholder_bg, darkness, ctx.resolution,
             overlay_image, video_pos,
@@ -585,6 +615,17 @@ def render_video_segment(
             return last_chart_frame
 
         def _composite(idx, frames):
+            nonlocal cur_ov_path
+            if len(overlay_timeline) >= 2:
+                t_sec = idx / max(1, ctx.fps)
+                target_ov = overlay_timeline[-1][2]
+                for s, e, p in overlay_timeline:
+                    if s <= t_sec < e:
+                        target_ov = p
+                        break
+                if target_ov != cur_ov_path and target_ov in loaded_overlays:
+                    compositor.update_score_layer(loaded_overlays[target_ov])
+                    cur_ov_path = target_ov
             bg_frame, chart_frame = frames
             compositor.update_bg(bg_frame)
             out_frame = compositor.composite(chart_frame)

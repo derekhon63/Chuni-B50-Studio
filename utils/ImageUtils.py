@@ -1729,10 +1729,35 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
                 for seg in config_to_update.get(seg_type, []):
                     total += 1
                     file_name = f"{seg['id']}.png"
-                    # 旧存档没有这两个键，直接下标会让整段回写停在 KeyError，
-                    # full_image 全部保持 None
                     bg_page = seg.get('bg_page', False)
                     no_overlay = seg.get('no_overlay', False)
+                    tsegs = seg.get('text_segments')
+
+                    if isinstance(tsegs, list) and len(tsegs) >= 2:
+                        base_id = seg['id']
+                        any_filled = False
+                        for j, tseg in enumerate(tsegs):
+                            sub_raw = tseg.get('text') or ''
+                            sub_clean, _ = parse_oped_text_markers(sub_raw)
+                            sub_has_text = bool(sub_clean.strip()) or bool(seg.get('overlay_images'))
+                            sub_name = f"{base_id}__seg{j}.png"
+                            if no_overlay:
+                                sub_full = ""
+                            elif bg_page and not sub_has_text:
+                                sub_full = intro_bg_path if is_artifact_valid(intro_bg_path) else ""
+                            elif not sub_has_text:
+                                sub_full = ""
+                            else:
+                                cand = os.path.join(fullbg_dir, sub_name)
+                                sub_full = cand if is_artifact_valid(cand) else ""
+                            tseg['full_image'] = sub_full
+                            if sub_full:
+                                any_filled = True
+                        seg['full_image'] = tsegs[0].get('full_image') or ""
+                        if any_filled:
+                            filled += 1
+                        continue
+
                     raw_text = seg.get('text') or ''
                     clean_text, _ = parse_oped_text_markers(raw_text)
                     has_text = bool(clean_text.strip()) or bool(seg.get('overlay_images'))
@@ -1763,6 +1788,21 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
             # 处理 main
             for seg in config_to_update.get('main', []):
                 total += 1
+                tsegs = seg.get('text_segments')
+                if isinstance(tsegs, list) and len(tsegs) >= 2:
+                    base_id = seg['clip_id']
+                    any_filled = False
+                    for j, tseg in enumerate(tsegs):
+                        sub_has_text = bool((tseg.get('text') or '').strip()) or bool(seg.get('overlay_images'))
+                        sub_cand = os.path.join(fullbg_dir, f"{base_id}__seg{j}.png")
+                        tseg['full_image'] = sub_cand if sub_has_text and is_artifact_valid(sub_cand) else ""
+                        if tseg['full_image']:
+                            any_filled = True
+                    seg['full_image'] = tsegs[0].get('full_image') or ""
+                    if any_filled:
+                        filled += 1
+                    continue
+
                 file_name = f"{seg['clip_id']}.png"
                 has_text = bool((seg.get('text') or '').strip()) or bool(seg.get('overlay_images'))
                 candidate = os.path.join(fullbg_dir, file_name)
@@ -1832,82 +1872,106 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
         fullbg_files = []
         skipped_count = 0
         
+        def _render_one_image_item(seg_type, seg, out_file_name, raw_text, params, position_ratio, bg_path, overlay_images):
+            nonlocal skipped_count, manifest_dirty
+            text = raw_text or ''
+            if seg_type in ('intro', 'ending'):
+                text, _ = parse_oped_text_markers(text)
+                if seg.get('no_overlay'):
+                    return
+            if (not text or not text.strip()) and not overlay_images:
+                return
+
+            text_path = os.path.join(text_dir, out_file_name)
+            fullbg_path = os.path.join(fullbg_dir, out_file_name)
+            key = f"{seg_type}:{out_file_name}"
+
+            seg_params = resolve_text_style_params(params, seg.get('text_style'), font_path)
+            clean_text = (text or '').strip()
+            signature = render_signature(
+                seg_type, clean_text, seg_params, position_ratio, bg_path, overlay_images=overlay_images
+            )
+
+            text_ready = (not clean_text) or is_artifact_valid(text_path)
+            if (not force_regen
+                    and manifest.get(key) == signature
+                    and text_ready
+                    and is_artifact_valid(fullbg_path)):
+                skipped_count += 1
+                if clean_text:
+                    text_files.append(text_path)
+                fullbg_files.append(fullbg_path)
+                return
+
+            saved_text_path = None
+            if clean_text:
+                rendered = render_text_to_image(
+                    text=clean_text,
+                    output_path=text_path,
+                    **seg_params
+                )
+                saved_text_path = rendered[1] if isinstance(rendered, tuple) else text_path
+                text_files.append(saved_text_path)
+
+            if is_artifact_valid(bg_path):
+                merge_text_with_background(
+                    saved_text_path,
+                    bg_path,
+                    fullbg_path,
+                    position_ratio,
+                    overlay_images=overlay_images,
+                )
+                fullbg_files.append(fullbg_path)
+                manifest[key] = signature
+                manifest_dirty = True
+            else:
+                if os.path.exists(fullbg_path):
+                    os.remove(fullbg_path)
+                manifest.pop(key, None)
+                manifest_dirty = True
+                label = "背景图" if seg_type == 'main' else "Intro 背景图"
+                st.warning(f"{label}不存在，跳过合并: {out_file_name}", icon="⚠️")
+
         # 遍历渲染
         for segments, seg_type, params in render_configs:
             for seg in segments:
-                text = seg.get('text', '')
                 overlay_images = [
                     ov for ov in (seg.get('overlay_images') or [])
                     if ov.get('path') and is_artifact_valid(ov.get('path'))
                 ]
-                if seg_type in ('intro', 'ending'):
-                    text, _ = parse_oped_text_markers(text)
-                    # [无底图] 页没有可附着文字的底图，跳过文字图生成
-                    if seg.get('no_overlay'):
-                        continue
-                if (not text or not text.strip()) and not overlay_images:
-                    continue
-
-                file_name = f"{seg['clip_id'] if seg_type == 'main' else seg['id']}.png"
-
-                text_path = os.path.join(text_dir, file_name)
-                fullbg_path = os.path.join(fullbg_dir, file_name)
-
-                key = f"{seg_type}:{file_name}"
+                base_id = seg['clip_id'] if seg_type == 'main' else seg['id']
                 if seg_type == 'main':
-                    bg_path = os.path.join(content_bg_dir, file_name)
+                    cand_main_bg = (seg.get('main_image') or '').strip()
+                    bg_path = cand_main_bg if is_artifact_valid(cand_main_bg) else os.path.join(content_bg_dir, f"{base_id}.png")
                     position_ratio = content_position
                 else:
                     bg_path = intro_bg_path
                     position_ratio = intro_position
-                seg_params = resolve_text_style_params(params, seg.get('text_style'), font_path)
-                clean_text = (text or '').strip()
-                signature = render_signature(
-                    seg_type, clean_text, seg_params, position_ratio, bg_path, overlay_images=overlay_images
-                )
 
-                # 跳过条件必须同时满足：产物可用，且文本/样式/位置/底图/贴图都没变。
-                text_ready = (not clean_text) or is_artifact_valid(text_path)
-                if (not force_regen
-                        and manifest.get(key) == signature
-                        and text_ready
-                        and is_artifact_valid(fullbg_path)):
-                    skipped_count += 1
-                    if clean_text:
-                        text_files.append(text_path)
-                    fullbg_files.append(fullbg_path)
-                    continue
-
-                # 生成文字图（仅有前景贴图时跳过文字图渲染）
-                saved_text_path = None
-                if clean_text:
-                    rendered = render_text_to_image(
-                        text=clean_text,
-                        output_path=text_path,
-                        **seg_params
-                    )
-                    saved_text_path = rendered[1] if isinstance(rendered, tuple) else text_path
-                    text_files.append(saved_text_path)
-
-                # 合并背景图与前景贴图；成功才写指纹。
-                if is_artifact_valid(bg_path):
-                    merge_text_with_background(
-                        saved_text_path,
-                        bg_path,
-                        fullbg_path,
-                        position_ratio,
-                        overlay_images=overlay_images,
-                    )
-                    fullbg_files.append(fullbg_path)
-                    manifest[key] = signature
-                    manifest_dirty = True
+                tsegs = seg.get('text_segments')
+                if isinstance(tsegs, list) and len(tsegs) >= 2:
+                    for j, tseg in enumerate(tsegs):
+                        _render_one_image_item(
+                            seg_type,
+                            seg,
+                            f"{base_id}__seg{j}.png",
+                            tseg.get('text', ''),
+                            params,
+                            position_ratio,
+                            bg_path,
+                            overlay_images,
+                        )
                 else:
-                    if os.path.exists(fullbg_path):
-                        os.remove(fullbg_path)
-                    manifest.pop(key, None)
-                    manifest_dirty = True
-                    label = "背景图" if seg_type == 'main' else "Intro 背景图"
-                    st.warning(f"{label}不存在，跳过合并: {file_name}", icon="⚠️")
+                    _render_one_image_item(
+                        seg_type,
+                        seg,
+                        f"{base_id}.png",
+                        seg.get('text', ''),
+                        params,
+                        position_ratio,
+                        bg_path,
+                        overlay_images,
+                    )
         
         # 显示结果：文字图与整图要分别计数，背景缺失时不能报成"各 N 张"
         new_text_count = len(text_files) - skipped_count

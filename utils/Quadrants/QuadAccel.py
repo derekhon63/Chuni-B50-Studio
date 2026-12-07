@@ -813,7 +813,7 @@ class FrameCompositor:
         ov_rgb.from_numpy(rgb_u8)
         ov_mask.from_numpy(mask_f32)
 
-    def update_overlay(self, overlay_image: np.ndarray):
+    def update_overlay(self, overlay_image: Optional[np.ndarray]):
         """更新叠加层（仅 info）。"""
         if self.mode != "info":
             raise RuntimeError("update_overlay 仅支持 info 模式")

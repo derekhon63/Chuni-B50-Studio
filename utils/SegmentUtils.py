@@ -121,6 +121,47 @@ def resolve_clip_board_image(clip_config: dict) -> str:
         "—— 到【生成 Best50 图 / 查看数据】页重新生成图片，再重新生成配置")
 
 
+def resolve_clip_overlay_timeline(
+    clip_config: dict,
+    default_image: Optional[str],
+    duration: float,
+) -> List[Tuple[float, float, Optional[str]]]:
+    """解析片段的多段叠加圖時間軸 [(start_sec, end_sec, image_path), ...]。
+
+    無多段 text_segments（或少於 2 段）時回傳單段覆蓋全時長，保持既有路徑相容。
+    """
+    dur = max(0.01, float(duration or clip_config.get('duration') or 10.0))
+    tsegs = clip_config.get('text_segments')
+    if not isinstance(tsegs, list) or len(tsegs) < 2:
+        return [(0.0, dur, default_image)]
+
+    timeline: List[Tuple[float, float, Optional[str]]] = []
+    for tseg in tsegs:
+        if not isinstance(tseg, dict):
+            continue
+        try:
+            s = max(0.0, min(dur, float(tseg.get('start') or 0.0)))
+            e = max(0.0, min(dur, float(tseg.get('end') or dur)))
+        except (TypeError, ValueError):
+            continue
+        if e <= s:
+            continue
+        cand = (tseg.get('full_image') or '').strip()
+        if cand and is_artifact_valid(cand):
+            img_path: Optional[str] = os.path.abspath(cand).replace('\\', '/')
+        else:
+            img_path = default_image
+        timeline.append((s, e, img_path))
+
+    if not timeline:
+        return [(0.0, dur, default_image)]
+
+    last_s, last_e, last_p = timeline[-1]
+    if last_e < dur:
+        timeline[-1] = (last_s, dur, last_p)
+    return timeline
+
+
 def _digest(payload: Any) -> str:
     return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str)
                         .encode('utf-8')).hexdigest()[:16]
@@ -186,12 +227,25 @@ def clip_render_signature(config: dict, bg_offset: float = 0.0) -> str:
     顺序变化本身会改文件名前缀，不计入这里也不会漏判。两条渲染路必须传同一个累计口径
     （intro→main→ending），否则混用时会互相判废/误复用。
     """
+    tseg_sig = None
+    if isinstance(config.get('text_segments'), list) and len(config['text_segments']) >= 2:
+        tseg_sig = [
+            {
+                'start': ts.get('start'),
+                'end': ts.get('end'),
+                'text': ts.get('text'),
+                'img': _file_stamp(ts.get('full_image')),
+            }
+            for ts in config['text_segments']
+            if isinstance(ts, dict)
+        ]
     return _digest({
         'id': config.get('id'),
         'duration': config.get('duration'),
         'start': config.get('start'),
         'end': config.get('end'),
         'text': config.get('text'),
+        'text_segments': tseg_sig,
         'bg_page': config.get('bg_page'),
         'no_overlay': config.get('no_overlay'),
         'no_sound': config.get('no_sound'),
@@ -706,16 +760,30 @@ class InfoSegmentGenerator(VideoGenerator):
         """构建FFmpeg命令组件（仅用于 info 片段）"""
         duration = clip_config['duration']
         darkness = self.style_config['darkness']
+        overlay_timeline = resolve_clip_overlay_timeline(clip_config, bg_image_path, float(duration))
 
         # 先把基础输入全部排好，回绕用的额外 bg 输入一律追加在它们之后
         # （滤镜里引用的输入索引必须等于该输入在命令行里的位置；
         #   不能用 len(input_args) 推——前面还有 -ss 这类两参数选项会把计数带偏）
         input_args = self._bg_seek_args(bg_video_path, clip_config) + ['-i', bg_video_path]
         bg_idx, n_inputs = 0, 1
-        img_idx = None
-        if bg_image_path:
-            input_args.extend(['-i', bg_image_path])
-            img_idx, n_inputs = n_inputs, n_inputs + 1
+
+        unique_ov_paths: List[str] = []
+        ov_idx_by_path: Dict[str, int] = {}
+        if len(overlay_timeline) >= 2:
+            for _, _, p in overlay_timeline:
+                if p and p not in ov_idx_by_path:
+                    input_args.extend(['-i', p])
+                    ov_idx_by_path[p] = n_inputs
+                    unique_ov_paths.append(p)
+                    n_inputs += 1
+            img_idx = None
+        else:
+            img_idx = None
+            if bg_image_path:
+                input_args.extend(['-i', bg_image_path])
+                img_idx, n_inputs = n_inputs, n_inputs + 1
+
         audio_idx = None
         if bg_audio_path:
             input_args.extend(['-i', bg_audio_path])
@@ -726,10 +794,33 @@ class InfoSegmentGenerator(VideoGenerator):
         # 背景视频处理（跨过 bg.mp4 末尾时自动回到开头续播，见 _bg_chain）
         bg_src = self._bg_chain(filter_parts, input_args, bg_video_path,
                                 bg_idx, clip_config, duration, n_inputs)
-        filter_parts.append(f'[{bg_src}]eq=brightness={darkness}[bg_processed];')
+        filter_parts.append(
+            f'[{bg_src}]scale={self.resolution[0]}:{self.resolution[1]},'
+            f'eq=brightness={darkness}[bg_processed];'
+        )
 
         # 背景图片叠加
-        if bg_image_path:
+        if len(overlay_timeline) >= 2 and unique_ov_paths:
+            for ui, p in enumerate(unique_ov_paths):
+                filter_parts.append(
+                    f'[{ov_idx_by_path[p]}:v]scale={self.resolution[0]}:{self.resolution[1]}[ov_u{ui}];'
+                )
+            path_to_label = {p: f'ov_u{ui}' for ui, p in enumerate(unique_ov_paths)}
+            cur_stream = 'bg_processed'
+            step = 0
+            for k, (s, e, p) in enumerate(overlay_timeline):
+                if not p:
+                    continue
+                is_last = (k == len(overlay_timeline) - 1)
+                cond = f"gte(t,{s:.3f})" if is_last else f"gte(t,{s:.3f})*lt(t,{e:.3f})"
+                next_stream = f'bg_combined_{step}'
+                filter_parts.append(
+                    f"[{cur_stream}][{path_to_label[p]}]overlay=0:0:enable='{cond}'[{next_stream}];"
+                )
+                cur_stream = next_stream
+                step += 1
+            base_stream = cur_stream
+        elif bg_image_path:
             filter_parts.append(
                 f'[bg_processed][{img_idx}:v]overlay=0:0[bg_combined];'
             )
@@ -967,12 +1058,88 @@ class VideoSegmentGenerator(VideoGenerator):
         bg_video_path = os.path.abspath(f"{bgclips_path}/bg.mp4").replace('\\', '/')
         main_image_path = self._get_main_image_path(clip_config)
         video_path = self._get_video_path(clip_config)
+        overlay_timeline = resolve_clip_overlay_timeline(clip_config, main_image_path, float(duration))
+
+        seek_chart = ['-ss', f'{float(start_time):.3f}'] if float(start_time or 0) > 0 else []
+
+        if len(overlay_timeline) >= 2:
+            input_args = self._bg_seek_args(bg_video_path, clip_config) + [
+                '-i', bg_video_path,
+                *seek_chart,
+                '-i', video_path,
+            ]
+            bg_video_idx = 0
+            video_idx = 1
+            n_inputs = 2
+
+            unique_ov_paths: List[str] = []
+            ov_idx_by_path: Dict[str, int] = {}
+            for _, _, p in overlay_timeline:
+                if p and p not in ov_idx_by_path:
+                    input_args.extend(['-i', p])
+                    ov_idx_by_path[p] = n_inputs
+                    unique_ov_paths.append(p)
+                    n_inputs += 1
+
+            filter_parts = []
+            bg_src = self._bg_chain(filter_parts, input_args, bg_video_path,
+                                    bg_video_idx, clip_config, duration, n_inputs)
+            filter_parts.append(
+                f'[{bg_src}]scale={self.resolution[0]}:{self.resolution[1]},'
+                f'eq=brightness={darkness}[bg_processed];'
+            )
+            for ui, p in enumerate(unique_ov_paths):
+                filter_parts.append(
+                    f'[{ov_idx_by_path[p]}:v]scale={self.resolution[0]}:{self.resolution[1]}[ov_u{ui}];'
+                )
+            path_to_label = {p: f'ov_u{ui}' for ui, p in enumerate(unique_ov_paths)}
+
+            def _apply_timed_overlays(stream_in: str, tag_prefix: str) -> str:
+                cur_s = stream_in
+                step = 0
+                for k, (s, e, p) in enumerate(overlay_timeline):
+                    if not p:
+                        continue
+                    is_last = (k == len(overlay_timeline) - 1)
+                    cond = f"gte(t,{s:.3f})" if is_last else f"gte(t,{s:.3f})*lt(t,{e:.3f})"
+                    nxt = f'{tag_prefix}_{step}'
+                    filter_parts.append(
+                        f"[{cur_s}][{path_to_label[p]}]overlay=0:0:enable='{cond}'[{nxt}];"
+                    )
+                    cur_s = nxt
+                    step += 1
+                return cur_s
+
+            board_above = any(board_has_transparency(p) for p in unique_ov_paths)
+            coords = self._get_coordinates()
+            filter_parts.append(
+                f'[{video_idx}:v]fps={self.out_fps},scale=-1:{coords["height"]},'
+                f'trim=duration={duration},'
+                f'setpts=PTS-STARTPTS[overlay_vid];'
+            )
+            if board_above:
+                filter_parts.append(
+                    f'[bg_processed][overlay_vid]overlay={coords["left"]}:{coords["top"]}[final_video];'
+                )
+                final_stream = _apply_timed_overlays('final_video', 'final_video_top')
+            else:
+                base_stream = _apply_timed_overlays('bg_processed', 'bg_img')
+                filter_parts.append(
+                    f'[{base_stream}][overlay_vid]overlay={coords["left"]}:{coords["top"]}[final_video];'
+                )
+                final_stream = 'final_video'
+
+            filter_parts.append(f'[{final_stream}]trim=duration={duration}{self._v_fx}[v_out];')
+            filter_parts.append(
+                f'[{video_idx}:a]atrim=duration={duration},'
+                f'asetpts=PTS-STARTPTS{self._a_fx}[a_out]'
+            )
+            return input_args, ''.join(filter_parts), 'a_out'
 
         # bg 连续循环：按片段在整条视频中的时序偏移起播背景（超出一轮则取模回绕）
         # 谱面那路同样用输入侧 -ss 定位：放在滤镜图里 trim=start=N 会把 0→N 全部
         # 解码再丢掉，实测 10s 片段因此从 9.0s 涨到 31.7s（成本在解码，不在缩放——
         # 只把 scale/trim 换序仍然要 36.5s）
-        seek_chart = ['-ss', f'{float(start_time):.3f}'] if float(start_time or 0) > 0 else []
         input_args = self._bg_seek_args(bg_video_path, clip_config) + [
             '-i', bg_video_path,
             '-i', main_image_path,
