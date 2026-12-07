@@ -336,9 +336,6 @@ def render_nle_comment_tab(
     )
     if show_live_preview:
         _render_live_preview_block(item, text_val, key_prefix, default_width, default_font_size, "live_prev_c")
-    else:
-        with st.expander("单独查看透明文字渲染图层", expanded=False):
-            _render_live_preview_block(item, text_val, key_prefix, default_width, default_font_size, "live_prev_c")
     return text_val
 
 
@@ -356,9 +353,6 @@ def render_nle_style_tab(
     txt = item.get("text", "") if preview_text is None else preview_text
     if show_live_preview:
         _render_live_preview_block(item, txt, key_prefix, default_width, default_font_size, "live_prev_s")
-    else:
-        with st.expander("单独查看透明文字渲染图层", expanded=False):
-            _render_live_preview_block(item, txt, key_prefix, default_width, default_font_size, "live_prev_s")
     return new_style
 
 

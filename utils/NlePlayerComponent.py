@@ -676,6 +676,7 @@ export default function(component) {
     if (playBtn) playBtn.style.display = '';
     if (btnPlayAll) btnPlayAll.textContent = '▶';
     updateScrub();
+    pushPlayhead(true);
   }
 
   function applyClip(i, opts) {
@@ -699,6 +700,7 @@ export default function(component) {
         try { video.currentTime = clamp(target, 0, Math.max(0, (video.duration || target + 1) - 0.05)); } catch (e) {}
         setHud(clip, target);
         updateScrub();
+        pushPlayhead(true);
       };
       if (video.readyState >= 1) seekNow();
       else video.addEventListener('loadedmetadata', seekNow, { once: true });
@@ -707,6 +709,7 @@ export default function(component) {
       setHud(clip, Number(clip.in || 0));
     }
     updateScrub();
+    pushPlayhead(true);
     if (opts.play) startPlayback();
     else stopPlayback(false);
   }
@@ -716,8 +719,28 @@ export default function(component) {
     const t = Number(video.currentTime || 0);
     const inS = Number(clip.in || 0);
     const outS = Number(clip.out || (inS + playDur(clip)));
-    if (t >= inS + 0.05 && t <= outS - 0.1) return t;
-    return inS;
+    // 播放頭在入出點之外時，直接跳到最接近的入／出點再播（使用者要求）
+    if (t < inS) return inS;
+    if (t > outS) return outS;
+    return t;
+  }
+
+  // 通知下方多軌時間軸播放頭位置（同一個 window，component 之間用自訂事件同步）
+  let lastPlayheadPush = 0;
+  function pushPlayhead(force) {
+    const now = performance.now();
+    if (!force && now - lastPlayheadPush < 90) return;
+    lastPlayheadPush = now;
+    const clip = currentClip();
+    if (!clip) return;
+    let t = Number(clip.in || 0);
+    if (isVideoClip(clip) && video.readyState >= 1) t = Number(video.currentTime || 0);
+    else if (!isVideoClip(clip) && S.playing) t = Number(clip.in || 0) + (performance.now() - S.stillStart) / 1000;
+    try {
+      win.dispatchEvent(new CustomEvent('chugen-nle-playhead', {
+        detail: { section: clip.section || 'main', idx: Number(clip.idx ?? 0), t: t },
+      }));
+    } catch (e) {}
   }
 
   function tick() {
@@ -736,6 +759,7 @@ export default function(component) {
       if (t >= outS - 0.05) { advance(); return; }
       setHud(clip, Math.max(inS, t));
       updateScrub();
+      pushPlayhead(false);
     }
     S.raf = requestAnimationFrame(tick);
   }
@@ -783,10 +807,35 @@ export default function(component) {
     else video.addEventListener('canplay', kick, { once: true });
   }
 
-  function togglePlayback(mode) {
-    if (S.playing) { stopPlayback(true); return; }
+  function beginPlayback(mode) {
+    const clip = currentClip();
+    if (!clip) return;
+    if (isVideoClip(clip)) {
+      const t = Number(video.currentTime || 0);
+      const inS = Number(clip.in || 0);
+      const outS = Number(clip.out || (inS + playDur(clip)));
+      // 播放頭在入出點之外：先貼到最接近的入／出點；貼到出點就不再啟動本段播放，
+      // 但如果是「全序列」模式，出點之後自然要接下一段（PR 的連播手感）。
+      if (t > outS - 0.05) {
+        seekLocal(outS);
+        stopPlayback(false);
+        if (mode === 'sequence' && S.cur < clips.length - 1) {
+          S.mode = 'sequence';
+          applyClip(S.cur + 1, { play: true });
+          return;
+        }
+        setTip('播放头在出点之外，已跳到出点');
+        return;
+      }
+      if (t < inS - 0.05) seekLocal(inS);
+    }
     S.mode = mode || 'clip';
     startPlayback();
+  }
+
+  function togglePlayback(mode) {
+    if (S.playing) { stopPlayback(true); return; }
+    beginPlayback(mode || 'clip');
   }
 
   // ---- 播放條：只作用在「當前這段影片」上，點擊/拖曳＝跳轉，不改入出點 ----
@@ -846,8 +895,13 @@ export default function(component) {
   if (btnNext) btnNext.onclick = (e) => { e.stopPropagation(); stopPlayback(true); emit({ type: 'select_step', delta: 1 }); };
   if (btnIn) btnIn.onclick = (e) => { e.stopPropagation(); setMark('in'); };
   if (btnOut) btnOut.onclick = (e) => { e.stopPropagation(); setMark('out'); };
-  video.onclick = () => { if (S.playing) stopPlayback(true); };
-  stage.onclick = (e) => { if (e.target === stage || e.target === board || e.target === textImg || e.target === still) { if (S.playing) stopPlayback(true); } };
+  // 點監視器畫面＝播放／暫停「這一段」；貼圖圖層的點擊不算
+  stage.onclick = (e) => {
+    const t = e.target;
+    if (t && t.closest && t.closest('.pl-ov')) return;
+    if (S.playing) stopPlayback(true);
+    else togglePlayback('clip');
+  };
 
   function bindKeys() {
     // 這支 handler 每次重跑都重新指派：keydown 監聽只掛一次，但呼叫到的必須是「當輪」的
@@ -863,7 +917,8 @@ export default function(component) {
         return n.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       });
       if (isTyping) return;
-      if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); togglePlayback(S.playing ? S.mode : 'clip'); }
+      // 空白鍵＝照最下面那條多軌時間軸連續播放（PR 式）；監視器上的 ▶ 才是只播本段
+      if (e.code === 'Space' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); togglePlayback(S.playing ? S.mode : 'sequence'); }
       else if (e.code === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); stopPlayback(true); emit({ type: 'select_step', delta: 1 }); }
       else if (e.code === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); stopPlayback(true); emit({ type: 'select_step', delta: -1 }); }
       else if (e.code === 'KeyI') { e.preventDefault(); e.stopPropagation(); setMark('in'); }
@@ -886,6 +941,7 @@ export default function(component) {
     renderLayers(clip);
     setHud(clip, clipTime());
     updateScrub();
+    pushPlayhead(true);
     if (S.playing && !S.raf) S.raf = requestAnimationFrame(tick);
   }
 

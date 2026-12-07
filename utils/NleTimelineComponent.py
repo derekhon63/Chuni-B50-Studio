@@ -545,6 +545,7 @@ export default function(component) {
       `;
     }).join('');
 
+    window.__chugenNleLayout = { items: positioned, hdr: HDR_W, pad: LANE_PAD, gap: GAP, totalSec: totalSec };
     stage.style.width = `${totalStageWidth}px`;
     stage.innerHTML = `
       <div class="nle-playhead" id="nle-playhead" style="left:${playheadX}px"></div>
@@ -582,9 +583,10 @@ export default function(component) {
       }
     }
 
+    applyLivePlayhead();
+
     // 1. 點擊時間標尺跳轉或設定當前片段切點
-    const ruler = stage.querySelector('#nle-ruler');
-    if (ruler) {
+    const ruler = stage.querySelector('#nle-ruler');    if (ruler) {
       ruler.onclick = (e) => {
         const rect = ruler.getBoundingClientRect();
         const clickX = Math.max(0, e.clientX - rect.left);
@@ -720,6 +722,51 @@ export default function(component) {
       };
     });
   }
+
+  // 播放器（Program 監視器）會用 window 自訂事件把播放頭位置送過來；
+  // 這裡只重畫 #nle-playhead 與時碼，不重繪整條時間軸。
+  function applyLivePlayhead() {
+    clearTimeout(window.__chugenNlePhTimer);
+    window.__chugenNlePhTimer = setTimeout(() => {
+      const layout = window.__chugenNleLayout;
+      const ph = stage.querySelector('#nle-playhead');
+      if (!layout || !ph) return;
+      const live = window.__chugenNlePlayhead;
+      let x = null;
+      let sec = null;
+      if (live) {
+        const it = layout.items.find((i) => i.section === live.section && i.idx === live.idx);
+        if (it) {
+          let frac;
+          if (it.section === 'main' && Number.isFinite(Number(it.start)) && Number.isFinite(Number(it.end))) {
+            const inS = Number(it.start);
+            const span = Math.max(0.1, Number(it.end) - inS);
+            frac = (Number(live.t) - inS) / span;
+          } else {
+            frac = Number(live.t) / Math.max(0.1, it.dur);
+          }
+          const f = Math.max(0, Math.min(1, frac || 0));
+          x = layout.hdr + layout.pad + it.startX + f * it.w;
+          sec = it.startSec + f * it.dur;
+        }
+      }
+      if (x === null) {
+        const sel = layout.items.find((i) => i.isSel);
+        if (!sel) return;
+        x = layout.hdr + layout.pad + sel.startX;
+        sec = sel.startSec;
+      }
+      ph.style.left = `${x}px`;
+      if (tcEl) tcEl.textContent = `${fmtTime(sec)} / ${fmtTime(totalSec)}`;
+    }, 16);
+  }
+
+  window.addEventListener('chugen-nle-playhead', (ev) => {
+    const d = ev && ev.detail;
+    if (!d) return;
+    window.__chugenNlePlayhead = { section: d.section || 'main', idx: Number(d.idx || 0), t: Number(d.t || 0) };
+    applyLivePlayhead();
+  });
 
   zoomInput.oninput = () => renderTimeline();
   viewport.onscroll = () => { prefs.scrollLeft = viewport.scrollLeft; };
