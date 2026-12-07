@@ -1,0 +1,108 @@
+{
+    "themes": "ra16",
+    "darkness": -0.25,
+    "position": {
+        "image": {
+            "frame": [0, 0],
+            "level": {
+                "integer": [0, 0],
+                "current": [356, 992],
+                "next": [0, 0]
+            },
+            "score": [1653, 900],
+            "rating": [1653, 1032],
+            "combo": [0, 0],
+            "chain": [0, 0],
+            "title": [368, 910],
+            "artist": [0, 0],
+            "bestNum": [180, 1001],
+            "playCount": {
+                "base": [1174, 818],
+                "text": [1359, 847]
+            }
+        },
+        "video": {
+            "height": 760,
+            "intro": [0.155, 0.09],
+            "overlay": [0.013021, 0.022222],
+            "content": [0.743229, 0.05]
+        }
+    },
+    "styleConfig": {
+        "intro": {
+            "font": "SOURCEHANSANSSC-BOLD.OTF",
+            "size": 44,
+            "color": [50, 52, 68],
+            "stroke": {
+                "enable": false,
+                "color": [0, 0, 0],
+                "width": 0
+            }
+        },
+        "content": {
+            "font": "SOURCEHANSANSSC-BOLD.OTF",
+            "size": 40,
+            "color": [50, 52, 68],
+            "stroke": {
+                "enable": false,
+                "color": [0, 0, 0],
+                "width": 0
+            }
+        }
+    },
+    "layoutConfig": {
+        "intro": {
+            "width": 1080,
+            "height": 620,
+            "padding": [0, 0, 0, 0],
+            "lineSpacing": 14,
+            "AlignConfig": {
+                "horizontal": "left",
+                "vertical": "top"
+            },
+            "autoHeight": true
+        },
+        "content": {
+            "width": 445,
+            "height": 700,
+            "padding": [0, 0, 24, 0],
+            "lineSpacing": 28,
+            "AlignConfig": {
+                "horizontal": "left",
+                "vertical": "top"
+            },
+            "autoHeight": true
+        }
+    },
+    "size": {
+        "level": 60,
+        "title": 60,
+        "artist": 36,
+        "bestNum": 200,
+        "playCount": 30
+    },
+    "color": {
+        "level": {
+            "integer": [255, 255, 255],
+            "current": [227, 84, 84],
+            "next": [227, 84, 84]
+        },
+        "title": [50, 52, 68],
+        "artist": [50, 52, 68],
+        "bestNum": [50, 52, 68],
+        "playCount": [50, 52, 68]
+    },
+    "maxWidth": {
+        "title": 980,
+        "artist": 420,
+        "bestNum": 300,
+        "playCount": 2000
+    },
+    "align": {
+        "level": "left",
+        "title": "left",
+        "artist": "left",
+        "bestNum": "center",
+        "playCount": "right"
+    }
+}

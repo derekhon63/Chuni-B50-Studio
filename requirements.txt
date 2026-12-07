@@ -1,0 +1,43 @@
+httplib2>=0.22.0
+requests>=2.31.0
+pysocks>=1.7.1
+moviepy>=2.2.1
+numpy>=1.18.1
+imageio>=2.36.0
+decorator>=4.3.0
+tqdm>=4.0.0
+Pillow>=11.0.0,<12.0.0
+pytubefix>=8.5.0
+pyyaml>=6.0.1
+bilibili-api-python~=17.4.2
+# 这两个是 bilibili-api / httpx 的传递依赖，不写就任其漂移：aiohttp 3.13 起会直接取
+# yarl.URL.host_port_subcomponent（yarl 1.11 没有该属性），装成 3.13 + yarl 1.11 时
+# B 站凭证校验以 AttributeError 崩掉整页。下限按 aiohttp 3.13 的声明写死。
+aiohttp>=3.13,<4.0
+yarl>=1.17,<2.0
+# B 站的 nav/凭证校验响应是 Content-Encoding: br。aiohttp 3.13 调
+# Decompressor.decompress/process(data, max_length)（其 speedups 声明即 Brotli>=1.2），
+# 而 python-brotli 1.1.0 的 process() 只收一个参数，TypeError 被 aiohttp 改写成
+# "Can not decode content-encoding: br"，看起来像网络问题。
+Brotli>=1.2,<2
+flask>=3.1.0
+streamlit>=1.55.0
+pandas>=2.0,<3
+lxml>=5.3.0
+streamlit_sortables>=0.3.1
+streamlit_searchbox>=0.1.24
+httpx>=0.24,<1.0
+opencv-python>=4.8.0
+jieba>=0.42.1
+pilmoji>=2.0.5
+# TextRenderer._has_emoji 直接 import emoji（pilmoji 的传递依赖，但代码有直接导入就必须显式声明，
+# 否则 check_deps 打包门禁不过；2.15 起 emoji_list 可用）。
+emoji>=2.15,<3
+pyperclip>=1.11.0
+quadrants==1.3.3
+# quadrants 的传递依赖：随包 runtime 曾被裁到只剩 5/7 件，缺这两件时 `import quadrants` 直接
+# ModuleNotFoundError，GPU 路整条静默回退 CPU（实测 pip check 报的就是这两条）。显式钉住，
+# 免得下次裁剪又把它们裁掉。
+pydantic>=2,<3
+cffi>=1.16
+qrcode>=8.2
