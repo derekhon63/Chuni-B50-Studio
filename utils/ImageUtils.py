@@ -725,10 +725,52 @@ def _mmj_number(draw, text, center_x, baseline, size, color, font_file, group_ga
 
 
 MMJ_JACKET_CDN = "https://assets2.lxns.net/chunithm/jacket/{song_id}.png"
+MMJ_SEGA_JP_JACKET_CDN = "https://new.chunithm-net.com/chuni-mobile/html/mobile/img/{img}.jpg"
+MMJ_SEGA_INT_JACKET_CDN = "https://chunithm-net-eng.com/mobile/img/{img}.jpg"
+
+_CHUNIREC_IMG_CACHE = None
 
 
-def _mmj_fetch_jacket(song_id, dest_path):
-    """从落雪公共资源 CDN 取一张曲绘并存到本地缓存。
+def _resolve_chunirec_jacket_hash(song_id, song_name=None):
+    """从 jp_songs_info.json 查找官方曲绘哈希 meta.img（供日/国际服新歌兜底抓取）。"""
+    global _CHUNIREC_IMG_CACHE
+    if _CHUNIREC_IMG_CACHE is None:
+        import unicodedata
+        by_idx = {}
+        by_title = {}
+        try:
+            jp_path = os.path.join("music_datasets", "jp_songs_info.json")
+            if os.path.exists(jp_path):
+                with open(jp_path, encoding="utf-8") as f:
+                    for song in json.load(f) or []:
+                        meta = song.get("meta") or {}
+                        img = str(meta.get("img") or "").strip()
+                        if not img:
+                            continue
+                        idx = str(meta.get("idx") or "").strip()
+                        title = str(meta.get("title") or "").strip()
+                        if idx:
+                            by_idx[idx] = img
+                        if title:
+                            by_title[title] = img
+                            by_title[unicodedata.normalize("NFKC", title).strip().lower()] = img
+        except Exception:
+            pass
+        _CHUNIREC_IMG_CACHE = (by_idx, by_title)
+
+    by_idx, by_title = _CHUNIREC_IMG_CACHE
+    sid = str(song_id or "").strip()
+    if sid and sid in by_idx:
+        return by_idx[sid]
+    if song_name:
+        import unicodedata
+        t = str(song_name).strip()
+        return by_title.get(t) or by_title.get(unicodedata.normalize("NFKC", t).strip().lower())
+    return None
+
+
+def _mmj_fetch_jacket(song_id, dest_path, song_name=None):
+    """从落雪公共资源 CDN 抓曲绘，缺失（如外服/Mate 新曲）时兜底官方 CHUNITHM-NET 图床。
 
     取不到就返回 False——出图不能因为网络挂掉而整批失败，白框照画。
     失败过会留一个 .missing 标记，同一首歌不在每次出图时重复请求。
@@ -738,29 +780,45 @@ def _mmj_fetch_jacket(song_id, dest_path):
         return False
     if not song_id:
         return False
-    try:
-        import urllib.request
-        req = urllib.request.Request(
-            MMJ_JACKET_CDN.format(song_id=song_id),
-            headers={"User-Agent": "chu-gen-videob30/mmj"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = resp.read()
-        if len(data) < 2000:
-            raise ValueError("too small")
-        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-        tmp = dest_path + ".part"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, dest_path)
-        return True
-    except Exception as exc:
+
+    candidates = [MMJ_JACKET_CDN.format(song_id=song_id)]
+    img_hash = _resolve_chunirec_jacket_hash(song_id, song_name=song_name)
+    if img_hash:
+        candidates.append(MMJ_SEGA_JP_JACKET_CDN.format(img=img_hash))
+        candidates.append(MMJ_SEGA_INT_JACKET_CDN.format(img=img_hash))
+
+    import io
+    import urllib.request
+    last_exc = None
+    for url in candidates:
         try:
-            os.makedirs(os.path.dirname(marker), exist_ok=True)
-            with open(marker, "w", encoding="utf-8") as f:
-                f.write(str(exc))
-        except OSError:
-            pass
-        return False
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) chu-gen-videob30/mmj"},
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = resp.read()
+            if len(data) < 2000:
+                raise ValueError("too small")
+            with Image.open(io.BytesIO(data)) as im:
+                rgba = im.convert("RGBA")
+                _save_png_atomic(rgba, dest_path)
+            if os.path.exists(marker):
+                try:
+                    os.remove(marker)
+                except OSError:
+                    pass
+            return True
+        except Exception as exc:
+            last_exc = exc
+
+    try:
+        os.makedirs(os.path.dirname(marker), exist_ok=True)
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write(str(last_exc))
+    except OSError:
+        pass
+    return False
 
 def _render_mmj_board(record_detail, style_config):
     """mmj 平面版：底圖已含所有裝飾與小標，程式只疊數字與曲目資料。"""
@@ -979,12 +1037,12 @@ def _render_mmj_board(record_detail, style_config):
         if is_artifact_valid(cand):
             jacket = cand
             break
-    # 本地没有就去落雪公共 CDN 抓一次并缓存；关掉 autoJacket 就不联网
+    # 本地没有就去落雪公共 CDN（兜底官方 CHUNITHM-NET）抓一次并缓存；关掉 autoJacket 就不联网
     if not jacket and style_config.get("autoJacket", True):
         sid = record_detail.get('id')
         if sid not in (None, ""):
             cand = os.path.join(jacket_dir, f"{sid}.png")
-            if _mmj_fetch_jacket(sid, cand) and is_artifact_valid(cand):
+            if _mmj_fetch_jacket(sid, cand, song_name=record_detail.get('song_name')) and is_artifact_valid(cand):
                 jacket = cand
     if jacket:
         with Image.open(jacket) as jk:
