@@ -1416,7 +1416,13 @@ class TextRenderer:
                         x = self.layout.width - self.layout.padding[1] - line_width
                     
                     # 垂直对齐
-                    y = current_y
+                    # 与 _draw_simple 同理：行高是字形高度，但 pilmoji 的 y 是 ascender，
+                    # 要扣掉该行 bbox 的顶部偏移，否则单行短文本会被裁掉上半截。
+                    try:
+                        _bbox = self.font.getbbox(line)
+                        y = current_y - _bbox[1]
+                    except Exception:
+                        y = current_y
                     
                     # 绘制描边（如果启用）
                     if self.style.stroke_color and self.style.stroke_width > 0:
@@ -1475,7 +1481,10 @@ class TextRenderer:
                                  self.style.stroke_color, self.style.stroke_width)
             
             # 绘制文字
-            draw.text((x, y), line, font=self.font, fill=color)
+            # anchor="lt" 必要：行高是用 font.getbbox 的字形高度算的，而 PIL 预设
+            # 以 ascender 为 y，字形顶部会往下偏移 bbox[1]，单行短文本（数字、
+            # 大写英文）就会被画到图外，只剩下半截——看起来像字被「翻转」。
+            draw.text((x, y), line, font=self.font, fill=color, anchor="lt")
             
             current_y += line_height + self.layout.line_spacing
     
@@ -1487,7 +1496,8 @@ class TextRenderer:
         for angle in range(0, 360, 45):
             dx = stroke_width * math.cos(math.radians(angle))
             dy = stroke_width * math.sin(math.radians(angle))
-            draw.text((x + dx, y + dy), text, font=font, fill=color)
+            # 与正文一致用左上角对齐，否则描边会跟字错位
+            draw.text((x + dx, y + dy), text, font=font, fill=color, anchor="lt")
     
     def _parse_color(self, color: str) -> Tuple[int, int, int, int]:
         """解析颜色字符串"""
