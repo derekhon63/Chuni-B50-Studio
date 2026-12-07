@@ -654,6 +654,41 @@ if os.path.exists(custom_dir):
             tab_video, tab_audio = st.tabs(["背景视频", "背景音乐"])
             # 添加悬停效果CSS（和上面共用）
             with tab_video:
+                # mmj 的片头背景是「背景图片」（Base/intro/mmj/Background.png），不是默认的 bg.mp4。
+                # 先显示/允许替换这张图，再往下才是全片共用的背景视频。
+                if themes in ("mmj", "custom_mmj"):
+                    _mmj_bg_dir = os.path.join(image_root_path, "Base/intro", "mmj")
+                    _mmj_bg_path = os.path.join(_mmj_bg_dir, "Background.png")
+                    _mmj_bg_bak = os.path.join(_mmj_bg_dir, "Background_bak.png")
+                    st.info("mmj 的片头背景是**背景图片**，不是默认背景视频；当前使用的是下面这张。", icon="ℹ️")
+                    if os.path.exists(_mmj_bg_path):
+                        st.image(_mmj_bg_path, caption="背景图预览窗（mmj 片头）", width=520)
+                        st.caption(f"当前背景图：Background.png ({os.path.getsize(_mmj_bg_path) / 1024 / 1024:.2f} MB)")
+                    else:
+                        st.warning("未找到 Background.png（mmj 片头背景图）。", icon="⚠️")
+                    _mmj_bg_new = st.file_uploader(
+                        "上传新的背景图（.png，替换 mmj 片头背景）",
+                        type=["png"], key="mmj_bg_img_upload",
+                        help="替换 assets/images/Base/intro/mmj/Background.png；原图会备份成 Background_bak.png",
+                    )
+                    if _mmj_bg_new is not None:
+                        if st.button("确认替换背景图", type="primary", key="mmj_bg_img_confirm", width="stretch"):
+                            try:
+                                if os.path.exists(_mmj_bg_path) and not os.path.exists(_mmj_bg_bak):
+                                    shutil.copy2(_mmj_bg_path, _mmj_bg_bak)
+                                with open(_mmj_bg_path, "wb") as _mmj_f:
+                                    _mmj_f.write(_mmj_bg_new.getbuffer())
+                                # 背景影片是從這張圖快取出來的，換圖就清掉讓它重生
+                                _cached_intro_bg = os.path.join(bgclips_path, "bg_intro_mmj.mp4")
+                                if os.path.exists(_cached_intro_bg):
+                                    os.remove(_cached_intro_bg)
+                                st.success("已更新 mmj 背景图；背景影片快取已清除，出片时会依新图重生。", icon="✅")
+                                st.rerun()
+                            except Exception as _mmj_exc:
+                                st.error(f"替换失败：{_mmj_exc}", icon="❌")
+                    st.divider()
+                    st.caption("以下是全片共用的背景视频（曲目片段／其他模板用得到）：")
+
                 st.info("上传视频背景素材（.mp4，分辨率推荐 1080p）", icon="ℹ️")
                 st.warning("请不要上传过长过大的文件（> 1min | > 10MB），否则会导致生成时因内存不足直接失败", icon="⚠️")
                 
