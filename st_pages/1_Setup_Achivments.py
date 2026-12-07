@@ -867,492 +867,495 @@ st.divider()
 if st.session_state.get('config_saved', False):
     st_init_cache_pathes()
 
-    st.write("b50 存档读取 / 编辑")
-    versions = get_user_versions(username)
-    save_labels = {v: _save_version_label(username, v) for v in versions}
-    if versions:
-        with st.container(border=True):
-            st.info(f"新存档可能无法立刻显示，单击其他存档即可刷新。", icon="ℹ️")
-            selected_save_id = st.selectbox(
-                "选择一份已保存的存档",
-                versions,
-                format_func=lambda x: save_labels.get(x) or str(x)
-            )
-            col1, col2, col3 = st.columns(3, gap="small")
-            with col1:
-                if st.button("加载此存档", width='stretch'):
-                    if selected_save_id:
-                        st.session_state.save_id = selected_save_id
-                        if load_user_info(username):
-                            st.toast("已加载您的存档。", icon="✅")
-                        else:
-                            st.warning("存档加载成功，但未找到用户信息。", icon="⚠️")
-                        st.session_state.data_updated_step1 = True
-                        st.session_state.config_saved = True
-                        time.sleep(1)
-                        st.rerun()
-                    else:
-                        st.error("未指定有效的存档路径！", icon="❌")
-            with col2:
-                version_dir = get_user_version_dir(username, selected_save_id)
-                if st.button("打开文件夹", help=version_dir, width='stretch'):
-                    if os.path.exists(version_dir):
-                        absolute_path = os.path.abspath(version_dir)
-                    else:
-                        absolute_path = os.path.abspath(os.path.dirname(version_dir))
-                    open_file_explorer(absolute_path)
-            with col3:
-                if st.button("删除存档", width='stretch'):
-                    delete_save_data(username, selected_save_id)
-
-    else:
-        st.warning(f"{username} 还没有历史存档，请从下方获取新的 Best30 数据。", icon="⚠️")
-
-    st.divider()
-    st.write(f"新建 / 获取 b50 数据")
-    st.info("""
-            请先选择您游玩的游戏区服，再按对应方式获取或上传 Best50 成绩创建存档：
-            - 【国服】：使用【水鱼】或【落雪】查分器获取（官方 OAuth 接口，需先授权账号，无需用户名或好友码）
-            - 【国际服 / 日服】：上传从 CHUNITHM-NET 导出的 JSON 成绩文件建档
-            """, icon="ℹ️")
-    with st.container(border=True):
-        metadata_status = music_data_state()["core_ready"]
-        if not metadata_status:
-            st.error("""
-                    谱面数据尚未就绪。程序启动时已在后台自动补齐，稍等片刻后刷新本页即可；
-                    长时间未就绪通常是网络不通，请联网后重新打开。
-                    - 生成器任何操作**均基于此数据完成**，您*必须*要有这份数据后才能继续
-                    """, icon="❗")
-
-        REGION_OPTIONS = {"CN": "国服（CN）", "INT": "国际服（INT）", "JP": "日服（JP）", "OTHER": "其他（上传 CSV / 手填）"}
-        selected_region = st.radio(
-            "请先选择游戏区服",
-            options=list(REGION_OPTIONS.keys()),
-            index=None,
-            horizontal=True,
-            format_func=lambda k: REGION_OPTIONS[k],
-            key="setup_selected_region",
-            disabled=not metadata_status,
-            help="选择区服后才会显示对应的成绩获取/上传入口；区服会直接写入存档元数据。",
-        )
-
-        if selected_region is None:
-            st.info("请先在上方选择区服（国服 / 国际服 / 日服），再创建 Best50 存档。")
-        elif selected_region == "OTHER":
-            st.subheader("其他 · 上传 CSV / 手填成绩建档", divider="gray")
-            st.info("""
-                    私服／其他来源没有查分器，直接把成绩贴进来建檔。**rating 以日服定数计算**。
-                    - 支持上传 CSV（.csv / .txt），也可以直接贴在下面
-                    - 每行一笔：`曲名或曲ID, 难度, 分数`；难度可省，默认 MASTER
-                    - 难度写 MASTER / EXPERT / ADVANCED / BASIC / ULTIMA，或 M / E / A / B / U
-                    - 曲名写日文原名（例：天使のクローバー），也可以写曲库 ID（例：11450）
-                    - 分数 0–1010000；可再加一栏 `AJ` 或 `FC`
-                    - 第一行如果是标题（曲名／分数…）会自动跳过；逗号、Tab、分号都能当分隔符
-                    """, icon="ℹ️")
-            other_file = st.file_uploader(
-                "上传 CSV", type=["csv", "txt"], key="other_uploader", disabled=not metadata_status
-            )
-            other_manual = st.text_area(
-                "或直接贴上成绩（每行一笔）", height=160, key="other_manual",
-                placeholder="天使のクローバー,MASTER,1009957\n11450,MASTER,1007500,AJ",
-            )
-            other_text = ""
-            if other_file is not None:
-                try:
-                    other_text = other_file.read().decode("utf-8-sig", errors="replace")
-                except Exception as _e:
-                    st.error(f"读取文件失败：{_e}", icon="❌")
-            elif (other_manual or "").strip():
-                other_text = other_manual
-
-            if other_text.strip():
-                other_rows, other_errors = _parse_other_score_rows(other_text)
-                for _msg in other_errors[:8]:
-                    st.warning(_msg, icon="⚠️")
-                st.caption(f"解析到 {len(other_rows)} 笔成绩；没写难度的按 MASTER 处理。")
-
-                if other_rows:
-                    _id_map = _other_song_id_map()
-                    other_records = []
-                    _id_hits = 0
-                    for _r in other_rows:
-                        _t = str(_r.get("title") or "")
-                        if _t.isdigit() and _t in _id_map:
-                            _t = _id_map[_t]
-                            _id_hits += 1
-                        other_records.append({**_r, "title": _t})
-                    if _id_hits:
-                        st.caption(f"其中 {_id_hits} 笔用曲库 ID 对上了曲名。")
-
-                    with st.expander("解析结果预览（前 10 笔）", expanded=False):
-                        st.dataframe(other_records[:10], use_container_width=True, hide_index=True)
-
-                    other_type = st.radio(
-                        "要建立哪种存档", options=["B30 + N20", "只要 B30", "只要 N20"], horizontal=True,
-                        key="other_data_type",
-                        captions=["Best30 + New20", "Only Best30", "Only New20"],
-                        help="CSV 里通常列出的是全部成绩或 Best30，这里决定只取旧曲 B30、只取新曲 N20，还是两者都要。",
-                        disabled=not metadata_status,
-                    )
-                    _type_map = {"B30 + N20": "全都要", "只要 B30": "仅旧曲", "只要 N20": "仅新曲"}
-                    _build_data_type = _type_map.get(other_type, "全都要")
-                    if st.button("解析并创建存档", key="other_build_btn", use_container_width=True,
-                                 disabled=not metadata_status):
-                        try:
-                            _converted = records_to_best_new(other_records, region="JP")
-                            _best = _converted.get("best") or []
-                            _new = _converted.get("new") or []
-                            if not _best and not _new:
-                                st.error("没有任何成绩能算出 rating：曲名/难度对不上曲库，或分数栏没解析到。", icon="❌")
+    _col_left, _col_right = st.columns(2, gap="medium")
+    with _col_left:
+        st.write("b50 存档读取 / 编辑")
+        versions = get_user_versions(username)
+        save_labels = {v: _save_version_label(username, v) for v in versions}
+        if versions:
+            with st.container(border=True):
+                st.info(f"新存档可能无法立刻显示，单击其他存档即可刷新。", icon="ℹ️")
+                selected_save_id = st.selectbox(
+                    "选择一份已保存的存档",
+                    versions,
+                    format_func=lambda x: save_labels.get(x) or str(x)
+                )
+                col1, col2, col3 = st.columns(3, gap="small")
+                with col1:
+                    if st.button("加载此存档", width='stretch'):
+                        if selected_save_id:
+                            st.session_state.save_id = selected_save_id
+                            if load_user_info(username):
+                                st.toast("已加载您的存档。", icon="✅")
                             else:
-                                _want_best = _build_data_type in ("全都要", "仅旧曲")
-                                _want_new = _build_data_type in ("全都要", "仅新曲")
-                                if _want_best and not _best:
-                                    st.error("你要建立 B30，但这批成绩里没有能算 rating 的旧曲（曲名/难度对不上曲库？）。", icon="❌")
-                                elif _want_new and not _new:
-                                    st.error("你要建立 N20，但这批成绩里没有能算 rating 的新曲。可以改选「只要 B30」，或把新曲也一起列进来。", icon="❌")
-                                else:
-                                    if _build_data_type == "全都要" and (not _best or not _new):
-                                        st.warning(f"B30 {len(_best)} 首／N20 {len(_new)} 首，其中一边是空的，这次只建立有资料的部分。", icon="⚠️")
-                                    _paths = get_data_paths(username, timestamp=None)
-                                    _save_dir = os.path.dirname(_paths['data_file'])
-                                    _save_id = os.path.basename(_save_dir)
-                                    os.makedirs(_save_dir, exist_ok=True)
-                                    _filtered = {}
-                                    if _want_best and _best:
-                                        _filtered["best"] = _best
-                                    if _want_new and _new:
-                                        _filtered["new"] = _new
-                                    _processed = _process_b50_data(
-                                        _filtered, "intr", _paths['raw_file'],
-                                        _paths['data_file'], _build_data_type, region="JP",
-                                    )
-                                    # region 保留 JP（算分链路只认 CN/INT/JP）；来源标记为其他，
-                                    # 存檔下拉靠 region_source=private 显示成「其他」
-                                    write_save_meta(_paths['meta_file'], server="csv", region="JP", source="private")
-                                    st.session_state.save_id = _save_id
-                                    st.session_state.data_updated_step1 = True
-                                    st.session_state.config_saved = True
-                                    st.toast(f"成功建立存档：{len(_processed)} 首曲目（B30 {len(_filtered.get('best') or [])}／N20 {len(_filtered.get('new') or [])}）", icon="✅")
-                        except Exception as _e:
-                            st.error(f"建档失败：{_e}", icon="❌")
-                            with st.expander("错误详情"):
-                                st.code(traceback.format_exc())
-        elif selected_region in ("INT", "JP"):
-            region_name = "国际服" if selected_region == "INT" else "日服"
-            st.subheader(f"{region_name} · 上传 CHUNITHM-NET 导出的 JSON 建档", divider="gray")
-            st.info(f"""
-                    当前已选区服：**{region_name}（{selected_region}）**。请按照以下步骤完成创建存档：
-                    - 上传您的游戏数据文件（扩展名以 .json 结尾）
-                    - 在数据预览内，检查您的前几条数据是否正常
-                    - 选择解析类型，点击 “解析并创建存档” 以开始解析
-                    """, icon="ℹ️")
-            uploaded_file = st.file_uploader(
-                "选择数据文件", 
-                type=["json"], 
-                disabled=not metadata_status,
-                key="intr_uploader"
-            )
-            
-            if uploaded_file is not None and metadata_status:
-                try:
-                    # 读取文件
-                    content = uploaded_file.read()
-                    raw_data = json.loads(content.decode('utf-8'))
-                    full_uploaded_raw = None
-
-                    # 浏览器脚本只能拿到「曲名/难度/分数」，拿不到名次；排进前 30 要用定数算 rating，
-                    # 定数在 App 的曲库里。所以抓包档（records）在这里就地转成 best/new。
-                    if isinstance(raw_data, dict) and "records" in raw_data and "best" not in raw_data:
-                        full_uploaded_raw = raw_data
-                        # 依据上面选定的外服区服（INT / JP）使用对应定数优先级计算 B30/N20
-                        converted = records_to_best_new(raw_data.get("records") or [], region=selected_region)
-                        if converted["best"]:
-                            raw_data = converted
-                            st.info(f"已按所选区服（{selected_region}）定数与版本划分："
-                                    f"Best30 {len(converted['best'])} 首，New20 {len(converted['new'])} 首。")
+                                st.warning("存档加载成功，但未找到用户信息。", icon="⚠️")
+                            st.session_state.data_updated_step1 = True
+                            st.session_state.config_saved = True
+                            time.sleep(1)
+                            st.rerun()
                         else:
-                            st.warning("抓包档里没有可用的成绩记录，请确认脚本跑在成绩页。", icon="⚠️")
+                            st.error("未指定有效的存档路径！", icon="❌")
+                with col2:
+                    version_dir = get_user_version_dir(username, selected_save_id)
+                    if st.button("打开文件夹", help=version_dir, width='stretch'):
+                        if os.path.exists(version_dir):
+                            absolute_path = os.path.abspath(version_dir)
+                        else:
+                            absolute_path = os.path.abspath(os.path.dirname(version_dir))
+                        open_file_explorer(absolute_path)
+                with col3:
+                    if st.button("删除存档", width='stretch'):
+                        delete_save_data(username, selected_save_id)
 
-                    # ========== 检查必要键值是否存在 ==========
-                    missing_keys = []
-                    if "best" not in raw_data:
-                        missing_keys.append("best")
-                    if "new" not in raw_data:
-                        missing_keys.append("new")
-                    
-                    if missing_keys:
-                        st.error(f"文件中缺少必要的键值: {', '.join(missing_keys)}", icon="❌")
-                        st.caption("请确保文件包含 best 和 new 数组")
-                        
-                        # 显示文件中的实际键值供参考
-                        available_keys = list(raw_data.keys())
-                        if available_keys:
-                            st.info(f"文件中现有的键值: {', '.join(available_keys)}")
-                        
-                        # 显示数据预览
-                        with st.expander("查看文件内容预览"):
-                            preview_data = {}
-                            for key in available_keys[:5]:  # 只预览前5个键，避免数据太大
-                                if isinstance(raw_data[key], list):
-                                    preview_data[key] = raw_data[key][:3] if raw_data[key] else []
-                                else:
-                                    preview_data[key] = raw_data[key]
-                            st.json(preview_data)
-                        
-                        st.stop()  # 停止执行
-                    
-                    # ========== 显示数据统计（不限制长度） ==========
-                    best_count = len(raw_data["best"])
-                    new_count = len(raw_data["new"])
-                    
-                    # 不再警告长度异常，只显示信息
-                    st.caption(f"注：文件包含 {best_count} 首 Best 曲目，{new_count} 首 New 曲目")
-                    
-                    # 显示数据预览（只显示前几条作为示例）
-                    with st.expander("数据预览（各自显示前 5 条）"):
-                        preview = {}
-                        if best_count > 0:
-                            preview["best_sample"] = raw_data["best"][:5]
-                        if new_count > 0:
-                            preview["new_sample"] = raw_data["new"][:5]
-                        st.json(preview)
-                    
-                    intr_act_col1, intr_act_col2 = st.columns(2, vertical_alignment="center")
-                    with intr_act_col1:
-                        # 让用户选择数据类型
-                        data_type = st.radio(
-                            "选择要解析的数据类型", disabled=not metadata_status,
-                            options=["全都要", "仅旧曲", "仅新曲"], horizontal=True, 
-                            captions=["Best30 + New20", "Only Best30", "Only New20"], key="intr_data_type",
-                            help="您的包体未拥有谱面数据，请回到首页下载！" if not metadata_status else "国服与外服的设置相互分离"
+        else:
+            st.warning(f"{username} 还没有历史存档，请从下方获取新的 Best30 数据。", icon="⚠️")
+
+    with _col_right:
+        st.write(f"新建 / 获取 b50 数据")
+        st.info("""
+                请先选择您游玩的游戏区服，再按对应方式获取或上传 Best50 成绩创建存档：
+                - 【国服】：使用【水鱼】或【落雪】查分器获取（官方 OAuth 接口，需先授权账号，无需用户名或好友码）
+                - 【国际服 / 日服】：上传从 CHUNITHM-NET 导出的 JSON 成绩文件建档
+                - 【其他】：没有查分器，上传 CSV 或直接贴成绩建档（rating 按日服定数计算）
+                """, icon="ℹ️")
+        with st.container(border=True):
+            metadata_status = music_data_state()["core_ready"]
+            if not metadata_status:
+                st.error("""
+                        谱面数据尚未就绪。程序启动时已在后台自动补齐，稍等片刻后刷新本页即可；
+                        长时间未就绪通常是网络不通，请联网后重新打开。
+                        - 生成器任何操作**均基于此数据完成**，您*必须*要有这份数据后才能继续
+                        """, icon="❗")
+
+            REGION_OPTIONS = {"CN": "国服（CN）", "INT": "国际服（INT）", "JP": "日服（JP）", "OTHER": "其他"}
+            selected_region = st.radio(
+                "请先选择游戏区服",
+                options=list(REGION_OPTIONS.keys()),
+                index=None,
+                horizontal=True,
+                format_func=lambda k: REGION_OPTIONS[k],
+                key="setup_selected_region",
+                disabled=not metadata_status,
+                help="选择区服后才会显示对应的成绩获取/上传入口；区服会直接写入存档元数据。",
+            )
+
+            if selected_region is None:
+                st.info("请先在上方选择区服（国服 / 国际服 / 日服 / 其他），再创建 Best50 存档。")
+            elif selected_region == "OTHER":
+                st.subheader("其他 · 上传 CSV / 手填成绩建档", divider="gray")
+                st.info("""
+                        其他来源没有查分器，直接把成绩贴进来建檔。**rating 以日服定数计算**。
+                        - 支持上传 CSV（.csv / .txt），也可以直接贴在下面
+                        - 每行一笔：`曲名或曲ID, 难度, 分数`；难度可省，默认 MASTER
+                        - 难度写 MASTER / EXPERT / ADVANCED / BASIC / ULTIMA，或 M / E / A / B / U
+                        - 曲名写日文原名（例：天使のクローバー），也可以写曲库 ID（例：11450）
+                        - 分数 0–1010000；可再加一栏 `AJ` 或 `FC`
+                        - 第一行如果是标题（曲名／分数…）会自动跳过；逗号、Tab、分号都能当分隔符
+                        """, icon="ℹ️")
+                other_file = st.file_uploader(
+                    "上传 CSV", type=["csv", "txt"], key="other_uploader", disabled=not metadata_status
+                )
+                other_manual = st.text_area(
+                    "或直接贴上成绩（每行一笔）", height=160, key="other_manual",
+                    placeholder="天使のクローバー,MASTER,1009957\n11450,MASTER,1007500,AJ",
+                )
+                other_text = ""
+                if other_file is not None:
+                    try:
+                        other_text = other_file.read().decode("utf-8-sig", errors="replace")
+                    except Exception as _e:
+                        st.error(f"读取文件失败：{_e}", icon="❌")
+                elif (other_manual or "").strip():
+                    other_text = other_manual
+
+                if other_text.strip():
+                    other_rows, other_errors = _parse_other_score_rows(other_text)
+                    for _msg in other_errors[:8]:
+                        st.warning(_msg, icon="⚠️")
+                    st.caption(f"解析到 {len(other_rows)} 笔成绩；没写难度的按 MASTER 处理。")
+
+                    if other_rows:
+                        _id_map = _other_song_id_map()
+                        other_records = []
+                        _id_hits = 0
+                        for _r in other_rows:
+                            _t = str(_r.get("title") or "")
+                            if _t.isdigit() and _t in _id_map:
+                                _t = _id_map[_t]
+                                _id_hits += 1
+                            other_records.append({**_r, "title": _t})
+                        if _id_hits:
+                            st.caption(f"其中 {_id_hits} 笔用曲库 ID 对上了曲名。")
+
+                        with st.expander("解析结果预览（前 10 笔）", expanded=False):
+                            st.dataframe(other_records[:10], use_container_width=True, hide_index=True)
+
+                        other_type = st.radio(
+                            "要建立哪种存档", options=["B30 + N20", "只要 B30", "只要 N20"], horizontal=True,
+                            key="other_data_type",
+                            captions=["Best30 + New20", "Only Best30", "Only New20"],
+                            help="CSV 里通常列出的是全部成绩或 Best30，这里决定只取旧曲 B30、只取新曲 N20，还是两者都要。",
+                            disabled=not metadata_status,
                         )
-                    
-                    # 根据数据类型检查数据是否存在（不检查长度）
-                    if data_type in ["仅旧曲", "全都要"] and best_count == 0:
-                        st.error("您选择了解析 旧曲目 数据，但文件中没有 旧曲目 数据", icon="❌")
-                        st.stop()
-                    if data_type in ["仅新曲", "全都要"] and new_count == 0:
-                        st.error("您选择了解析 新曲目 数据，但文件中没有 新曲目 数据", icon="❌")
-                        st.stop()
-                    
-                    # 准备存档路径
-                    current_paths = get_data_paths(username, timestamp=None)
-                    save_dir = os.path.dirname(current_paths['data_file'])
-                    save_id = os.path.basename(save_dir)
-                    
-                    with intr_act_col2:
-                        if st.button("解析并创建存档", use_container_width=True, disabled=not metadata_status):
+                        _type_map = {"B30 + N20": "全都要", "只要 B30": "仅旧曲", "只要 N20": "仅新曲"}
+                        _build_data_type = _type_map.get(other_type, "全都要")
+                        if st.button("解析并创建存档", key="other_build_btn", use_container_width=True,
+                                     disabled=not metadata_status):
                             try:
-                                os.makedirs(save_dir, exist_ok=True)
-                                st.session_state.save_id = save_id
-                                
-                                with st.spinner("正在解析数据..."):
-                                    # 根据数据类型决定传哪些键值
-                                    filtered_data = {}
-                                    if data_type in ["仅旧曲", "全都要"]:
-                                        filtered_data["best"] = raw_data["best"]
-                                    if data_type in ["仅新曲", "全都要"]:
-                                        filtered_data["new"] = raw_data["new"]
-                                    
-                                    # 直接调用 _process_b50_data，显式写入所选区服（INT / JP）
-                                    processed_data = _process_b50_data(
-                                        filtered_data,
-                                        "intr",
-                                        current_paths['raw_file'],
-                                        current_paths['data_file'],
-                                        data_type,
-                                        region=selected_region,
-                                    )
-                                    if full_uploaded_raw is not None:
-                                        save_config(os.path.join(save_dir, "all_records_raw.json"), full_uploaded_raw)
-                                
-                                # 成功
-                                st.toast(f"成功解析 {len(processed_data)} 首曲目", icon="✅")
-                                st.session_state.data_updated_step1 = True
-                                st.session_state.config_saved = True
-                                
-                            except Exception as e:
-                                # 失败时清理
-                                if os.path.exists(save_dir):
-                                    import shutil
-                                    shutil.rmtree(save_dir)
-                                
-                                st.toast(f"❌ 解析失败: {str(e)}", icon="❌")
+                                _converted = records_to_best_new(other_records, region="JP")
+                                _best = _converted.get("best") or []
+                                _new = _converted.get("new") or []
+                                if not _best and not _new:
+                                    st.error("没有任何成绩能算出 rating：曲名/难度对不上曲库，或分数栏没解析到。", icon="❌")
+                                else:
+                                    _want_best = _build_data_type in ("全都要", "仅旧曲")
+                                    _want_new = _build_data_type in ("全都要", "仅新曲")
+                                    if _want_best and not _best:
+                                        st.error("你要建立 B30，但这批成绩里没有能算 rating 的旧曲（曲名/难度对不上曲库？）。", icon="❌")
+                                    elif _want_new and not _new:
+                                        st.error("你要建立 N20，但这批成绩里没有能算 rating 的新曲。可以改选「只要 B30」，或把新曲也一起列进来。", icon="❌")
+                                    else:
+                                        if _build_data_type == "全都要" and (not _best or not _new):
+                                            st.warning(f"B30 {len(_best)} 首／N20 {len(_new)} 首，其中一边是空的，这次只建立有资料的部分。", icon="⚠️")
+                                        _paths = get_data_paths(username, timestamp=None)
+                                        _save_dir = os.path.dirname(_paths['data_file'])
+                                        _save_id = os.path.basename(_save_dir)
+                                        os.makedirs(_save_dir, exist_ok=True)
+                                        _filtered = {}
+                                        if _want_best and _best:
+                                            _filtered["best"] = _best
+                                        if _want_new and _new:
+                                            _filtered["new"] = _new
+                                        _processed = _process_b50_data(
+                                            _filtered, "intr", _paths['raw_file'],
+                                            _paths['data_file'], _build_data_type, region="JP",
+                                        )
+                                        # region 保留 JP（算分链路只认 CN/INT/JP）；来源标记为其他，
+                                        # 存檔下拉靠 region_source=private 显示成「其他」
+                                        write_save_meta(_paths['meta_file'], server="csv", region="JP", source="private")
+                                        st.session_state.save_id = _save_id
+                                        st.session_state.data_updated_step1 = True
+                                        st.session_state.config_saved = True
+                                        st.toast(f"成功建立存档：{len(_processed)} 首曲目（B30 {len(_filtered.get('best') or [])}／N20 {len(_filtered.get('new') or [])}）", icon="✅")
+                            except Exception as _e:
+                                st.error(f"建档失败：{_e}", icon="❌")
                                 with st.expander("错误详情"):
                                     st.code(traceback.format_exc())
-                                
-                                if 'save_id' in st.session_state:
-                                    del st.session_state.save_id
-                                    
-                except json.JSONDecodeError:
-                    st.error("文件格式错误，请上传有效的 JSON 文件", icon="❌")
-                except Exception as e:
-                    st.error(f"读取文件失败: {str(e)}", icon="❌")
-
-
-        elif selected_region == "CN":
-            st.subheader("国服 · 水鱼 / 落雪查分器建档", divider="gray")
-            # ===== 查分器选择（两种数据源均需 OAuth 授权） =====
-            data_server_selected = st.radio(
-                "查分器", list(CN_SERVER_PROVIDERS), index=0, horizontal=True,
-                key="select_data_server_main", width="stretch",
-                captions=["需授权水鱼账号（官方 OAuth 接口）", "需授权落雪账号（官方 OAuth 接口）"])
-            provider = CN_SERVER_PROVIDERS[data_server_selected]
-            authorized = provider["is_authorized"]()
-
-            # ===== OAuth 授权区 =====
-            oauth_col1, oauth_col2 = st.columns([0.68, 0.32], vertical_alignment="center")
-            with oauth_col1:
-                if authorized:
-                    st.success(f"✅ 已授权{provider['name']}账号，数据走官方 OAuth 接口（令牌过期自动续期）")
-                else:
-                    st.warning(f"尚未授权{provider['name']}账号，请先完成授权再获取数据。", icon="⚠️")
-            with oauth_col2:
-                if authorized:
-                    if st.button("断开连接", width="stretch",
-                                 help=f"仅删除本地的{provider['name']}令牌（断开连接）。如需彻底撤销授权，请到{provider['name']}官网账号设置中管理已授权应用。"):
-                        provider["clear_token"]()
-                        st.toast(f"已断开{provider['name']}授权连接。彻底撤销授权请前往{provider['name']}官网账号设置。")
-                        st.rerun()
-                elif st.button(f"授权{provider['name']}账号", icon=provider["icon"], width="stretch"):
-                    # 起本地回环监听并生成 PKCE 参数；回调由监听线程完成换票，本页面不跳转
-                    auth_url, error = OAuthUtils.begin_auth(provider["server"])
-                    if error:
-                        st.session_state.oauth_pending = None
-                        st.error(error, icon="❌")
-                    else:
-                        st.session_state.oauth_pending = provider["server"]
-                        st.session_state.oauth_auth_url = auth_url
-                        st.session_state.oauth_started_at = time.time()
-                        st.rerun()
-
-            # 只要发起过授权就得让浮窗跑起来：结果取不走会丢提示，pending 也会一直挂着
-            if st.session_state.get("oauth_pending") == provider["server"]:
-                oauth_auth_dialog(
-                    provider["server"], provider["name"],
-                    st.session_state["oauth_auth_url"],
-                    st.session_state.get("oauth_started_at", time.time()),
-                    provider["icon"])
-
-            # ===== 存档形状：分不分新旧两组 =====
-            grouped = st.toggle("分成 Best / New 两组", value=False, disabled=not metadata_status,
-                                key="cnflt_grouped",
-                                help="关掉时筛出来的就是最终名单：不分新旧，一律编成 Best_1..Best_N，"
-                                     "按单曲 Rating 从高到低取前 N 条。打开后才有 b30/n20 那套分组、"
-                                     "各自的组上限，以及「哪些版本算新曲」。")
-            flat_cap = None
-            if grouped:
-                best_or_new = st.radio(
-                    "获取数据类型", ["全都要", "仅旧曲", "仅新曲"], index=0,
-                    disabled=not metadata_status, horizontal=True, key="select_cn_data_type",
-                    captions=["Best30 + New20", "Only Best30", "Only New20"])
-            else:
-                # 单组下"仅旧曲/仅新曲"没有对象可表达，取前几条就是唯一的上限
-                best_or_new = "全都要"
-                flat_cap = st.number_input("取前几条（按单曲 Rating 降序）", 1, 300, 50,
-                                           disabled=not metadata_status, key="cnflt_cap_flat",
-                                           help="50 是现在 Best30 + New20 的总量；只想做纯 Best30 就填 30。")
-
-            # ===== 成绩来源：查分器切好的 b50，还是每谱面一条的完整历史 =====
-            pool_source = st.radio(
-                "成绩来源", [POOL_BRIEF, POOL_FULL], index=0,
-                disabled=not metadata_status, horizontal=True, key="select_cn_pool_source",
-                captions=["查分器按自己的规则切好的 b50，一次请求",
-                          "每个谱面的历史最佳，取哪几条由这次筛选决定"])
-
-            assets = cn_filter_assets(provider["server"]) if metadata_status else None
-            options = cn_filter_options(provider["server"], assets) if assets else None
-
-            with st.expander("筛选条件（仅在本次建存档时生效）"):
-                st.caption("筛完的结果直接固化进这份存档，之后不再有重筛入口——要换条件就再建一份。")
-                panel = cn_filter_panel(provider["server"], provider["name"], assets, options,
-                                        pool_source, best_or_new, grouped, flat_cap)
-                cached_raw = cn_pool_preview(provider["server"], provider["name"], best_or_new,
-                                             pool_source, panel, assets,
-                                             can_fetch=authorized and metadata_status)
-                reuse_cache = st.checkbox(
-                    "获取数据时复用上面缓存的候选池（省 1 次请求）", key="cnflt_reuse",
-                    disabled=cached_raw is None,
-                    help="缓存的是未筛选的完整响应。服务端预筛与本机精筛收尾于同一套谓词，"
-                         "复用这份缓存只是省掉一次请求，不改变结果。")
-
-            data_params = {
-                "data_server": provider["server"],
-                "best_or_new": best_or_new,
-                "pool_source": pool_source,
-                "filter_mode": panel["filter_mode"],
-                "filters": panel["filters"],
-                "caps": panel["caps"],
-                "include_selections": panel["include_selections"],
-                "new_versions": panel["new_versions"],
-                "group_parts": panel["group_parts"],
-            }
-            if reuse_cache and cached_raw is not None:
-                data_params["raw"] = cached_raw
-
-            if st.button("获取数据", width='stretch',
-                         disabled=not metadata_status or not authorized):
-                try:
-                    fetch_and_create_save(username, data_params)
-                except Exception as e:
-                    st.error(f"获取数据时发生错误: {e}", icon="❌")
-                        
-        if selected_region is not None:
-            st.divider()
-            col1, col2 = st.columns([.3, 1.7], gap="small", vertical_alignment="center")
-            with col1:
-                st.markdown("或者，您也可以")
-
-            with col2:
-                if st.button("新建空白存档", key="int_create_new_save", width='stretch', disabled=not metadata_status,
-                             help="您的包体（目前）未拥有谱面数据，请回到首页下载！" if not metadata_status else "如果您目前没有可用于生成存档的数据，可生成空白存档（作为占位）"):
-                    current_paths = get_data_paths(username, timestamp=None)
-                    save_dir = os.path.dirname(current_paths['data_file'])
-                    save_id = os.path.basename(save_dir)
-                    os.makedirs(save_dir, exist_ok=True)
-                    new_data = {
-                        "clip_id": "Best_1",
-                        "id": 1,
-                        "song_name": "koko",
-                        "artist": "先辈",
-                        "level_cn": None,
-                        "level_jp": None,
-                        "level_int": None,
-                        "score": 114514,
-                        "rating": 1.919,
-                        "level": 8.1,
-                        "level_next": 8.2,
-                        "level_index": 3,
-                        "full_combo": None,
-                        "full_chain": None,
-                        "play_count": 0
-                    }
-                    # 非原子写 + 手搓方括号：崩溃或断电就留下一个空壳存档，且格式与别的写入者不一致
-                    save_config(f'{save_dir}/b30_config.json', [new_data])
+            elif selected_region in ("INT", "JP"):
+                region_name = "国际服" if selected_region == "INT" else "日服"
+                st.subheader(f"{region_name} · 上传 CHUNITHM-NET 导出的 JSON 建档", divider="gray")
+                st.info(f"""
+                        当前已选区服：**{region_name}（{selected_region}）**。请按照以下步骤完成创建存档：
+                        - 上传您的游戏数据文件（扩展名以 .json 结尾）
+                        - 在数据预览内，检查您的前几条数据是否正常
+                        - 选择解析类型，点击 “解析并创建存档” 以开始解析
+                        """, icon="ℹ️")
+                uploaded_file = st.file_uploader(
+                    "选择数据文件", 
+                    type=["json"], 
+                    disabled=not metadata_status,
+                    key="intr_uploader"
+                )
+            
+                if uploaded_file is not None and metadata_status:
                     try:
-                        write_save_meta(
-                            current_paths['meta_file'],
-                            server="blank",
-                            region=selected_region,
-                            source="build",
-                        )
-                    except OSError as exc:
-                        print(f"提示：空白存档元数据写入失败（不影响建档）：{exc}")
-                    st.session_state.save_id = save_id
-                    st.session_state.data_updated_step1 = True
-                    st.session_state.config_saved = True
-                    st.success(f"已新建空白存档！用户名：{username}，区服：{selected_region}，存档时间：{save_id}", icon="✅")
-                    st.rerun()
+                        # 读取文件
+                        content = uploaded_file.read()
+                        raw_data = json.loads(content.decode('utf-8'))
+                        full_uploaded_raw = None
+
+                        # 浏览器脚本只能拿到「曲名/难度/分数」，拿不到名次；排进前 30 要用定数算 rating，
+                        # 定数在 App 的曲库里。所以抓包档（records）在这里就地转成 best/new。
+                        if isinstance(raw_data, dict) and "records" in raw_data and "best" not in raw_data:
+                            full_uploaded_raw = raw_data
+                            # 依据上面选定的外服区服（INT / JP）使用对应定数优先级计算 B30/N20
+                            converted = records_to_best_new(raw_data.get("records") or [], region=selected_region)
+                            if converted["best"]:
+                                raw_data = converted
+                                st.info(f"已按所选区服（{selected_region}）定数与版本划分："
+                                        f"Best30 {len(converted['best'])} 首，New20 {len(converted['new'])} 首。")
+                            else:
+                                st.warning("抓包档里没有可用的成绩记录，请确认脚本跑在成绩页。", icon="⚠️")
+
+                        # ========== 检查必要键值是否存在 ==========
+                        missing_keys = []
+                        if "best" not in raw_data:
+                            missing_keys.append("best")
+                        if "new" not in raw_data:
+                            missing_keys.append("new")
+                    
+                        if missing_keys:
+                            st.error(f"文件中缺少必要的键值: {', '.join(missing_keys)}", icon="❌")
+                            st.caption("请确保文件包含 best 和 new 数组")
+                        
+                            # 显示文件中的实际键值供参考
+                            available_keys = list(raw_data.keys())
+                            if available_keys:
+                                st.info(f"文件中现有的键值: {', '.join(available_keys)}")
+                        
+                            # 显示数据预览
+                            with st.expander("查看文件内容预览"):
+                                preview_data = {}
+                                for key in available_keys[:5]:  # 只预览前5个键，避免数据太大
+                                    if isinstance(raw_data[key], list):
+                                        preview_data[key] = raw_data[key][:3] if raw_data[key] else []
+                                    else:
+                                        preview_data[key] = raw_data[key]
+                                st.json(preview_data)
+                        
+                            st.stop()  # 停止执行
+                    
+                        # ========== 显示数据统计（不限制长度） ==========
+                        best_count = len(raw_data["best"])
+                        new_count = len(raw_data["new"])
+                    
+                        # 不再警告长度异常，只显示信息
+                        st.caption(f"注：文件包含 {best_count} 首 Best 曲目，{new_count} 首 New 曲目")
+                    
+                        # 显示数据预览（只显示前几条作为示例）
+                        with st.expander("数据预览（各自显示前 5 条）"):
+                            preview = {}
+                            if best_count > 0:
+                                preview["best_sample"] = raw_data["best"][:5]
+                            if new_count > 0:
+                                preview["new_sample"] = raw_data["new"][:5]
+                            st.json(preview)
+                    
+                        intr_act_col1, intr_act_col2 = st.columns(2, vertical_alignment="center")
+                        with intr_act_col1:
+                            # 让用户选择数据类型
+                            data_type = st.radio(
+                                "选择要解析的数据类型", disabled=not metadata_status,
+                                options=["全都要", "仅旧曲", "仅新曲"], horizontal=True, 
+                                captions=["Best30 + New20", "Only Best30", "Only New20"], key="intr_data_type",
+                                help="您的包体未拥有谱面数据，请回到首页下载！" if not metadata_status else "国服与外服的设置相互分离"
+                            )
+                    
+                        # 根据数据类型检查数据是否存在（不检查长度）
+                        if data_type in ["仅旧曲", "全都要"] and best_count == 0:
+                            st.error("您选择了解析 旧曲目 数据，但文件中没有 旧曲目 数据", icon="❌")
+                            st.stop()
+                        if data_type in ["仅新曲", "全都要"] and new_count == 0:
+                            st.error("您选择了解析 新曲目 数据，但文件中没有 新曲目 数据", icon="❌")
+                            st.stop()
+                    
+                        # 准备存档路径
+                        current_paths = get_data_paths(username, timestamp=None)
+                        save_dir = os.path.dirname(current_paths['data_file'])
+                        save_id = os.path.basename(save_dir)
+                    
+                        with intr_act_col2:
+                            if st.button("解析并创建存档", use_container_width=True, disabled=not metadata_status):
+                                try:
+                                    os.makedirs(save_dir, exist_ok=True)
+                                    st.session_state.save_id = save_id
+                                
+                                    with st.spinner("正在解析数据..."):
+                                        # 根据数据类型决定传哪些键值
+                                        filtered_data = {}
+                                        if data_type in ["仅旧曲", "全都要"]:
+                                            filtered_data["best"] = raw_data["best"]
+                                        if data_type in ["仅新曲", "全都要"]:
+                                            filtered_data["new"] = raw_data["new"]
+                                    
+                                        # 直接调用 _process_b50_data，显式写入所选区服（INT / JP）
+                                        processed_data = _process_b50_data(
+                                            filtered_data,
+                                            "intr",
+                                            current_paths['raw_file'],
+                                            current_paths['data_file'],
+                                            data_type,
+                                            region=selected_region,
+                                        )
+                                        if full_uploaded_raw is not None:
+                                            save_config(os.path.join(save_dir, "all_records_raw.json"), full_uploaded_raw)
+                                
+                                    # 成功
+                                    st.toast(f"成功解析 {len(processed_data)} 首曲目", icon="✅")
+                                    st.session_state.data_updated_step1 = True
+                                    st.session_state.config_saved = True
+                                
+                                except Exception as e:
+                                    # 失败时清理
+                                    if os.path.exists(save_dir):
+                                        import shutil
+                                        shutil.rmtree(save_dir)
+                                
+                                    st.toast(f"❌ 解析失败: {str(e)}", icon="❌")
+                                    with st.expander("错误详情"):
+                                        st.code(traceback.format_exc())
+                                
+                                    if 'save_id' in st.session_state:
+                                        del st.session_state.save_id
+                                    
+                    except json.JSONDecodeError:
+                        st.error("文件格式错误，请上传有效的 JSON 文件", icon="❌")
+                    except Exception as e:
+                        st.error(f"读取文件失败: {str(e)}", icon="❌")
+
+
+            elif selected_region == "CN":
+                st.subheader("国服 · 水鱼 / 落雪查分器建档", divider="gray")
+                # ===== 查分器选择（两种数据源均需 OAuth 授权） =====
+                data_server_selected = st.radio(
+                    "查分器", list(CN_SERVER_PROVIDERS), index=0, horizontal=True,
+                    key="select_data_server_main", width="stretch",
+                    captions=["需授权水鱼账号（官方 OAuth 接口）", "需授权落雪账号（官方 OAuth 接口）"])
+                provider = CN_SERVER_PROVIDERS[data_server_selected]
+                authorized = provider["is_authorized"]()
+
+                # ===== OAuth 授权区 =====
+                oauth_col1, oauth_col2 = st.columns([0.68, 0.32], vertical_alignment="center")
+                with oauth_col1:
+                    if authorized:
+                        st.success(f"✅ 已授权{provider['name']}账号，数据走官方 OAuth 接口（令牌过期自动续期）")
+                    else:
+                        st.warning(f"尚未授权{provider['name']}账号，请先完成授权再获取数据。", icon="⚠️")
+                with oauth_col2:
+                    if authorized:
+                        if st.button("断开连接", width="stretch",
+                                     help=f"仅删除本地的{provider['name']}令牌（断开连接）。如需彻底撤销授权，请到{provider['name']}官网账号设置中管理已授权应用。"):
+                            provider["clear_token"]()
+                            st.toast(f"已断开{provider['name']}授权连接。彻底撤销授权请前往{provider['name']}官网账号设置。")
+                            st.rerun()
+                    elif st.button(f"授权{provider['name']}账号", icon=provider["icon"], width="stretch"):
+                        # 起本地回环监听并生成 PKCE 参数；回调由监听线程完成换票，本页面不跳转
+                        auth_url, error = OAuthUtils.begin_auth(provider["server"])
+                        if error:
+                            st.session_state.oauth_pending = None
+                            st.error(error, icon="❌")
+                        else:
+                            st.session_state.oauth_pending = provider["server"]
+                            st.session_state.oauth_auth_url = auth_url
+                            st.session_state.oauth_started_at = time.time()
+                            st.rerun()
+
+                # 只要发起过授权就得让浮窗跑起来：结果取不走会丢提示，pending 也会一直挂着
+                if st.session_state.get("oauth_pending") == provider["server"]:
+                    oauth_auth_dialog(
+                        provider["server"], provider["name"],
+                        st.session_state["oauth_auth_url"],
+                        st.session_state.get("oauth_started_at", time.time()),
+                        provider["icon"])
+
+                # ===== 存档形状：分不分新旧两组 =====
+                grouped = st.toggle("分成 Best / New 两组", value=False, disabled=not metadata_status,
+                                    key="cnflt_grouped",
+                                    help="关掉时筛出来的就是最终名单：不分新旧，一律编成 Best_1..Best_N，"
+                                         "按单曲 Rating 从高到低取前 N 条。打开后才有 b30/n20 那套分组、"
+                                         "各自的组上限，以及「哪些版本算新曲」。")
+                flat_cap = None
+                if grouped:
+                    best_or_new = st.radio(
+                        "获取数据类型", ["全都要", "仅旧曲", "仅新曲"], index=0,
+                        disabled=not metadata_status, horizontal=True, key="select_cn_data_type",
+                        captions=["Best30 + New20", "Only Best30", "Only New20"])
+                else:
+                    # 单组下"仅旧曲/仅新曲"没有对象可表达，取前几条就是唯一的上限
+                    best_or_new = "全都要"
+                    flat_cap = st.number_input("取前几条（按单曲 Rating 降序）", 1, 300, 50,
+                                               disabled=not metadata_status, key="cnflt_cap_flat",
+                                               help="50 是现在 Best30 + New20 的总量；只想做纯 Best30 就填 30。")
+
+                # ===== 成绩来源：查分器切好的 b50，还是每谱面一条的完整历史 =====
+                pool_source = st.radio(
+                    "成绩来源", [POOL_BRIEF, POOL_FULL], index=0,
+                    disabled=not metadata_status, horizontal=True, key="select_cn_pool_source",
+                    captions=["查分器按自己的规则切好的 b50，一次请求",
+                              "每个谱面的历史最佳，取哪几条由这次筛选决定"])
+
+                assets = cn_filter_assets(provider["server"]) if metadata_status else None
+                options = cn_filter_options(provider["server"], assets) if assets else None
+
+                with st.expander("筛选条件（仅在本次建存档时生效）"):
+                    st.caption("筛完的结果直接固化进这份存档，之后不再有重筛入口——要换条件就再建一份。")
+                    panel = cn_filter_panel(provider["server"], provider["name"], assets, options,
+                                            pool_source, best_or_new, grouped, flat_cap)
+                    cached_raw = cn_pool_preview(provider["server"], provider["name"], best_or_new,
+                                                 pool_source, panel, assets,
+                                                 can_fetch=authorized and metadata_status)
+                    reuse_cache = st.checkbox(
+                        "获取数据时复用上面缓存的候选池（省 1 次请求）", key="cnflt_reuse",
+                        disabled=cached_raw is None,
+                        help="缓存的是未筛选的完整响应。服务端预筛与本机精筛收尾于同一套谓词，"
+                             "复用这份缓存只是省掉一次请求，不改变结果。")
+
+                data_params = {
+                    "data_server": provider["server"],
+                    "best_or_new": best_or_new,
+                    "pool_source": pool_source,
+                    "filter_mode": panel["filter_mode"],
+                    "filters": panel["filters"],
+                    "caps": panel["caps"],
+                    "include_selections": panel["include_selections"],
+                    "new_versions": panel["new_versions"],
+                    "group_parts": panel["group_parts"],
+                }
+                if reuse_cache and cached_raw is not None:
+                    data_params["raw"] = cached_raw
+
+                if st.button("获取数据", width='stretch',
+                             disabled=not metadata_status or not authorized):
+                    try:
+                        fetch_and_create_save(username, data_params)
+                    except Exception as e:
+                        st.error(f"获取数据时发生错误: {e}", icon="❌")
+                        
+            if selected_region is not None:
+                st.divider()
+                col1, col2 = st.columns([.3, 1.7], gap="small", vertical_alignment="center")
+                with col1:
+                    st.markdown("或者，您也可以")
+
+                with col2:
+                    if st.button("新建空白存档", key="int_create_new_save", width='stretch', disabled=not metadata_status,
+                                 help="您的包体（目前）未拥有谱面数据，请回到首页下载！" if not metadata_status else "如果您目前没有可用于生成存档的数据，可生成空白存档（作为占位）"):
+                        current_paths = get_data_paths(username, timestamp=None)
+                        save_dir = os.path.dirname(current_paths['data_file'])
+                        save_id = os.path.basename(save_dir)
+                        os.makedirs(save_dir, exist_ok=True)
+                        new_data = {
+                            "clip_id": "Best_1",
+                            "id": 1,
+                            "song_name": "koko",
+                            "artist": "先辈",
+                            "level_cn": None,
+                            "level_jp": None,
+                            "level_int": None,
+                            "score": 114514,
+                            "rating": 1.919,
+                            "level": 8.1,
+                            "level_next": 8.2,
+                            "level_index": 3,
+                            "full_combo": None,
+                            "full_chain": None,
+                            "play_count": 0
+                        }
+                        # 非原子写 + 手搓方括号：崩溃或断电就留下一个空壳存档，且格式与别的写入者不一致
+                        save_config(f'{save_dir}/b30_config.json', [new_data])
+                        try:
+                            write_save_meta(
+                                current_paths['meta_file'],
+                                server="blank",
+                                region=selected_region,
+                                source="build",
+                            )
+                        except OSError as exc:
+                            print(f"提示：空白存档元数据写入失败（不影响建档）：{exc}")
+                        st.session_state.save_id = save_id
+                        st.session_state.data_updated_step1 = True
+                        st.session_state.config_saved = True
+                        st.success(f"已新建空白存档！用户名：{username}，区服：{selected_region}，存档时间：{save_id}", icon="✅")
+                        st.rerun()
         
-    if st.session_state.get('data_updated_step1', False):
-        st.divider()
-        col1, col2 = st.columns(2, gap="small", vertical_alignment="center")
-        with col1:
-            st.write("确认数据无误后，前往下一步准备生成底图。")
+        if st.session_state.get('data_updated_step1', False):
+            st.divider()
+            col1, col2 = st.columns(2, gap="small", vertical_alignment="center")
+            with col1:
+                st.write("确认数据无误后，前往下一步准备生成底图。")
         
-        with col2:
-            if st.button("下一步", help="您需要获取谱面数据后才能继续，因为您的存档依靠此数据生成" if not metadata_status else "", width='stretch', disabled=not metadata_status):
-                st.switch_page("st_pages/Generate_Pic_Resources.py")
+            with col2:
+                if st.button("下一步", help="您需要获取谱面数据后才能继续，因为您的存档依靠此数据生成" if not metadata_status else "", width='stretch', disabled=not metadata_status):
+                    st.switch_page("st_pages/Generate_Pic_Resources.py")
 else:
     st.info("在上面的框里确认一下存档名，点「确定」就能继续。")
