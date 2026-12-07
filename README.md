@@ -62,16 +62,16 @@ flowchart LR
 - **並行搜尋與下載**：Step 3 支援多執行緒並行搜片（邊搜邊落盤）與按檔案去重的多執行緒並行下載（具快取索引執行緒鎖）。
 
 ### 4. 仿 PR 三區剪輯工作台、PS 貼圖圖層與富文本樣式編輯器
-- **統一淺色 PR 工作室介面**（`st_pages/4_Edit_Video_Content.py`、`utils/NleTimelineComponent.py`、`utils/ProgramMonitorComponent.py`）：
-  - **程式監視器（`Program: 合成預覽` / `Source: 原素材`）**：預設即時合成譜面實幀＋成績底圖＋富文本文字（依 `customization.json` 座標），並可切換檢視原素材影片／底圖與使用無框走帶裁剪列（入點 In ～ 出點 Out）。
+- **4K／1080P 響應式等高工作室介面**（`st_pages/4_Edit_Video_Content.py`、`utils/NleTimelineComponent.py`、`utils/ProgramMonitorComponent.py`）：
+  - **程式監視器（`Program: 合成預覽` / `Source: 原素材`）**：預設即時合成譜面實幀＋成績底圖＋富文本文字（依 `customization.json` 座標），監視器採自適應尺寸上限且與右側檢查器等高對齊，並可切換檢視原素材影片／底圖與使用無框走帶裁剪列（入點 In ～ 出點 Out）。
   - **PS 式前景圖片圖層**：可插入 PNG/JPG/WEBP 圖片（圖層位於文本前方），於 `Program` 視窗直接拖曳移動位置與縮放大小，並於 Step 5/6 自動烘焙進背景圖。
-  - **水平多軌時間軸**：支援時間標尺跳轉、V2 評論軌（含 **`✂️ 剪開文字`** 剃刀分段）、V1 畫面軌（難度色條、同軌拖放排序、拖拉右緣調時長）、A1 音訊軌與縮放。
-  - **`N20 → N1 → B30 → B1` 倒序排列**：新建配置預設採倒序，時間軸與頂欄亦提供一鍵 `↕️ N20→B1` 重排。
-  - **插入過渡影片與 B30 模版卡**：`➕ 素材库` 支援匯入過渡過場影片（CPU/GPU 皆支援全螢幕渲染）與新增 B30 模版成績卡（支援手動填寫、匯入 JSON 或拉取水魚／落雪查分器）。
-- **富文本工具列、樣式編輯器與自動即時預覽**（`utils/TextRenderer.py`、`utils/CommentEditorUI.py`）：支援快捷格式工具列、單片段字體／字號／顏色／描邊／行距／對齊覆寫（含 5 組預設與「套用到全部曲目」）、多語言分詞換行與輸入即重繪。
+  - **水平多軌時間軸**：支援時間標尺跳轉與指定切點、**`✂️ 剪開片段`**（將 V1 畫面、V2 評論與 A1 音訊一起剪開為連續子片段）、V1 拖放排序／拖拉右緣調時長與 `4–32 px/s` 縮放。
+  - **`N20 → N1 → B30 → B1` 倒序排列**：新建配置預設採倒序，時間軸工具列亦提供一鍵 `↕️ N20→B1` 重排（自動保持已拆開子片段緊鄰順序）。
+  - **插入過渡影片與 B30 模版卡（`OTHER` 徽章）**：`➕ 素材库` 支援匯入過渡影片（CPU/GPU 全螢幕渲染）與新增 B30 模版卡——自動重用存檔內 `all_records_raw.json`／`b30_raw.json`、支援歌名關鍵字搜尋彈窗（`@st.dialog`）、自動補全三服定數／難度／FC／AJ，產出 `OTHER` 徽章底圖並於背景自動搜片下載（失敗時顯示重試／錯誤提示與日誌）。
+- **富文本工具列、樣式編輯器與自動即時預覽**（`utils/TextRenderer.py`、`utils/CommentEditorUI.py`）：支援靠左緊湊格式工具列、單片段字體／字號／顏色／描邊／行距／對齊覆寫（含 5 組預設與「套用到全部曲目」）、多語言分詞換行與輸入即重繪。
 
 ### 5. CPU / GPU 雙路同步渲染
-- **CPU 路徑**（`utils/SegmentUtils.py`）與 **GPU 路徑**（`utils/Quadrants/QuadAccel.py`、`QuadRenderer.py`，支援 Vulkan / CUDA / CPU 回退）層序完全同步：當底圖帶透明視窗（如 `mmj`）時自動啟用 `board_above`，將卡片裝飾壓在譜面影片上方。
+- **CPU 路徑**（`utils/SegmentUtils.py`）與 **GPU 路徑**（`utils/Quadrants/QuadAccel.py`、`QuadRenderer.py`，支援 Vulkan / CUDA / CPU 回退）層序完全同步：當底圖帶透明視窗（如 `mmj`）時自動啟用 `board_above`，將卡片裝飾壓在譜面影片上方，且雙路皆支援 `text_segments` 依時間區間動態切換評論底圖。
 - 相容新舊版 FFmpeg（`-fps_mode` 取代已移除的 `-vsync`），支援響度均衡與 `xfade` 島式分段拼接。
 
 ### 6. 遠端預覽支援（Antigravity MCP App）
@@ -107,10 +107,10 @@ flowchart LR
 | 步驟 | 頁面 | 說明 |
 | :--- | :--- | :--- |
 | **Step 0** | `0_homepage.py` | 檢查曲庫同步狀態，可一鍵更新全部或僅更新日／國際服（`chunirec` + 定數表）。 |
-| **Step 1** | `1_Setup_Achivments.py` | 先選區服（CN / INT / JP）：國服走水魚／落雪 OAuth；日／國際服使用油猴 v5.3 匯出 JSON 上傳建檔。 |
+| **Step 1** | `1_Setup_Achivments.py` | 先選區服（CN / INT / JP）：國服走水魚／落雪 OAuth；日／國際服使用油猴 v5.3 匯出 JSON 上傳建檔（同步保留 `all_records_raw.json`）。 |
 | **Step 2** | `Generate_Pic_Resources.py` | 預覽與生成成績圖，支援三服定數切換與基準服同步。 |
 | **Step 3** | `3_Confirm_Videos.py` | 並行搜尋與人工校對下載源（YouTube / Bilibili / 本地手元影片），查看快取狀態後一鍵下載。 |
-| **Step 4-1 / 4-2** | `4_Edit_Video_Content.py` / `5_Edit_OpEd_Content.py` | 仿 PR 剪輯工作台（`Program` 合成預覽、PS 前景貼圖、水平多軌時間軸、`✂️ 剪開文字`、`N20→B1` 倒序、插入過渡／B30 模版卡、富文本與樣式編輯）。 |
+| **Step 4-1 / 4-2** | `4_Edit_Video_Content.py` / `5_Edit_OpEd_Content.py` | 仿 PR 剪輯工作台（4K／1080P 自適應等高雙欄、PS 前景貼圖、`✂️ 剪開片段` 同步剪開影片與評論、歌名搜尋插 `OTHER` 卡＋背景下載、富文本與樣式編輯）。 |
 | **Step 5 / 6** | `6_Compostie_Videos.py` | 一鍵烘焙含評論的完整底圖、選擇 CPU 或 GPU 加速逐段渲染，並最終拼接成片。 |
 
 ---
