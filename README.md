@@ -54,21 +54,28 @@ flowchart LR
 - **FC / AJ / AJ CRITICAL 方標**：依 `full_combo` 與滿分 `1010000` 自動繪製 `FULL COMBO`、`ALL JUSTICE`、`AJ CRITICAL` 圓角標記。
 - **全字重思源黑體 + 缺字兜底**：`assets/fonts/` 配備思源黑體全字重，遇極少數缺字（如 `χρόνος` 的 `ό`、`✪`）自動逐字切補字型並對齊基線。
 
-### 3. 並行搜片、下載與多方案適配
+### 3. 並行搜片、下載、來源可視化與本地手元適配
 - **三方案拆分解耦**：支援 `bilibili`、`youtube (pytubefix)`、`youtube (yt-dlp)`，設定欄位依方案分開顯示。
+- **來源與快取狀態一目了然**：編輯單曲時於頂欄與手動替換區即時標示目前修改對象、下載源平台（`YouTube` / `Bilibili` / `本地手元影片`）、目標檔名與本地快取狀態，下載紀錄同步標記來源。
+- **本地手元影片選項**：Step 2 支援直接上傳或指定本機手元錄影（`.mp4` 直接寫入；`.mov` / `.mkv` / `.webm` 自動經 FFmpeg 封裝／轉碼為 `videos/downloads/{曲ID}-{難度}.mp4`）。
 - **搜尋精準度強化**：頻道搜尋自動剔除高頻冗詞（如 `CHUNITHM`／`譜面確認`），並修復短英文帶空格曲名（如 `Ai Nov`）匹配，失敗自動退回全站搜尋。
 - **並行搜尋與下載**：Step 3 支援多執行緒並行搜片（邊搜邊落盤）與按檔案去重的多執行緒並行下載（具快取索引執行緒鎖）。
 
-### 4. 時間軸剪輯介面與 Markdown 評論
-- **剪輯軟體式時間軸**（`st_pages/4_Edit_Video_Content.py`、`utils/TimelineUtils.py`）：同頁管理 **片頭（Intro）／曲目軌道（Main）／片尾（Ending）**，支援總時長統計、曲目增刪／上下移、插入存檔曲目或自訂曲目。
-- **Markdown + 顏色標籤渲染**（`utils/TextRenderer.py`）：支援富文本評論、自動中英日分詞換行、描邊與 Emoji，並可在編輯頁即時渲染預覽。
+### 4. 仿 PR 三區剪輯工作台、PS 貼圖圖層與富文本樣式編輯器
+- **統一淺色 PR 工作室介面**（`st_pages/4_Edit_Video_Content.py`、`utils/NleTimelineComponent.py`、`utils/ProgramMonitorComponent.py`）：
+  - **程式監視器（`Program: 合成預覽` / `Source: 原素材`）**：預設即時合成譜面實幀＋成績底圖＋富文本文字（依 `customization.json` 座標），並可切換檢視原素材影片／底圖與使用無框走帶裁剪列（入點 In ～ 出點 Out）。
+  - **PS 式前景圖片圖層**：可插入 PNG/JPG/WEBP 圖片（圖層位於文本前方），於 `Program` 視窗直接拖曳移動位置與縮放大小，並於 Step 5/6 自動烘焙進背景圖。
+  - **水平多軌時間軸**：支援時間標尺跳轉、V2 評論軌（含 **`✂️ 剪開文字`** 剃刀分段）、V1 畫面軌（難度色條、同軌拖放排序、拖拉右緣調時長）、A1 音訊軌與縮放。
+  - **`N20 → N1 → B30 → B1` 倒序排列**：新建配置預設採倒序，時間軸與頂欄亦提供一鍵 `↕️ N20→B1` 重排。
+  - **插入過渡影片與 B30 模版卡**：`➕ 素材库` 支援匯入過渡過場影片（CPU/GPU 皆支援全螢幕渲染）與新增 B30 模版成績卡（支援手動填寫、匯入 JSON 或拉取水魚／落雪查分器）。
+- **富文本工具列、樣式編輯器與自動即時預覽**（`utils/TextRenderer.py`、`utils/CommentEditorUI.py`）：支援快捷格式工具列、單片段字體／字號／顏色／描邊／行距／對齊覆寫（含 5 組預設與「套用到全部曲目」）、多語言分詞換行與輸入即重繪。
 
 ### 5. CPU / GPU 雙路同步渲染
 - **CPU 路徑**（`utils/SegmentUtils.py`）與 **GPU 路徑**（`utils/Quadrants/QuadAccel.py`、`QuadRenderer.py`，支援 Vulkan / CUDA / CPU 回退）層序完全同步：當底圖帶透明視窗（如 `mmj`）時自動啟用 `board_above`，將卡片裝飾壓在譜面影片上方。
 - 相容新舊版 FFmpeg（`-fps_mode` 取代已移除的 `-vsync`），支援響度均衡與 `xfade` 島式分段拼接。
 
 ### 6. 遠端預覽支援（Antigravity MCP App）
-- 搭配獨立插件 `chugen-preview`，可直接透過 Antigravity MCP 遠端中繼預覽存檔狀態、成績圖、實測幀，並編輯時間軸與即時預覽 Markdown 評論渲染效果（無需額外開放本機端口）。
+- 搭配獨立插件 `chugen-preview`，可直接透過 Antigravity MCP 遠端中繼預覽存檔狀態、成績圖、實測幀，並提供富文本工具列、單片段樣式編輯器與 350ms 防抖自動即時預覽（無需額外開放本機端口）。
 
 ---
 
@@ -102,8 +109,8 @@ flowchart LR
 | **Step 0** | `0_homepage.py` | 檢查曲庫同步狀態，可一鍵更新全部或僅更新日／國際服（`chunirec` + 定數表）。 |
 | **Step 1** | `1_Setup_Achivments.py` | 先選區服（CN / INT / JP）：國服走水魚／落雪 OAuth；日／國際服使用油猴 v5.3 匯出 JSON 上傳建檔。 |
 | **Step 2** | `Generate_Pic_Resources.py` | 預覽與生成成績圖，支援三服定數切換與基準服同步。 |
-| **Step 3** | `3_Confirm_Videos.py` | 並行搜尋與人工校對每首曲目的譜面確認影片，設定並行數後一鍵下載。 |
-| **Step 4-1 / 4-2** | `4_Edit_Video_Content.py` / `5_Edit_OpEd_Content.py` | 時間軸增刪排序、調整起訖剪輯秒數、撰寫 Markdown 評論並即時預覽、編輯片頭與片尾介紹頁。 |
+| **Step 3** | `3_Confirm_Videos.py` | 並行搜尋與人工校對下載源（YouTube / Bilibili / 本地手元影片），查看快取狀態後一鍵下載。 |
+| **Step 4-1 / 4-2** | `4_Edit_Video_Content.py` / `5_Edit_OpEd_Content.py` | 仿 PR 剪輯工作台（`Program` 合成預覽、PS 前景貼圖、水平多軌時間軸、`✂️ 剪開文字`、`N20→B1` 倒序、插入過渡／B30 模版卡、富文本與樣式編輯）。 |
 | **Step 5 / 6** | `6_Compostie_Videos.py` | 一鍵烘焙含評論的完整底圖、選擇 CPU 或 GPU 加速逐段渲染，並最終拼接成片。 |
 
 ---
@@ -114,11 +121,13 @@ flowchart LR
 
 | 語法 | 效果 |
 | :--- | :--- |
-| `**粗體**`、`*斜體*`、`~~刪除線~~` | 行內文字樣式 |
+| `**粗體**`、`*斜體*`、`<u>底線</u>`、`~~刪除線~~` | 行內文字樣式 |
 | `` `高亮標記` `` | 圓角半透明底色高亮膠囊 |
 | `# 大標題`、`## 中標題`、`### 小標題` | 依比例放大並加粗的標題行 |
 | `- 清單項目`、`> 引用區塊` | 項目符號縮排／左側豎線引用框 |
-| `<color:#ff6699>自訂顏色</color>` | 套用十六進位色碼或標準英文顏色名 |
+| `<color:#ff6699>...</color>`、`<bg:#1e293b>...</bg>` | 自訂文字顏色／文字背景底色膠囊 |
+| `<size:34>...</size>`、`<stroke:#fde047>...</stroke>`、`<font:字體名>...</font>` | 局部字號（支援 `px` 或 `1.3x`）／局部描邊色／局部字體 |
+| `[left]`、`[center]`、`[right]` | 單行段落水平對齊（置於該行開頭） |
 | `[静音]`、`[无底图]` | **僅用於片頭／片尾頁**：靜音該頁 BGM／不疊底圖（純背景影片） |
 
 ---
@@ -136,11 +145,15 @@ flowchart LR
 │   ├── PageUtils.py               # N20/B30 切分、遊玩次數解析、內聯標記解析
 │   ├── SheetConstantSync.py       # 官網版本檢測、chunirec、定數表、變動歷史與別名
 │   ├── ImageUtils.py              # 成績圖繪製、官方封繪兜底、文字圖烘焙
-│   ├── TextRenderer.py            # 多語言分詞換行、Markdown/色標與 Emoji 渲染
-│   ├── TimelineUtils.py           # 時間軸片頭/曲目/片尾資料操作與統計
+│   ├── TextRenderer.py            # 多語言分詞換行、富文本/色標/樣式覆寫與 Emoji 渲染
+│   ├── TimelineUtils.py           # 時間軸重排/剪開文字/過渡匯入/B30 模版卡建構
+│   ├── CommentEditorUI.py         # 富文本快捷工具列、樣式編輯器與快取即時預覽
+│   ├── NleTimelineComponent.py    # Streamlit v2 水平多軌時間軸雙向元件
+│   ├── ProgramMonitorComponent.py # 16:9 合成程式監視器與 PS 式可拖曳貼圖圖層
 │   ├── video_crawler.py           # Bilibili / pytubefix / yt-dlp 搜尋與下載器
 │   ├── SegmentUtils.py            # CPU (FFmpeg) 單段生成與濾鏡鏈
 │   └── Quadrants/                 # GPU (Quadrants Vulkan/CUDA) 合成核心與 I/O
+├── docs/                          # 使用指南與工作交接文件（HANDOFF_20261207.md）
 ├── external_scripts/              # CHUNITHM-NET 油猴匯出腳本 (v5.3) 與輔助腳本
 ├── assets/                        # 底圖模板、版本圖標、思源黑體、BGM 與封面快取
 ├── music_datasets/                # 本機三服曲庫、定數歷史表與曲名別名表
