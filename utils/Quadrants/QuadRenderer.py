@@ -523,8 +523,17 @@ def render_video_segment(
     video_reader = None
     writer = None
     try:
-        # 1. 背景视频
+        # 1. 背景视频：模板有專屬底圖（例 mmj 舞台圖）時改用它的影片，
+        #    且不再套 darkness（底圖已含色彩填色）。
         bg_video_path = os.path.abspath(f"{bgclips_path}/bg.mp4")
+        try:
+            from utils.IntroBackground import ensure_intro_bg_video
+            _theme_bg = ensure_intro_bg_video((ctx.style_config or {}).get('themes'))
+            if _theme_bg:
+                bg_video_path = os.path.abspath(_theme_bg)
+                darkness = 0
+        except Exception as exc:
+            print(f"[QuadRenderer] 模板底圖不可用，退回 bg.mp4：{exc}")
         if not os.path.exists(bg_video_path):
             raise FileNotFoundError(f"背景视频不存在: {bg_video_path}")
         bg_reader = VideoFrameReader(bg_video_path, av1_decoder=ctx.av1_decoder)

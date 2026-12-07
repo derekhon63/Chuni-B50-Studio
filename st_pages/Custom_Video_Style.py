@@ -329,7 +329,7 @@ _TEMPLATE_CAPS = {
     },
     "mmj": {
         "draw": "Best/NEW 序号、曲名（多行）、难度与定数、游玩次数（PC 数）、分数、rating、FC/AJ、版本 Logo、曲绘",
-        "edit": "版本 Logo、曲绘（开关）、背景图片（可当背景视频用，底图带透明视频窗）",
+        "edit": "版本 Logo、曲绘（开关）、底图（mmj 舞台图 Background.png）",
         "no": "难度框、rating 新旧对比（B30 变化）、曲师",
     },
 }
@@ -660,19 +660,19 @@ if os.path.exists(custom_dir):
                     _mmj_bg_dir = os.path.join(image_root_path, "Base/intro", "mmj")
                     _mmj_bg_path = os.path.join(_mmj_bg_dir, "Background.png")
                     _mmj_bg_bak = os.path.join(_mmj_bg_dir, "Background_bak.png")
-                    st.info("mmj 的片头背景是**背景图片**，不是默认背景视频；当前使用的是下面这张。", icon="ℹ️")
+                    st.info("mmj 的**底图**是这张舞台图（不是默认的 bg.mp4）；成绩板透明处透出的就是它。", icon="ℹ️")
                     if os.path.exists(_mmj_bg_path):
-                        st.image(_mmj_bg_path, caption="背景图预览窗（mmj 片头）", width=520)
-                        st.caption(f"当前背景图：Background.png ({os.path.getsize(_mmj_bg_path) / 1024 / 1024:.2f} MB)")
+                        st.image(_mmj_bg_path, caption="底图预览窗（mmj）", width=520)
+                        st.caption(f"当前底图：Background.png ({os.path.getsize(_mmj_bg_path) / 1024 / 1024:.2f} MB)")
                     else:
                         st.warning("未找到 Background.png（mmj 片头背景图）。", icon="⚠️")
                     _mmj_bg_new = st.file_uploader(
-                        "上传新的背景图（.png，替换 mmj 片头背景）",
+                        "上传新的底图（.png，替换 mmj 舞台底图）",
                         type=["png"], key="mmj_bg_img_upload",
                         help="替换 assets/images/Base/intro/mmj/Background.png；原图会备份成 Background_bak.png",
                     )
                     if _mmj_bg_new is not None:
-                        if st.button("确认替换背景图", type="primary", key="mmj_bg_img_confirm", width="stretch"):
+                        if st.button("确认替换底图", type="primary", key="mmj_bg_img_confirm", width="stretch"):
                             try:
                                 if os.path.exists(_mmj_bg_path) and not os.path.exists(_mmj_bg_bak):
                                     shutil.copy2(_mmj_bg_path, _mmj_bg_bak)
@@ -682,12 +682,12 @@ if os.path.exists(custom_dir):
                                 _cached_intro_bg = os.path.join(bgclips_path, "bg_intro_mmj.mp4")
                                 if os.path.exists(_cached_intro_bg):
                                     os.remove(_cached_intro_bg)
-                                st.success("已更新 mmj 背景图；背景影片快取已清除，出片时会依新图重生。", icon="✅")
+                                st.success("已更新 mmj 底图；底图影片快取已清除，出片时会依新图重生。", icon="✅")
                                 st.rerun()
                             except Exception as _mmj_exc:
                                 st.error(f"替换失败：{_mmj_exc}", icon="❌")
                     st.divider()
-                    st.caption("以下是全片共用的背景视频（曲目片段／其他模板用得到）：")
+                    st.caption("以下是全片共用的背景视频 bg.mp4（没有专属底图的模板用）：")
 
                 st.info("上传视频背景素材（.mp4，分辨率推荐 1080p）", icon="ℹ️")
                 st.warning("请不要上传过长过大的文件（> 1min | > 10MB），否则会导致生成时因内存不足直接失败", icon="⚠️")

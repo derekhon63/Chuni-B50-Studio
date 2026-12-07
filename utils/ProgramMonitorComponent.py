@@ -286,12 +286,25 @@ def _rgb_to_hex(rgb) -> str:
 
 
 def bg_frame_rgba(style_cfg: Optional[dict], width: int = 1920, height: int = 1080):
-    """全片背景影片（bg.mp4）的一帧，套上出片同样的 darkness，回傳 RGBA 圖。
+    """「底圖」那一層的一帧：模板有專屬底圖（例 mmj 的舞台圖 Background.png）就用它，
+    否則用全片共用的 bg.mp4 一帧（套上出片同样的 darkness）。
 
-    曲目片段的成绩板是透明的，出片时透明处就是透出这帧背景视频；
-    预览要跟成片一致，就得先把这层铺上。
+    曲目片段的成绩板是透明的，出片时透明处透出的就是这一层。
     """
-    from utils.Variables import bgclips_path
+    from utils.Variables import bgclips_path, image_root_path
+
+    theme = str((style_cfg or {}).get("themes") or "default")
+    theme = theme[7:] if theme.startswith("custom_") else theme
+    still_bg = os.path.join(image_root_path, "Base", "intro", theme, "Background.png")
+    if is_artifact_valid(still_bg):
+        try:
+            with Image.open(still_bg) as s_im:
+                img = s_im.convert("RGB")
+                if img.size != (width, height):
+                    img = img.resize((width, height), Image.Resampling.LANCZOS)
+                return img.convert("RGBA")
+        except Exception:
+            pass
 
     bg_clip = os.path.join(bgclips_path, "bg.mp4")
     if not is_artifact_valid(bg_clip):

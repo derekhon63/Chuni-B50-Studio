@@ -1077,6 +1077,16 @@ class VideoSegmentGenerator(VideoGenerator):
             return input_args, v_chain + a_chain, 'a_out'
         
         bg_video_path = os.path.abspath(f"{bgclips_path}/bg.mp4").replace('\\', '/')
+        # 模板有專屬底圖（例 mmj 的舞台圖）時，「底圖」那一層改用它的影片，
+        # 而且不再套 darkness（底圖本身已含色彩填色）。
+        try:
+            from utils.IntroBackground import ensure_intro_bg_video
+            _theme_bg_video = ensure_intro_bg_video((self.style_config or {}).get('themes'))
+            if _theme_bg_video:
+                bg_video_path = os.path.abspath(_theme_bg_video).replace('\\', '/')
+                darkness = 0
+        except Exception as exc:
+            print(f"[SegmentUtils] 模板底圖不可用，退回 bg.mp4：{exc}")
         main_image_path = self._get_main_image_path(clip_config)
         video_path = self._get_video_path(clip_config)
         overlay_timeline = resolve_clip_overlay_timeline(clip_config, main_image_path, float(duration))
