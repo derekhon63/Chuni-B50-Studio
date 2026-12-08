@@ -29,6 +29,7 @@ from typing import Optional, Tuple
 
 from PIL import Image
 
+from core.image_common import board_has_transparency as _board_has_transparency, rgb_to_hex
 from core.page_utils import parse_oped_text_markers
 from core.paths import is_artifact_valid, resolve_app_path, resolve_data_path
 from core.text_render import render_text_to_image, resolve_text_style_params
@@ -41,31 +42,11 @@ def _asset_path(*parts) -> str:
 
 
 def board_has_transparency(path: Optional[str]) -> bool:
-    """成绩板是否带透明洞（mmj 这类平面模板有，default/init 没有）。
+    """成績板是否帶透明洞；預覽這條路徑的 path 是存檔內相對路徑，要先錨到 DATA_ROOT。
 
-    有洞的模板要倒过来合成：影片先铺，卡片再压上去，否则卡片上的装饰会被影片盖掉。
+    實作在 `core.image_common`（與渲染共用同一份判定），這裡只補路徑解析。
     """
-    if not path:
-        return False
-    resolved = resolve_data_path(path)
-    if not os.path.exists(resolved):
-        return False
-    try:
-        with Image.open(resolved) as im:
-            if im.mode not in ("RGBA", "LA"):
-                return False
-            a = im.getchannel("A")
-            hist = a.histogram()
-            total = im.width * im.height
-            return (sum(hist[:20]) / total) > 0.2
-    except Exception:
-        return False
-
-
-def rgb_to_hex(rgb) -> str:
-    if not isinstance(rgb, (list, tuple)) or len(rgb) < 3:
-        return "#FFFFFF"
-    return "#{:02x}{:02x}{:02x}".format(*[max(0, min(255, int(c))) for c in rgb[:3]])
+    return _board_has_transparency(path, resolve_data=True)
 
 
 def bg_frame_rgba(style_cfg: Optional[dict], width: int = 1920, height: int = 1080):

@@ -14,7 +14,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FORBIDDEN_UI = {"streamlit", "nicegui"}
 FORBIDDEN_LEGACY = {"utils"}
-SKIP_DIRS = {".git", ".venv", "tools", "_tmp", "__pycache__", ".pytest_cache"}
+SKIP_DIRS = {".git", ".venv", "tools", "__pycache__", ".pytest_cache"}
 
 
 def _python_files(*paths):

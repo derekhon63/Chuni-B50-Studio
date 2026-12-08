@@ -14,6 +14,8 @@ from urllib.request import urlopen, Request
 from urllib.error import HTTPError
 import os, re, tempfile, unicodedata, math
 
+from core.image_common import save_png_atomic as _save_png_atomic
+
 
 # ============================================================================
 # Emoji 源配置 - 支持国内 CDN + 兜底机制
@@ -1545,19 +1547,6 @@ class TextRenderer:
 # ============================================================================
 # 便捷函数
 # ============================================================================
-
-def _save_png_atomic(image: Image.Image, output_path: str) -> None:
-    """先写同目录临时文件再 os.replace：渲染中断时保留上一张完整图，不留半张 PNG。"""
-    output_dir = os.path.dirname(output_path) or "."
-    os.makedirs(output_dir, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".png", dir=output_dir)
-    os.close(fd)
-    try:
-        image.save(tmp_path, "PNG")
-        os.replace(tmp_path, output_path)
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
 
 def render_text_to_image(
     text: str,

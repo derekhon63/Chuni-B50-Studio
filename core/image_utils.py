@@ -15,6 +15,7 @@ import hashlib, json, os, sys, tempfile, traceback
 from typing import Optional
 from PIL.Image import Resampling
 from PIL import Image, ImageDraw, ImageFont
+from core.image_common import file_stamp_ns as _file_stamp, save_png_atomic as _save_png_atomic
 from core.page_utils import calculate_rating, parse_oped_text_markers
 from core.paths import (
     is_artifact_valid,
@@ -112,26 +113,6 @@ IMAGE_RENDER_MANIFEST_NAME = "render_manifest.json"
 IMAGE_RENDER_MANIFEST_VERSION = 1
 
 
-def _save_png_atomic(image: Image.Image, output_path: str) -> None:
-    """先写同目录临时文件再 os.replace：中断时保留上一张完整图，不留半张 PNG。"""
-    output_dir = os.path.dirname(output_path) or "."
-    os.makedirs(output_dir, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".png", dir=output_dir)
-    os.close(fd)
-    try:
-        image.save(tmp_path, "PNG")
-        os.replace(tmp_path, output_path)
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-
-
-def _file_stamp(path: str) -> str:
-    try:
-        stat = os.stat(path)
-        return f"{stat.st_mtime_ns}:{stat.st_size}"
-    except OSError:
-        return "missing"
 
 
 def _notify(on_warning, level: str, message: str) -> None:

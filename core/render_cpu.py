@@ -11,11 +11,13 @@ from typing import Any, Dict, List, Tuple, Optional
 
 from moviepy import ImageClip
 
-from utils.DataUtils import sort_video_files
-from utils.ImageUtils import create_blank_image
-from utils.PageUtils import format_time_difference
-from utils.PathUtils import is_artifact_valid, load_config, save_config, ERROR_LOG_DIR, TEMP_GENERATED_DIR
-from utils.Variables import (REVERSE_LEVEL_LABELS, image_root_path,
+from core.data_utils import sort_video_files
+from core.image_utils import create_blank_image
+from core.page_utils import format_time_difference
+from core.image_common import board_has_transparency, file_stamp_unix as _file_stamp
+from core.paths import (is_artifact_valid, load_config, save_config, resolve_app_path,
+                        ERROR_LOG_DIR, TEMP_GENERATED_DIR)
+from core.variables import (REVERSE_LEVEL_LABELS, image_root_path,
                              SOFTWARE_ENCODER, fallback_encoder_on_failure)
 
 
@@ -75,25 +77,6 @@ def resolve_clip_video_path(clip_config: dict) -> str:
         "—— 到【搜索、检查和下载视频】页补齐，或把视频按 曲ID-难度.mp4 放进 "
         "videos/downloads 后重新生成配置")
 
-
-def board_has_transparency(path: Optional[str]) -> bool:
-    """成绩板是否带透明洞（mmj 这类平面模板有，default/init 没有）。
-
-    有洞的模板要倒过来合成：影片先铺，卡片再压上去，否则卡片上的装饰会被影片盖掉。
-    """
-    if not path or not os.path.exists(path):
-        return False
-    try:
-        from PIL import Image as _Image
-        with _Image.open(path) as im:
-            if im.mode not in ("RGBA", "LA"):
-                return False
-            a = im.getchannel("A")
-            hist = a.histogram()
-            total = im.width * im.height
-            return (sum(hist[:20]) / total) > 0.2
-    except Exception:
-        return False
 
 def _video_has_audio(video_path: str) -> bool:
     """用 ffprobe 判斷過渡／素材影片是否含有音軌。"""
@@ -165,17 +148,6 @@ def resolve_clip_overlay_timeline(
 def _digest(payload: Any) -> str:
     return hashlib.sha1(json.dumps(payload, sort_keys=True, default=str)
                         .encode('utf-8')).hexdigest()[:16]
-
-
-def _file_stamp(path: Optional[str]) -> str:
-    """素材的 (mtime, size) 摘要；空路径/读不到都归一成固定串。"""
-    if not path:
-        return 'none'
-    try:
-        st = os.stat(path)
-        return f"{int(st.st_mtime)}:{st.st_size}"
-    except OSError:
-        return 'missing'
 
 
 def global_render_signature(encoder_param: dict, style_config: dict,
@@ -296,7 +268,7 @@ def measure_audio_gain_db(audio_path: Optional[str], start: float = 0,
     """
     if not audio_path or not os.path.exists(audio_path):
         return None
-    from utils.Quadrants.RenderIO import _measure_audio_rms
+    from core.render_gpu.RenderIO import _measure_audio_rms
     rms_db = _measure_audio_rms(audio_path, start, duration)
     if rms_db == -20.0:            # 探测失败的兜底值：宁可不均衡也别把整段推爆
         return None
@@ -316,7 +288,7 @@ def get_bg_duration(bg_video_path: str) -> float:
         return cached
     duration = 0.0
     try:
-        from utils.Quadrants.RenderIO import get_ffmpeg_binary
+        from core.render_gpu.RenderIO import get_ffmpeg_binary
         result = subprocess.run(
             [get_ffmpeg_binary('ffprobe'), '-v', 'error', '-show_entries',
              'format=duration', '-of', 'csv=p=0', bg_video_path],
@@ -482,7 +454,7 @@ class VideoGenerator:
         探测针对本路径实际调用的 ffmpeg 二进制，结果进程级缓存只探一次；解析结果同时
         写回 encoder_param['codec']，指纹与拼接读的就是这一个值。
         """
-        from utils.Quadrants.RenderIO import resolve_encoder, encoder_tuning
+        from core.render_gpu.RenderIO import resolve_encoder, encoder_tuning
         codec = resolve_encoder(self.encoder_param)
         self.encoder_name = codec
         args = ['-vcodec', codec]
@@ -590,7 +562,7 @@ class InfoSegmentGenerator(VideoGenerator):
         
         # 与编码器探测使用同一个 ffmpeg 二进制（bundled 优先）——
         # 探测结论只对执行编码的那个二进制有效
-        from utils.Quadrants.RenderIO import get_ffmpeg_binary
+        from core.render_gpu.RenderIO import get_ffmpeg_binary
         ffmpeg_exe = get_ffmpeg_binary('ffmpeg')
 
         # 先写 .part 再原子改名：中途被杀留下的半截文件不会被当成"已渲染"跳过
@@ -661,12 +633,12 @@ class InfoSegmentGenerator(VideoGenerator):
         背景影片解；其他片段仍用通用 bg.mp4。兩者都用影片輸入，出片流程不必分支，
         背景圖本身已含填色，因此不再套用 darkness。
         """
-        from utils.Variables import bgclips_path
+        from core.variables import bgclips_path
         self._bg_is_still_intro = False
         cid = str((clip_config or {}).get('id') or '')
         if cid.startswith(('intro_', 'ending_')):
             try:
-                from utils.IntroBackground import ensure_intro_bg_video
+                from core.intro_background import ensure_intro_bg_video
                 theme = (self.style_config or {}).get('themes')
                 intro_video = ensure_intro_bg_video(theme)
                 if intro_video:
@@ -674,7 +646,7 @@ class InfoSegmentGenerator(VideoGenerator):
                     return os.path.abspath(intro_video).replace('\\', '/')
             except Exception as exc:
                 print(f"[SegmentUtils] 片頭背景影片不可用，退回 bg.mp4：{exc}")
-        path = os.path.abspath(f"{bgclips_path}/bg.mp4").replace('\\', '/')
+        path = resolve_app_path(f"{bgclips_path}/bg.mp4").replace('\\', '/')
         if not os.path.exists(path):
             raise FileNotFoundError(f"背景视频不存在: {path}")
         return path
@@ -713,7 +685,7 @@ class InfoSegmentGenerator(VideoGenerator):
 
     def _get_bg_audio_path(self, clip_config: dict) -> Optional[str]:
         """获取背景音频路径"""
-        from utils.Variables import audios_path
+        from core.variables import audios_path
 
         # no_sound 必须短路返回 None：此前条件写成 (exists or no_sound)，
         # 勾了静音反而会把 BGM 路径带回去
@@ -904,7 +876,7 @@ class VideoSegmentGenerator(VideoGenerator):
         base_args = self._build_base_ffmpeg_args()
         
         # 与编码器探测使用同一个 ffmpeg 二进制（bundled 优先）
-        from utils.Quadrants.RenderIO import get_ffmpeg_binary
+        from core.render_gpu.RenderIO import get_ffmpeg_binary
         ffmpeg_exe = get_ffmpeg_binary('ffmpeg')
 
         # 先写 .part 再原子改名：中途被杀留下的半截文件不会被当成"已渲染"跳过
@@ -983,7 +955,7 @@ class VideoSegmentGenerator(VideoGenerator):
         }
     
     # def _build_ffmpeg_command(self, clip_config: dict) -> Tuple[List[str], str, str]:
-    #     from utils.Variables import bgclips_path
+    #     from core.variables import bgclips_path
         
     #     duration = clip_config['duration']
     #     start_time = clip_config['start']
@@ -1050,7 +1022,7 @@ class VideoSegmentGenerator(VideoGenerator):
     #     return input_args, ''.join(filter_parts), 'a_out'
     
     def _build_ffmpeg_command(self, clip_config: dict) -> Tuple[List[str], str, str]:
-        from utils.Variables import bgclips_path
+        from core.variables import bgclips_path
         
         duration = clip_config['duration']
         start_time = clip_config['start']
@@ -1080,7 +1052,7 @@ class VideoSegmentGenerator(VideoGenerator):
         # 模板有專屬底圖（例 mmj 的舞台圖）時，「底圖」那一層改用它的影片，
         # 而且不再套 darkness（底圖本身已含色彩填色）。
         try:
-            from utils.IntroBackground import ensure_intro_bg_video
+            from core.intro_background import ensure_intro_bg_video
             _theme_bg_video = ensure_intro_bg_video((self.style_config or {}).get('themes'))
             if _theme_bg_video:
                 bg_video_path = os.path.abspath(_theme_bg_video).replace('\\', '/')
@@ -1324,7 +1296,7 @@ def _run_encode(cmd: List[str]):
     改走 RenderIO 的登记通道后，取消会真的终止本次编码；被终止的片段按失败记账，
     下一段开头的检查点随即结束整场。
     """
-    from utils.Quadrants.RenderIO import run_owned_complete
+    from core.render_gpu.RenderIO import run_owned_complete
     rc, out, err = run_owned_complete(cmd)
     if rc != 0:
         raise subprocess.CalledProcessError(rc, cmd, output=out, stderr=err)
@@ -1333,7 +1305,7 @@ def _run_encode(cmd: List[str]):
 def _render_checkpoint():
     """渲染循环里的取消检查点；没有活动任务时什么都不做（页 6 之外调用也安全）。"""
     try:
-        from utils.Quadrants.RenderIO import render_checkpoint
+        from core.render_gpu.RenderIO import render_checkpoint
         render_checkpoint()
     except ImportError:
         pass
@@ -1347,13 +1319,13 @@ def gen_black_video(duration: float, resolution: tuple[int, int]):
         duration: 视频时长（秒）
         resolution: 分辨率 (width, height)
     """
-    from utils.Variables import bgclips_path
+    from core.variables import bgclips_path
     
     black_frame = create_blank_image(resolution[0], resolution[1], color=(0, 0, 0, 1))
     clip = ImageClip(black_frame).with_duration(duration)
     if clip is None:      # moviepy 的 with_duration 标注允许返回 None
         raise RuntimeError("生成纯黑底板失败：ImageClip 没有返回可用对象")
-    clip.write_videofile(f"{bgclips_path}/black_bg.mp4", fps=DEFAULT_FPS)
+    clip.write_videofile(resolve_app_path(f"{bgclips_path}/black_bg.mp4"), fps=DEFAULT_FPS)
 
 
 def clip_is_fresh(output_file: str, *, force_render: bool, global_sig: Optional[str],
@@ -1498,7 +1470,7 @@ def render_all_video_clips(
             传入 False 时片段不烘焙转场，由拼接阶段的 xfade 统一处理
             （与 quad 路径保持一致，回退与 GPU 片段混用时过渡风格统一）。
     """
-    from utils.Variables import bgclips_path
+    from core.variables import bgclips_path
     
     resolution = encoder_param['resolution']
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -1525,7 +1497,7 @@ def render_all_video_clips(
     # 编码器与帧率都在算指纹之前定下来并写回：指纹、每段的 -vcodec、拼接阶段读的是
     # 同一个 encoder_param，谁都不许再各自挑一次（以前页面写 libx264、渲染器却自己探测，
     # 账面值从来没进过 ffmpeg 命令行）。
-    from utils.Quadrants.RenderIO import resolve_encoder
+    from core.render_gpu.RenderIO import resolve_encoder
     resolve_encoder(encoder_param)
     global_sig = global_render_signature(encoder_param, style_config, trans_param, bake_fades)
     # 指纹与下面的 render_selected_clips 用同一个 bg 累计口径（intro→main→ending）：
@@ -1551,7 +1523,7 @@ def render_all_video_clips(
     print(f"需要渲染 {len(to_render)} 个新片段，跳过 {len(existing)} 个已存在片段")
     
     # 如果底板视频不存在则生成一份新的
-    if not os.path.exists(f"{bgclips_path}/black_bg.mp4"):
+    if not os.path.exists(resolve_app_path(f"{bgclips_path}/black_bg.mp4")):
         gen_black_video(5, resolution)
     
     # 转场不启用、或交由拼接阶段做 xfade 时，片段内不烘焙淡变
@@ -1664,7 +1636,7 @@ def _probe_duration(path: str) -> Optional[float]:
     读不出既包括文件损坏，也包括"根本不是一个容器"——正是 -f concat 会静默跳过的那类输入。
     """
     try:
-        from utils.Quadrants.RenderIO import get_ffmpeg_binary
+        from core.render_gpu.RenderIO import get_ffmpeg_binary
         r = subprocess.run(
             [get_ffmpeg_binary('ffprobe'), '-v', 'error', '-show_entries',
              'format=duration', '-of', 'csv=p=0', path],
@@ -1678,7 +1650,7 @@ def _probe_duration(path: str) -> Optional[float]:
 def _audio_signature(path: str) -> Optional[Tuple[str, int, int]]:
     """取音频流的 (codec, 采样率, 声道数)；取不到返回 None。"""
     try:
-        from utils.Quadrants.RenderIO import get_ffmpeg_binary
+        from core.render_gpu.RenderIO import get_ffmpeg_binary
         r = subprocess.run(
             [get_ffmpeg_binary('ffprobe'), '-v', 'error', '-select_streams', 'a:0',
              '-show_entries', 'stream=codec_name,sample_rate,channels',
@@ -1700,7 +1672,7 @@ def _unify_audio(sorted_files: List[str], final_clips_dir: str,
     渲染收尾时会被一并清掉。必须在 concat 之前做：`-c copy` 拼接对采样率/声道数
     不一致的输入只会按第一段建轨，后续段的时间基全错（见 _build_base_ffmpeg_args）。
     """
-    from utils.Quadrants.RenderIO import get_ffmpeg_binary
+    from core.render_gpu.RenderIO import get_ffmpeg_binary
     tmp_dir = os.path.join(TEMP_GENERATED_DIR, 'audio_unify')
     os.makedirs(tmp_dir, exist_ok=True)
     replaced = {}
@@ -1837,7 +1809,7 @@ def combine_full_video_direct(final_clips_dir: str, username: str) -> str:
         if os.path.exists(output_path):
             print(f"[信息] 输出目录里已有 {os.path.basename(output_path)}，"
                   f"本次拼接成功后才会替换它")
-        from utils.Quadrants.RenderIO import get_ffmpeg_binary
+        from core.render_gpu.RenderIO import get_ffmpeg_binary
         cmd = [
             get_ffmpeg_binary('ffmpeg'), '-y',
             '-hide_banner',
