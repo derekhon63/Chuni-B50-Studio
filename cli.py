@@ -316,6 +316,47 @@ def cmd_preview(args) -> int:
     return 0
 
 
+def _prepare_progress(kind: str, done: int, total: int, key: str, status: str,
+                      reason: str = "") -> None:
+    """把逐首進度印到 stderr（stdout 留給 JSON 結果）。"""
+    tail = f" · {reason}" if reason else ""
+    print(f"[{kind}] {done}/{total} {key} {status}{tail}", file=sys.stderr, flush=True)
+
+
+def cmd_prepare_plan(args) -> int:
+    from core import prepare_ops
+
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        result = prepare_ops.plan(entry["paths"], force=args.force, limit=args.limit)
+    _emit({"save": f"{entry['username']}/{entry['save_id']}", "plan": result})
+    return 0
+
+
+def cmd_prepare_run(args) -> int:
+    from core import prepare_ops
+
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        paths = entry["paths"]
+        if args.dry_run:
+            result = prepare_ops.plan(paths, force=args.force, limit=args.limit)
+            _emit({"save": f"{entry['username']}/{entry['save_id']}",
+                   "dry_run": True, "plan": result})
+            return 0
+        if args.prepare_command == "cards":
+            result = prepare_ops.run_cards(
+                paths, force=args.force, limit=args.limit, on_progress=_prepare_progress)
+        elif args.prepare_command == "videos":
+            result = prepare_ops.run_videos(
+                paths, limit=args.limit, on_progress=_prepare_progress)
+        else:
+            result = prepare_ops.prepare_all(
+                paths, force=args.force, limit=args.limit, on_progress=_prepare_progress)
+    _emit({"save": f"{entry['username']}/{entry['save_id']}", "result": result})
+    return 0
+
+
 # ---------------------------------------------------------------- parser
 
 
@@ -401,6 +442,25 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("--max-w", type=int, default=960, help="輸出寬度（預設 960）")
     preview.add_argument("--out", default=None, help="輸出路徑（預設 _tmp/preview_*.jpg）")
     preview.set_defaults(func=cmd_preview)
+
+    prepare = sub.add_parser("prepare", help="② 準備：卡片與素材")
+    psub = prepare.add_subparsers(dest="prepare_command", required=True)
+
+    p = psub.add_parser("plan", help="逐首待辦與目前階段（唯讀）")
+    p.add_argument("--save", required=True, help="存檔：user/saveid 或 latest")
+    p.add_argument("--force", action="store_true", help="忽略既有卡片，全部重畫")
+    p.add_argument("--limit", type=int, default=None, help="只處理前 N 首")
+    p.set_defaults(func=cmd_prepare_plan)
+
+    for name, help_text in (("cards", "生成成績板卡片"),
+                            ("videos", "逐首補素材（下載）"),
+                            ("all", "先卡片再素材")):
+        p = psub.add_parser(name, help=help_text)
+        p.add_argument("--save", required=True, help="存檔：user/saveid 或 latest")
+        p.add_argument("--force", action="store_true", help="卡片：忽略既有，全部重畫")
+        p.add_argument("--limit", type=int, default=None, help="只處理前 N 首")
+        p.add_argument("--dry-run", action="store_true", help="只印計畫，不真的跑")
+        p.set_defaults(func=cmd_prepare_run)
 
     return parser
 
