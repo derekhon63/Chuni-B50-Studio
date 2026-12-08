@@ -152,10 +152,13 @@ def settings_from_config(G_config) -> dict:
     }
 
 
-def render_fetch_settings(G_config, settings=None) -> dict:
-    """渲染抓取设置区，返回当前控件值组成的设置字典"""
+def render_fetch_settings(G_config, settings=None, *, bordered=True) -> dict:
+    """渲染抓取设置区，返回当前控件值组成的设置字典
+
+    bordered=False：外層已經有卡片時不要再套一層邊框（設定頁用；舊 Step 3 保持 True）。
+    """
     base = settings_from_config(G_config) if settings is None else dict(settings)
-    with st.container(border=True):
+    with st.container(border=bordered):
         st.write("下载设置")
         col1, col2, col3 = st.columns([1, 0.35, 1.35], vertical_alignment="bottom")
         with col1:

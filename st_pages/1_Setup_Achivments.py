@@ -18,6 +18,12 @@ from utils.Variables import (jp_music_info_path, music_info_path, image_root_pat
 from utils import OAuthUtils
 from utils import SaveChips
 
+# ===== 下一步頁面：② 準備（2026-12-08 新增的合併頁）=====
+# st.switch_page 只認 st.navigation 已註冊的路徑，所以不能寫死：檔案不存在時退回舊的
+# 「生成成績圖」頁。判斷與 st_app.py 的 _HAVE_PREPARE 完全一致，兩邊不會各說各話。
+_HAVE_PREPARE = os.path.exists("st_pages/2_Prepare.py")
+_NEXT_STEP_PAGE = "st_pages/2_Prepare.py" if _HAVE_PREPARE else "st_pages/Generate_Pic_Resources.py"
+
 st.set_page_config(
     page_title="获取 / 管理 Best50 成绩与存档",
     page_icon="💾",
@@ -481,7 +487,9 @@ def load_user_info_from_file(username):
             # 更新 session_state
             st.session_state.update({
                 "username": user_info.get("username", username),
-                "config_saved": True
+                "config_saved": True,
+                # 這是「載入既有存檔」路徑，不是新建：下一步維持原本去向
+                "_save_just_created": False,
             })
             return True
         except Exception as e:
@@ -494,6 +502,10 @@ def load_user_info_from_file(username):
 # 初始化会话状态
 if 'config_saved' not in st.session_state:
     st.session_state.config_saved = False
+# 本輪是否「剛剛新建存檔成功」：只有它為真時，下一步才導向 ② 準備；
+# 載入既有存檔一律維持原本去向（舊生成成績圖頁）。
+if '_save_just_created' not in st.session_state:
+    st.session_state._save_just_created = False
 
 # ========== 新增：自动加载已存在用户的配置 ==========
 username = st.session_state.get("username", None)
@@ -955,6 +967,8 @@ def update_b50(update_function, local_username, save_paths, query_param):
             st.toast("请检查 b50_config.json 是否有内容，如没有则为清洗失败", icon="⚠️")
             st.session_state.data_updated_step1 = True
             st.session_state.config_saved = True
+            # 新建存檔（查分器取數）成功：下一步導向 ② 準備
+            st.session_state._save_just_created = True
             return b50_data
         else:
             st.error(f"获取 {safe_name} 的游戏数据失败: {b50_data['error']}", icon="❌")
@@ -1086,6 +1100,8 @@ if st.session_state.get('config_saved', False) or st.session_state.get('username
                                 st.warning("存档加载成功，但未找到用户信息。", icon="⚠️")
                             st.session_state.data_updated_step1 = True
                             st.session_state.config_saved = True
+                            # 載入既有存檔：下一步維持原本去向，不導向 ② 準備
+                            st.session_state._save_just_created = False
                             # 記住這次選擇：其他頁面重整後才回得到同一份存檔
                             SaveChips.remember_last_save(username, selected_save_id)
                             time.sleep(1)
@@ -1232,6 +1248,8 @@ if st.session_state.get('config_saved', False) or st.session_state.get('username
                                         st.session_state.save_id = _save_id
                                         st.session_state.data_updated_step1 = True
                                         st.session_state.config_saved = True
+                                        # 新建存檔（CSV／其他服）成功：下一步導向 ② 準備
+                                        st.session_state._save_just_created = True
                                         _miss = _missing_meta_titles(_processed)
                                         if _miss:
                                             st.session_state["_missing_meta_notice"] = (_save_id, _miss, _paths['data_file'])
@@ -1376,6 +1394,8 @@ if st.session_state.get('config_saved', False) or st.session_state.get('username
                                     st.toast(f"成功解析 {len(processed_data)} 首曲目", icon="✅")
                                     st.session_state.data_updated_step1 = True
                                     st.session_state.config_saved = True
+                                    # 新建存檔（INT／JP 上傳）成功：下一步導向 ② 準備
+                                    st.session_state._save_just_created = True
                                 
                                 except Exception as e:
                                     # 失败时清理
@@ -1547,6 +1567,8 @@ if st.session_state.get('config_saved', False) or st.session_state.get('username
                         st.session_state.save_id = save_id
                         st.session_state.data_updated_step1 = True
                         st.session_state.config_saved = True
+                        # 新建空白存檔：下一步導向 ② 準備
+                        st.session_state._save_just_created = True
                         st.success(f"已新建空白存档！用户名：{username}，区服：{selected_region}，存档时间：{save_id}", icon="✅")
                         st.rerun()
         
@@ -1560,13 +1582,27 @@ if st.session_state.get('config_saved', False) or st.session_state.get('username
             )
 
         if st.session_state.get('data_updated_step1', False):
+            # 只有「新建存檔」成功才導向新的 ② 準備；載入既有存檔維持原本去向。
+            # _HAVE_PREPARE 為假時（2_Prepare.py 不存在）一律退回舊的生成成績圖頁。
+            _go_prepare = bool(st.session_state.get('_save_just_created')) and _HAVE_PREPARE
+            _next_step_page = _NEXT_STEP_PAGE if _go_prepare else "st_pages/Generate_Pic_Resources.py"
             st.divider()
             col1, col2 = st.columns(2, gap="small", vertical_alignment="center")
             with col1:
-                st.write("确认数据无误后，前往下一步准备生成底图。")
+                if _go_prepare:
+                    st.write("存档已建立。确认数据无误后，前往「② 準備」一键产出卡片与素材。")
+                else:
+                    st.write("确认数据无误后，前往下一步准备生成底图。")
         
             with col2:
-                if st.button("下一步", help="您需要获取谱面数据后才能继续，因为您的存档依靠此数据生成" if not metadata_status else "", width='stretch', disabled=not metadata_status):
-                    st.switch_page("st_pages/Generate_Pic_Resources.py")
+                _next_help = ("您需要获取谱面数据后才能继续，因为您的存档依靠此数据生成"
+                              if not metadata_status else
+                              ("建档已完成，在这里进入「② 準備」：一键产出卡片与素材。" if _go_prepare else ""))
+                _next_label = "前往② 準備：一键产出卡片与素材" if _go_prepare else "下一步"
+                if st.button(_next_label, help=_next_help, width='stretch', disabled=not metadata_status):
+                    # 用後即清：否則去過 ②／③ 再回本頁，「建檔已完成」的文案會一直黏著，
+                    # 看起來像又新建了一次（驗證者回報）。清掉後回到一般「下一步」語義。
+                    st.session_state._save_just_created = False
+                    st.switch_page(_next_step_page)
 else:
     st.info("在上面的框里确认一下存档名，点「确定」就能继续。")

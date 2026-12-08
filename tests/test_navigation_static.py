@@ -1,0 +1,157 @@
+"""導航註冊表的靜態回歸測試（不啟動 Streamlit，秒級）。
+
+為什麼需要：2026-12-08 晚把四個舊頁改成 visibility="hidden" 時踩過一次——頁面物件建了、
+卻忘記一併傳進 st.navigation（visibility 只負責不畫在側欄，不負責註冊）。症狀是
+st.page_link 在執行期丟 StreamlitPageNotFoundError，而既有 52 條 SaveState 測試完全
+看不到這件事（全綠）。這裡用 AST 把「哪些頁被建出來、哪些頁真的被註冊」對起來。
+
+執行：venv\\Scripts\\python.exe -m unittest discover tests -v
+"""
+import ast
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "st_app.py"
+SETTINGS = ROOT / "st_pages" / "0_homepage.py"
+SETUP = ROOT / "st_pages" / "1_Setup_Achivments.py"
+
+
+def _tree(path: Path) -> ast.Module:
+    return ast.parse(path.read_text(encoding="utf-8"))
+
+
+def _is_page_call(node) -> bool:
+    return (isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "Page")
+
+
+def _keyword(call, name):
+    for kw in call.keywords:
+        if kw.arg == name:
+            return kw.value
+    return None
+
+
+def _first_string_arg(call):
+    if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str):
+        return call.args[0].value
+    return None
+
+
+class PageRegistryTest(unittest.TestCase):
+    """st_app.py：隱藏頁建了就要註冊，且指到的檔案真的存在。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tree = _tree(APP)
+        # 所有 st.Page(...) 賦值：變數名 -> call
+        cls.page_vars = {}
+        for node in ast.walk(cls.tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                if _is_page_call(node.value):
+                    cls.page_vars[node.targets[0].id] = node.value
+            # if 分支裡的 prepare = st.Page(...)
+            elif isinstance(node, ast.If):
+                for branch in (node.body, node.orelse):
+                    for sub in branch:
+                        if isinstance(sub, ast.Assign) and len(sub.targets) == 1 and isinstance(sub.targets[0], ast.Name):
+                            if _is_page_call(sub.value):
+                                cls.page_vars[sub.targets[0].id] = sub.value
+        # 註冊到導航清單的變數名：收集所有 List 裡出現的 Name（涵蓋 _flow_pages 的兩段）
+        cls.registered = set()
+        for node in ast.walk(cls.tree):
+            if isinstance(node, ast.List):
+                for elt in node.elts:
+                    if isinstance(elt, ast.Name):
+                        cls.registered.add(elt.id)
+
+    def test_page_objects_are_created(self):
+        self.assertGreaterEqual(len(self.page_vars), 9,
+                                f"st.Page 物件數量不對：{sorted(self.page_vars)}")
+
+    def test_four_hidden_pages(self):
+        hidden = [name for name, call in self.page_vars.items()
+                  if isinstance(_keyword(call, "visibility"), ast.Constant)
+                  and _keyword(call, "visibility").value == "hidden"]
+        self.assertEqual(sorted(hidden),
+                         ["confirm_videos", "custom_save", "custom_style", "gen_pic"],
+                         "隱藏頁清單變了；若刻意增減，請同步更新本測試與設定頁入口")
+
+    def test_every_page_is_registered_in_navigation(self):
+        missing = sorted(set(self.page_vars) - self.registered)
+        self.assertEqual(missing, [],
+                         "這些 st.Page 建了卻沒放進 st.navigation 的頁面清單，"
+                         f"st.page_link 會找不到（實際踩過）：{missing}")
+
+    def test_hidden_page_files_exist(self):
+        for name in ("gen_pic", "confirm_videos", "custom_style", "custom_save"):
+            rel = _first_string_arg(self.page_vars[name])
+            self.assertIsNotNone(rel, f"{name} 的路徑不是字面字串")
+            self.assertTrue((ROOT / rel).is_file(), f"{name} 指到不存在的檔案：{rel}")
+
+
+class SettingsEntriesTest(unittest.TestCase):
+    """設定頁：四個進階工具入口都要指到那四個隱藏頁，且各有不同 label。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tree = _tree(SETTINGS)
+        cls.links = []
+        for node in ast.walk(cls.tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            attr = func.attr if isinstance(func, ast.Attribute) else (
+                func.id if isinstance(func, ast.Name) else None)
+            if attr == "page_link":
+                path = _first_string_arg(node)
+            elif attr == "_tool_row":
+                # 進階工具那四列是 _tool_row(title, desc, page, label=...)：page 是第 3 個位置參數
+                path = None
+                if len(node.args) >= 3 and isinstance(node.args[2], ast.Constant):
+                    path = node.args[2].value
+            else:
+                continue
+            label = _keyword(node, "label")
+            label = label.value if isinstance(label, ast.Constant) else None
+            cls.links.append((path, label))
+
+    def test_hidden_pages_linked_from_settings(self):
+        linked = {path for path, _ in self.links if path}
+        expected = {
+            "st_pages/Generate_Pic_Resources.py",
+            "st_pages/3_Confirm_Videos.py",
+            "st_pages/Custom_Video_Style.py",
+            "st_pages/Make_Custom_Save.py",
+        }
+        self.assertTrue(expected.issubset(linked),
+                        f"設定頁少了入口：{sorted(expected - linked)}")
+
+    def test_tool_labels_are_unique(self):
+        labels = [label for _, label in self.links if label]
+        dup = sorted({lab for lab in labels if labels.count(lab) > 1})
+        self.assertEqual(dup, [], f"入口 label 重複，使用者分不出誰是誰：{dup}")
+
+
+class NewSaveRoutingTest(unittest.TestCase):
+    """① 存檔頁：新建存檔的下一步目標是 ② 準備，且用後即清旗標。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.source = SETUP.read_text(encoding="utf-8")
+
+    def test_prepare_target_is_declared(self):
+        self.assertIn("st_pages/2_Prepare.py", self.source,
+                      "找不到 ② 準備的目標路徑")
+        self.assertIn('"st_pages/2_Prepare.py" if _HAVE_PREPARE', self.source,
+                      "缺少 2_Prepare.py 不存在時的降級")
+
+    def test_flag_cleared_when_leaving(self):
+        # 旗標是黏著的 session 值：不清掉的話，回存檔頁還顯示「建檔已完成」
+        self.assertIn("st.session_state._save_just_created = False\n", self.source)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

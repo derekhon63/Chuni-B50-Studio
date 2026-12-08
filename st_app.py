@@ -98,8 +98,14 @@ if 'username' not in st.session_state:
 # 旧版按 config_saved／save_id／data_updated_step1 三个 session 变量决定显示哪些页，
 # 重新整理或换浏览器就退回只剩首页；现在这层闸门拿掉，页面自己用「存檔事实」
 # 决定显示什么（还缺什么写在各页页首的横幅上）。
+#
+# 使用者回饋（2026-12-08 晚）：侧栏只留五页；「⑤ 設定」要像一般 App 的設定頁，
+# 原本挂在外面的「進階（舊頁仍可用）」收进設定頁里当选项，不再占侧栏。
+# 做法：四个旧页改成 visibility="hidden"（注册进 st.navigation、不给侧栏入口），
+# 設定頁用 st.page_link 连过去 —— st.page_link 只要求目标出现在 st.navigation 里，
+# 不要求它 visible，所以隐藏页仍可正常跳转、也不会再自己出现在侧栏。
 homepage = st.Page("st_pages/0_homepage.py",
-                   title="⑤ 設定・說明",
+                   title="⑤ 設定",
                    icon=":material/settings:")
 
 setup = st.Page("st_pages/1_Setup_Achivments.py",
@@ -128,24 +134,32 @@ composite = st.Page("st_pages/6_Compostie_Videos.py",
 
 # 舊流程頁面保留可用（報告 §7：只從導航降級，不刪檔案）。人工校對素材、
 # 單獨重畫某一版、改樣式都還在這幾頁裡。
+# 2026-12-08 晚起改成隱藏頁：側欄不再顯示，改由「⑤ 設定 → 進階工具」進入。
 gen_pic = st.Page("st_pages/Generate_Pic_Resources.py",
                   title="生成成績圖 / 查看數據（舊 Step 2）",
-                  icon=":material/photo_library:")
+                  icon=":material/photo_library:",
+                  visibility="hidden")
 confirm_videos = st.Page("st_pages/3_Confirm_Videos.py",
                          title="逐首搜片與校對（舊 Step 3）",
-                         icon=":material/video_settings:")
+                         icon=":material/video_settings:",
+                         visibility="hidden")
 custom_style = st.Page("st_pages/Custom_Video_Style.py",
                        title="樣式編輯器",
-                       icon=":material/palette:")
+                       icon=":material/palette:",
+                       visibility="hidden")
 custom_save = st.Page("st_pages/Make_Custom_Save.py",
                       title="編輯 B50 數據",
-                      icon=":material/leaderboard:")
+                      icon=":material/leaderboard:",
+                      visibility="hidden")
+
+# 隱藏頁也必須「一併傳給 st.navigation」才會被註冊：visibility="hidden" 只負責不畫在
+# 側欄，不負責註冊。漏傳的症狀是 st.page_link 丟 StreamlitPageNotFoundError（實際踩過）。
+# 全部塞在「流程」這一個 section 裡，是為了避免出現「只有隱藏頁的空分組標題」。
+_flow_pages = [setup, prepare, edit_comment, composite, homepage]
+_flow_pages += ([gen_pic] if _HAVE_PREPARE else []) + [confirm_videos, custom_style, custom_save]
 
 nav_dict = {
-    "流程": [setup, prepare, edit_comment, composite, homepage],
-    # 準備頁還沒落地時，舊的生成成績圖頁已經在「流程」裡，不能再列一次
-    # （Streamlit 會以 URL pathname 重複為由直接報錯）
-    "進階（舊頁仍可用）": ([gen_pic] if _HAVE_PREPARE else []) + [confirm_videos, custom_style, custom_save],
+    "流程": _flow_pages,
 }
 
 # 存檔切換只放在「① 存檔」頁（使用者要求）。這裡只做一件事：把「上次用的存檔」
