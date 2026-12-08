@@ -101,6 +101,20 @@ NAV_CSS = """
 [data-testid="stDialog"] .embedded-tool h1,
 [data-testid="stDialog"] .embedded-tool h2 { font-size: 1.15rem; margin: 0.2rem 0 0.4rem; }
 [data-testid="stDialog"] .settings-body h4 { margin-top: 0; font-size: 1.05rem; }
+/* 彈窗固定大小（使用者要求）：高度不隨內容長短／折疊狀態變，內容多就在裡面捲。
+   Streamlit 的 st.dialog 沒有 height 參數，只能對它產生的 DOM 下 CSS：
+   section[role="dialog"] 直向 flex，最後一個子節點（內容區）吃滿剩餘高度並自己滾。 */
+[data-testid="stDialog"] section[role="dialog"] {
+    height: 86vh !important;
+    max-height: 86vh !important;
+    overflow: hidden;
+}
+[data-testid="stDialog"] section[role="dialog"] > div:last-child {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 2px;
+}
 </style>
 """
 
