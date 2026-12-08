@@ -8,7 +8,26 @@
 
 ---
 
-## 0. 兩個原則
+## 0. 四個硬規則（2026-12-09 01:0x 使用者補，優先於本文件其他段落）
+
+1. **存檔資料契約先定死**：`core/schema.py`（`TypedDict`）定義所有存檔 JSON 結構
+   （`save_meta.json`、`save_manifest.json`、`video_configs.json`、`customization.json`、
+   `b30_config.json`、version 選擇狀態）；`core`／`cli`／`app_ui` 對外入口一律收／回這些型別，
+   並在入口做 `validate_*()`，不准散裝 dict 直接傳。JSON 原檔格式不變（只是加上型別與驗證）。
+2. **C2 拆細、UI 交互不准進 core**：`DataUtils` 單獨一波（不和 ImageUtils／crawler／settings
+   同輪）；`VersionPicker` 與 OAuth 在 core 只留純資料與令牌接口——選擇框、瀏覽器跳轉、
+   本地 callback server 全部留在 `app_ui/`（`VersionPicker` 已是純函式；OAuth 的
+   `_CallbackHandler`／`IPv4/6CallbackServer`／`begin_auth` 必須搬出去）。
+3. **app_ui 結構紅線**（2026-12-09 01:1x 修訂，取消單檔 150 行硬指標）：
+   - `app_ui/` 禁止直接做檔案 I/O、讀寫 JSON、呼叫外部命令、寫業務迴圈——全部走 `core/` 入口。
+   - 單一事件回呼（`on_click` 等）≤30 行：只准改狀態、呼叫單一 `core` 入口、回饋 UI；
+     不准在回呼裡臨時拼裝 `ui.dialog()` 或寫業務分支。
+   - 單頁超過 350–400 行才按獨立彈窗／子面板自然拆分，不為湊行數把完整頁面拆碎。
+   - 守門測試 `tests/test_ui_structure.py`：掃 `app_ui/` 的檔案 I/O／subprocess／json 呼叫、
+     `on_*` 回呼函式行數、`on_click=` 必須是模組內具名函式（不准內聯 lambda 帶業務）。
+4. **階段 ③ 驗收加嚴**：除了「刪掉 `app_ui/` 後 cli 能跑完」，還要 `app_ui/` 零檔案 I/O／
+   零業務迴圈、回呼 ≤30 行、`core` 與 `cli` 零 UI 框架 import、兩個守門測試全綠。
+
 
 1. **一個檔案只能有一個 owner**；介面先定（這份清單就是介面），實作後填，不准改簽名。
 2. 每波結束：`python -m unittest discover tests` 全綠 ＋ 一個 commit。波與波之間測試紅代表上一波沒做完。

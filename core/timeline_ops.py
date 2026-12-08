@@ -23,6 +23,7 @@ from typing import Optional
 from core.contracts import CoreError, NotReady
 from core.page_utils import build_song_indexes, calculate_rating, parse_oped_text_markers, record_levels
 from core.paths import get_video_duration, is_artifact_valid, load_config, save_config
+from core.schema import SECTIONS, VideoConfig, parse_video_config
 from core.variables import (
     CHUNI_CHAIN_TYPES,
     DIFFICULTY_MAP,
@@ -981,11 +982,12 @@ def calc_timeline_summary(video_config: dict) -> dict:
 # ============================================================================
 
 
-def load_video_config(config_path) -> dict:
+def load_video_config(config_path) -> VideoConfig:
     """讀剪輯配置（video_configs.json），補齊 intro / ending / main 三個鍵後回傳。
 
     檔案不存在或讀不出來都是真錯誤（存檔不完整），丟 CoreError 讓 cli 報紅；
     前置資料不足（例如圖還沒生成）走的是 NotReady，不是這裡。
+    回傳前跑 `core.schema.parse_video_config`：結構錯在這裡就擋下，不讓壞資料漂到 UI／渲染。
     """
     path = str(config_path or "").strip()
     if not path or not os.path.isfile(path):
@@ -1005,10 +1007,19 @@ def load_video_config(config_path) -> dict:
             "video_config_invalid",
             f"剪輯配置檔格式不對（{path}）：最外層應該是物件，讀到 {type(data).__name__}。",
         )
-    return ensure_oped_sections(data)
+    # 缺段可以補（舊存檔），但「段存在卻是錯型別」要當場擋：ensure_oped_sections 會把
+    # 非 list 的段換成空 list，那會靜默吃掉使用者的資料。
+    for section in SECTIONS:
+        if section in data and not isinstance(data[section], list):
+            raise CoreError(
+                "video_config_invalid",
+                f"剪輯配置檔格式不對（{path}）：{section} 應該是陣列，"
+                f"讀到 {type(data[section]).__name__}。",
+            )
+    return parse_video_config(ensure_oped_sections(data))
 
 
-def save_video_config(config_path, video_config) -> None:
+def save_video_config(config_path, video_config: VideoConfig) -> None:
     """原子寫回剪輯配置（走 core.paths.save_config：臨時檔 + os.replace，不自己開檔寫）。"""
     path = str(config_path or "").strip()
     if not path:
@@ -1018,6 +1029,7 @@ def save_video_config(config_path, video_config) -> None:
             "video_config_invalid",
             f"要寫回的剪輯配置不是物件（讀到 {type(video_config).__name__}）。",
         )
+    parse_video_config(video_config)
     try:
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         save_config(path, video_config)

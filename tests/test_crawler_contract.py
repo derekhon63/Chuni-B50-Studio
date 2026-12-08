@@ -1,0 +1,290 @@
+"""`core.crawler` 的離線契約測試（不連網、不登入、不碰真實憑證）。
+
+只碰純函式與工廠：關鍵字、代理歸一、時長解析、憑證檔案讀寫、下載器 ABC／工廠。
+憑證的成功路徑用替身把 `Credential`／`sync`／`user` 三個外部接點換掉，
+換票與網路請求一次都不會發生；憑證檔全部落在 `tempfile` 目錄。
+
+最後 `CrawlerBoundaryTest` 是架構守門：AST 掃 `core/crawler.py`，
+禁止重新 import streamlit / nicegui / utils。
+"""
+from __future__ import annotations
+
+import ast
+import contextlib
+import io
+import os
+import pickle
+import tempfile
+import unittest
+from unittest import mock
+
+from core import crawler
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CORE_FILE = os.path.join(ROOT, "core", "crawler.py")
+FORBIDDEN = {"streamlit", "nicegui", "utils"}
+
+
+class _StoredCredential:
+    """寫進 pickle 的假憑證資料（模組層級，才可被 pickle 還原）。"""
+
+    def __init__(self):
+        self.sessdata = "sessdata-value"
+        self.bili_jct = "bili-jct-value"
+        self.buvid3 = "buvid3-value"
+        self.dedeuserid = "dedeuserid-value"
+        self.ac_time_value = "ac-time-value"
+
+
+class _FakeCredential:
+    """替身：真 Credential 的方法都是 async，這裡回可辨識的哨兵值給假 sync。"""
+
+    def __init__(self, **kwargs):
+        self.__dict__.update(kwargs)
+
+    def check_valid(self):
+        return "check_valid"
+
+    def check_refresh(self):
+        return "check_refresh"
+
+    def refresh(self):
+        raise AssertionError("離線契約測試不該刷新憑證")
+
+
+class _FakeUser:
+    @staticmethod
+    def get_self_info(credential):
+        return "get_self_info"
+
+
+def _fake_sync(value):
+    """把真 sync(coro) 換成純查表：驗證流程但不跑事件迴圈、不發請求。"""
+    if value == "check_valid":
+        return True
+    if value == "check_refresh":
+        return False
+    if value == "get_self_info":
+        return {"name": "contract-tester"}
+    raise AssertionError(f"未預期的 sync 輸入: {value!r}")
+
+
+class ProxyNormalizeTest(unittest.TestCase):
+    def test_empty_values_become_none(self):
+        for value in (None, "", "   ", "\t"):
+            self.assertIsNone(crawler.normalize_proxy(value), repr(value))
+
+    def test_bare_host_port_gets_http_scheme(self):
+        self.assertEqual(crawler.normalize_proxy("127.0.0.1:7890"),
+                         "http://127.0.0.1:7890")
+        self.assertEqual(crawler.normalize_proxy(" 1.2.3.4:1 "), "http://1.2.3.4:1")
+
+    def test_existing_scheme_is_preserved(self):
+        self.assertEqual(crawler.normalize_proxy("socks5://h:1"), "socks5://h:1")
+        self.assertEqual(crawler.normalize_proxy("http://h:2"), "http://h:2")
+
+    def test_non_string_values_are_stringified(self):
+        self.assertEqual(crawler.normalize_proxy(7890), "http://7890")
+
+
+class KeywordTest(unittest.TestCase):
+    def test_bilibili_keyword_uses_bracket_prefix(self):
+        self.assertEqual(crawler.get_keyword("bilibili", "曲名", "MASTER"),
+                         "【CHUNITHM/中二节奏】谱面确认 曲名 MASTER")
+
+    def test_youtube_keywords_avoid_brackets(self):
+        for downloader in ("youtube", "yt-dlp"):
+            self.assertEqual(crawler.get_keyword(downloader, "曲名", 2),
+                             "曲名 2 譜面確認 CHUNITHM")
+
+    def test_missing_level_warns_but_still_returns_keyword(self):
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            keyword = crawler.get_keyword("bilibili", "曲名", None)
+        self.assertIn("具有未指定的难度", buffer.getvalue())
+        self.assertIn("曲名", keyword)
+
+    def test_fallback_bilibili_puts_title_first(self):
+        self.assertEqual(crawler.get_keyword_fallback("bilibili", "曲名", "MASTER"),
+                         "曲名 谱面确认 MASTER")
+
+    def test_fallback_youtube_strips_subtitle_segments(self):
+        cases = {
+            "ビッグブリッヂの死闘 -Instrumental- from FINAL FANTASY V":
+                "ビッグブリッヂの死闘 3 譜面確認",
+            "曲名（譜面確認）": "曲名 3 譜面確認",
+            "A/B": "A 3 譜面確認",
+            "plain": "plain 3 譜面確認",
+        }
+        for title, expected in cases.items():
+            self.assertEqual(crawler.get_keyword_fallback("youtube", title, 3),
+                             expected, title)
+
+    def test_fallback_keeps_full_title_when_split_yields_nothing(self):
+        self.assertEqual(crawler.get_keyword_fallback("youtube", "-x", 1),
+                         "-x 1 譜面確認")
+
+
+class DurationTest(unittest.TestCase):
+    def test_mm_ss_is_converted(self):
+        self.assertEqual(crawler.convert_duration_to_seconds("03:45"), 225)
+        self.assertEqual(crawler.convert_duration_to_seconds("0:59"), 59)
+
+    def test_plain_number_is_returned_as_is(self):
+        self.assertEqual(crawler.convert_duration_to_seconds("225"), 225)
+
+    def test_unparsable_input_raises_from_int_fallback(self):
+        # 契約觀察：except 分支是 naked `int(duration)`，不是「失敗回 0」。
+        # 非數字、多段冒號、None 都會從 fallback 再拋，不是靜默回 0。
+        with self.assertRaises(ValueError):
+            crawler.convert_duration_to_seconds("abc")
+        with self.assertRaises(ValueError):
+            crawler.convert_duration_to_seconds("1:2:3")
+        with self.assertRaises(TypeError):
+            crawler.convert_duration_to_seconds(None)
+
+
+class CredentialFileTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = self._tmp.name
+
+    def test_missing_file_returns_none_pair_and_creates_nothing(self):
+        path = os.path.join(self.base, "missing.pkl")
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            self.assertEqual(crawler.load_credential(path), (None, None))
+        self.assertFalse(os.path.exists(path))
+
+    def test_save_credential_pickles_atomically_and_creates_parent(self):
+        path = os.path.join(self.base, "nested", "cred.pkl")
+        stored = _StoredCredential()
+        crawler.save_credential(stored, path)
+        self.assertTrue(os.path.isfile(path))
+        with open(path, "rb") as handle:
+            loaded = pickle.load(handle)
+        self.assertEqual(loaded.sessdata, stored.sessdata)
+        leftovers = [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".tmp")]
+        self.assertEqual(leftovers, [], "寫回後暫存檔要清乾淨")
+
+    def test_load_success_returns_credential_and_username_without_network(self):
+        path = os.path.join(self.base, "cred.pkl")
+        with mock.patch.object(crawler, "Credential", _FakeCredential), \
+             mock.patch.object(crawler, "sync", _fake_sync), \
+             mock.patch.object(crawler, "user", _FakeUser):
+            crawler.save_credential(_StoredCredential(), path)
+            with contextlib.redirect_stdout(io.StringIO()):
+                credential, username = crawler.load_credential(path)
+        self.assertIsInstance(credential, _FakeCredential)
+        self.assertEqual(credential.sessdata, "sessdata-value")
+        self.assertEqual(username, "contract-tester")
+
+    def test_load_credential_rejects_pickled_non_credential_but_keeps_file(self):
+        path = os.path.join(self.base, "dict.pkl")
+        with open(path, "wb") as handle:
+            pickle.dump({"not": "a credential"}, handle)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            self.assertEqual(crawler.load_credential(path), (None, None))
+        self.assertTrue(os.path.isfile(path),
+                        "形狀不對的憑證不該被刪掉（只有 pickle 壞掉才走刪除分支）")
+
+    def test_load_credential_corrupt_pickle_removes_file_and_returns_none(self):
+        # 2026-12-09 修掉舊 bug：刪除原本寫在 `with open(...)` 區塊內，Windows 上檔案仍被鎖住
+        # 會 PermissionError，損壞的憑證永遠刪不掉。現在先關檔再刪，兩個平台行為一致。
+        path = os.path.join(self.base, "corrupt.pkl")
+        with open(path, "wb") as handle:
+            handle.write(b"not a pickle")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            self.assertEqual(crawler.load_credential(path), (None, None))
+        self.assertFalse(os.path.exists(path), "損壞的憑證要被刪掉")
+
+    def test_credential_path_is_absolute_and_under_app_root(self):
+        self.assertTrue(os.path.isabs(crawler.CREDENTIAL_PATH))
+        self.assertEqual(os.path.basename(crawler.CREDENTIAL_PATH), "bilibili_cred.pkl")
+        self.assertTrue(crawler.CREDENTIAL_PATH.startswith(crawler.APP_ROOT))
+
+
+class DownloaderContractTest(unittest.TestCase):
+    def test_downloader_is_abstract_with_four_methods(self):
+        self.assertEqual(crawler.Downloader.__abstractmethods__,
+                         frozenset({"search_video", "download_video",
+                                    "get_video_info", "get_video_pages"}))
+        with self.assertRaises(TypeError):
+            crawler.Downloader()
+
+    def test_all_implementations_are_downloaders(self):
+        for cls in (crawler.PurePytubefixDownloader, crawler.BilibiliDownloader,
+                    crawler.YtDlpDownloader):
+            self.assertTrue(issubclass(cls, crawler.Downloader), cls.__name__)
+
+
+class CreateDownloaderTest(unittest.TestCase):
+    def test_yt_dlp_branch_returns_configured_instance(self):
+        downloader = crawler.create_downloader({
+            "downloader": "yt-dlp", "use_proxy": True,
+            "proxy_address": "127.0.0.1:7890",
+            "search_max_results": 3, "search_scan_pages": 4,
+            "youtube_channel": "@c",
+        })
+        self.assertIsInstance(downloader, crawler.YtDlpDownloader)
+        self.assertEqual(downloader.proxy, "http://127.0.0.1:7890")
+        self.assertEqual(downloader.search_max_results, 3)
+        self.assertEqual(downloader.search_scan_pages, 4)
+        self.assertEqual(downloader.channel, "@c")
+
+    def test_youtube_branch_po_token_wins_over_oauth(self):
+        downloader = crawler.create_downloader({
+            "downloader": "youtube", "use_proxy": False, "proxy_address": "",
+            "search_max_results": 2, "search_scan_pages": 1,
+            "use_oauth": True, "use_custom_po_token": True,
+            "use_auto_po_token": False, "use_youtube_api": False,
+            "youtube_api_key": "",
+        })
+        self.assertIsInstance(downloader, crawler.PurePytubefixDownloader)
+        self.assertTrue(downloader.use_potoken)
+        self.assertFalse(downloader.use_oauth, "兩者互斥，po_token 優先")
+        self.assertEqual(downloader.proxy, None)
+
+    def test_bilibili_branch_can_skip_login(self):
+        downloader = crawler.create_downloader({
+            "downloader": "bilibili", "use_proxy": False, "proxy_address": "",
+            "no_credential": True, "search_max_results": 3,
+            "search_scan_pages": 2,
+        })
+        self.assertIsInstance(downloader, crawler.BilibiliDownloader)
+        self.assertIsNone(downloader.credential)
+        self.assertEqual(downloader.search_scan_pages, 2)
+
+    def test_missing_optional_settings_fall_back_to_defaults(self):
+        downloader = crawler.create_downloader({"downloader": "yt-dlp"})
+        self.assertEqual(downloader.proxy, None)
+        self.assertEqual(downloader.search_max_results, 5)
+        self.assertEqual(downloader.search_scan_pages, 2)
+        self.assertEqual(downloader.channel, "")
+
+    def test_unknown_name_raises_value_error(self):
+        # 契約觀察：工廠對未知名字是拋 ValueError；「回 None」的是
+        # core.fetch_settings.init_downloader 那一層，不是這裡。
+        with self.assertRaises(ValueError):
+            crawler.create_downloader({"downloader": "不存在的下載器"})
+
+
+class CrawlerBoundaryTest(unittest.TestCase):
+    def test_crawler_imports_no_ui_or_legacy_modules(self):
+        with open(CORE_FILE, "r", encoding="utf-8") as handle:
+            tree = ast.parse(handle.read(), filename=CORE_FILE)
+        roots = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                roots.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                roots.add((node.module or "").split(".")[0])
+        self.assertEqual(roots & FORBIDDEN, set(),
+                         "core/crawler.py 不准再 import UI 框架或 utils")
+
+
+if __name__ == "__main__":
+    unittest.main()

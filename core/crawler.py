@@ -258,15 +258,23 @@ def load_credential(credential_path):
         return None, None
     else:
         # 读取凭证文件
+        corrupt_error = None
         with open(credential_path, 'rb') as f:
             try:
                 loaded_data = pickle.load(f)
-            except Exception as e:
-                # 凭证二进制文件损坏或格式错误，删除凭证并提示重新登录
+            except Exception as e:  # noqa: BLE001 - 壞檔要把原因帶去提示訊息
+                corrupt_error = e
+        if corrupt_error is not None:
+            # 凭证二进制文件损坏或格式错误，删除凭证并提示重新登录。
+            # 刪除必須在 `with open` 之外：Windows 上檔案句柄還開著時 os.remove 會 PermissionError，
+            # 舊寫法在區塊內刪檔，結果損壞的憑證永遠刪不掉、每次啟動都再炸一次（實測 WinError 5）。
+            try:
                 if os.path.isfile(credential_path):
                     os.remove(credential_path)
-                print(f"#####【bilibili】读取登录凭证失败: {str(e)}，请重新扫码登录")
-                return None, None
+            except OSError as remove_exc:
+                print(f"#####【bilibili】損壞的登録憑證刪除失敗（可手動刪除）：{remove_exc}")
+            print(f"#####【bilibili】读取登录凭证失败: {str(corrupt_error)}，请重新扫码登录")
+            return None, None
         
         try:
             # 创建 Credential 实例
