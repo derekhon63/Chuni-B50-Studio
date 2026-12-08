@@ -71,6 +71,7 @@ if __name__ in {"__main__", "__mp_main__"}:
         host=os.environ.get("CHUGEN_HOST", "127.0.0.1"),
         port=int(os.environ.get("CHUGEN_PORT", "8080")),
         show=os.environ.get("CHUGEN_SHOW", "0") == "1",
+        dark=True,
         reload=False,
         native=False,
     )

@@ -78,7 +78,7 @@ def register(session, runner) -> None:
                     config_switch = ui.switch("同時產剪輯配置", value=True)
                 text_input = ui.textarea(
                     "成績文字（第一行表頭會被略過；CSV 一行一首）"
-                ).props("outlined autogrow").classes("w-full")
+                ).props("outlined rows=10").classes("w-full")
 
                 async def on_parse() -> None:
                     text = text_input.value or ""

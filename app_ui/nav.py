@@ -20,14 +20,13 @@ STEPS = (
 )
 
 STYLE = """
-body { background:#0f1115; color:#e5e7eb; }
 .nicegui-content { padding:0; }
 .q-btn { text-transform:none; }   /* Quasar 預設把按鈕文字轉大寫，這裡要原樣（存檔名有大小寫） */
-.chugen-card { background:#161a22; border:1px solid #263041; border-radius:10px; }
-.chugen-muted { color:#94a3b8; }
+.chugen-card { background:#1c2027; border:1px solid #2b3444; border-radius:10px; }
+.chugen-muted { color:#9aa7b8; }
 a.chugen-step { display:block; width:100%; text-decoration:none; color:#cbd5e1;
                 padding:6px 10px; border-radius:6px; }
-a.chugen-step:hover { background:#1e293b; }
+a.chugen-step:hover { background:#273244; }
 a.chugen-step.active { background:#1d4ed8; color:#fff; }
 """
 
