@@ -80,12 +80,13 @@ SaveChips.restore_session() -> dict | None
 # st_app 導航前呼叫：用「上次記住」→「最新一份」把存檔放回 session（不是 UI）
 SaveChips.current_save(require=True, with_state=False) -> dict
 # 其他頁用：只讀 session，回 {"username","save_id","paths"}；沒有就提示去存檔頁並 st.stop()
-SaveChips.render_picker(key="save_picker") -> dict | None
-# 只有「① 存檔」頁用：一列 chips ＋「顯示 N/M／目前階段」＋重設；點一下即切換
+SaveChips.remember_last_save(username, save_id)   # 存檔頁按「加載此存檔」時記住
 SaveChips.render_state_banner(entry) -> dict | None
 # 頁首「目前階段＋還缺什麼」，只顯示不切換（準備頁在用）
 ```
 
+> 19:25 修正：存檔頁的切換 UI 用回原本的下拉＋「加載此存檔／打開文件夾／刪除存檔」，
+> 不再有 chips 或狀態列（使用者要求）；其他頁面只讀目前存檔。
 ### `utils/ThemeJobs.py`（lead 實作）
 
 ```python

@@ -8,8 +8,6 @@
   瀏覽器重整／換瀏覽器後，其他頁面立刻就能讀到該用哪份存檔。
 - `current_save()`：給「其他頁」用。只讀 session，沒有任何切換控件；
   沒有可用存檔時直接給一句「去存檔頁選」並停住。
-- `render_picker()`：只有「① 存檔」頁用。頂部一列 chips＋「顯示 N/M／目前階段」，
-  點一下即切換（不再需要「載入此存檔」按鈕）。
 """
 from __future__ import annotations
 
@@ -30,15 +28,6 @@ from utils.PathUtils import (
 
 LAST_SAVE_FILE = os.path.join("b30_datas", ".last_save.json")
 
-STAGE_MARKS = {
-    "empty": "·",
-    "uploaded": "①",
-    "tuned": "②",
-    "cards_ready": "🃏",
-    "videos_ready": "🎬",
-    "edited": "✂️",
-    "exported": "✅",
-}
 
 # 換存檔時要清掉的頁面暫存：這些 key 記的是「上一份存檔」的清單／報告，
 # 不清掉新存檔會沿用舊資料顯示。
@@ -47,15 +36,6 @@ _SAVE_SCOPED_KEYS = (
     "viewing_b50_data", "processed_data", "prepare_downloader",
     "prepare_downloader_fp", "prepare_last_summary",
 )
-
-
-def _save_label(username, save_id, multi_user=False):
-    try:
-        stamp = datetime.strptime(save_id, "%Y%m%d_%H%M%S")
-        short = stamp.strftime("%m-%d %H:%M")
-    except ValueError:
-        short = save_id
-    return f"{username} · {short}" if multi_user else short
 
 
 def load_last_save() -> dict:
@@ -164,56 +144,6 @@ def current_save(require=True, *, with_state=False):
     if with_state:
         entry["state"] = SS.derive(entry["paths"], username=entry["username"])
     return entry
-
-
-def render_picker(key="save_picker") -> dict | None:
-    """「① 存檔」頁專用的存檔列：一列 chips ＋ 顯示 N/M／階段；點一下即切換。
-
-    回傳目前選中的條目（含 derive 出來的 state）；一份存檔都沒有時回 None。
-    """
-    entries = list_saves()
-    if not entries:
-        st.info("目前沒有任何存檔。下面可以新建一份。", icon="📦")
-        return None
-
-    current = restore_session()
-    if current is None:
-        return None
-    current_index = next((i for i, e in enumerate(entries)
-                          if e["save_id"] == current["save_id"]
-                          and e["username"] == current["username"]), 0)
-    multi_user = len({e["username"] for e in entries}) > 1
-    labels = [_save_label(e["username"], e["save_id"], multi_user) for e in entries]
-
-    state = SS.derive(current["paths"], username=current["username"])
-    mark = STAGE_MARKS.get(state.get("stage", ""), "")
-    if mark:
-        labels = [f"{label} {mark}" for label in labels]
-
-    info_col, reset_col = st.columns([4, 1], vertical_alignment="center")
-    with info_col:
-        counts = state.get("counts") or {}
-        detail = ""
-        if counts.get("total"):
-            detail = (f"｜卡片 {counts.get('cards_ok', 0)}/{counts['total']}"
-                      f"｜素材 {counts.get('videos_ok', 0)}/{counts['total']}")
-        st.caption(f"顯示 {len(entries)}/{len(entries)} 份存檔｜{state.get('stage_label', '')}{detail}")
-    with reset_col:
-        if st.button("重設", key=f"{key}_reset", width="stretch",
-                     help="回到最新一份存檔，並清除「記住上次選擇」"):
-            clear_last_save()
-            activate(entries[0])
-            st.rerun()
-
-    picked = st.pills("存檔", options=labels, selection_mode="single",
-                      default=labels[current_index], label_visibility="collapsed",
-                      key=f"{key}_pills")
-    if picked and picked != labels[current_index]:
-        activate(entries[labels.index(picked)])
-        st.rerun()
-
-    current["state"] = state
-    return current
 
 
 def render_state_banner(entry) -> dict | None:
