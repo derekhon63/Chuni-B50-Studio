@@ -188,13 +188,14 @@ def _list_available_themes():
             themes.append(name)
     return themes or ["default", "init"]
 
-def _regen_generated_images_if_any():
+def _regen_generated_images_if_any(progress=None):
     """換模板後，把「已生成過」的成績板與評論文字圖用新模板重畫一遍；沒生成過就什麼都不做。
 
     成績板（images/background/*.png）與評論文（full bg）都是「模板＋文字」一起烘焙的，
     換模板不重畫的話，4-1 預覽與出片都還是舊模板的樣子——實測就發生過
     「切到 default、畫面仍是 mmj 的板」。只重畫圖，不動成績、順序與時間軸。
-    回傳重畫張數；沒有需要處理的情況回 None。
+    progress(done, total)：可選的進度回呼，讓頁面顯示 N/M 而不是只有一個轉圈。
+    回傳 {"regen", "failed", "error"}；沒有需要處理的情況回 None。
     """
     try:
         vc_path = (current_paths or {}).get('video_config') or ''
@@ -243,11 +244,13 @@ def _regen_generated_images_if_any():
             print(f"[调色] 三服面板版本读取失败，改用基本版面：{exc}")
             version_columns, version_indexes = None, None
 
+        _pending = [c for c in (vc.get('main') or [])
+                    if '_' in str(c.get('clip_id') or '')]
         regen, failed = 0, []
-        for clip in vc.get('main') or []:
+        if progress:
+            progress(0, len(_pending))
+        for clip in _pending:
             cid = str(clip.get('clip_id') or '')
-            if '_' not in cid:
-                continue
             # 時間軸片段缺 play_count / level_next 這類欄位（只有原始成績記錄才有），
             # 補齊預設值再畫，否則 default 路徑會在 play_count 直接 KeyError。
             rec = dict(clip)
@@ -275,6 +278,8 @@ def _regen_generated_images_if_any():
             except Exception as exc:
                 failed.append(cid)
                 print(f"[调色] 重画 {cid} 失败：{exc}")
+            if progress:
+                progress(regen + len(failed), len(_pending))
         if not regen:
             return {"regen": 0, "failed": len(failed), "error": "全部成绩板都重画失败"}
         # 文字圖與合成圖（fullbg）也要依新模板重烘，否則評論位置／字樣還是舊模板的
@@ -302,8 +307,18 @@ def _apply_preset_theme(template_name: str, customize: bool):
             data['themes'] = f"custom_{current}"
             save_config(custom_dir, data)
     st.session_state.preset_style = "自定义" if customize else template_name
-    # 已經生成過成績板的話，順手用新模板重畫（含評論文字），否則畫面會停在舊模板
-    with st.spinner("模板已套用，正在用新模板重画已生成的成绩板与评论图……"):
+    # 已經生成過成績板的話，順手用新模板重畫（含評論文字），否則畫面會停在舊模板。
+    # 進度顯示在按鈕列上方的整行空位（apply_status_slot），文字不會被窄欄擠成多行。
+    _slot = globals().get("apply_status_slot")
+    if _slot is not None:
+        with _slot.container():
+            _bar = st.progress(0.0, text="正在用新模板重画成绩板…")
+            def _on_progress(done, total):
+                _bar.progress(min(1.0, done / max(1, total)),
+                              text=f"正在用新模板重画成绩板 {done}/{total}")
+            res = _regen_generated_images_if_any(progress=_on_progress)
+            _bar.empty()
+    else:
         res = _regen_generated_images_if_any()
     if res:
         if res.get("regen") and not res.get("failed"):
@@ -352,6 +367,10 @@ if not has_style and sel_preset_style != "default":
     sel_preset_style = "default"
 
 is_custom = sel_preset_style == "自定义"
+
+# 換模板時重畫成績板的進度顯示位置：放在按鈕列「上方」的整行空位，
+# 不要用按鈕所在的窄欄——那會把一行字擠成兩三行，看起來像壞掉。
+apply_status_slot = st.empty()
 
 preset_col1, preset_col2, preset_col3, preset_col4 = st.columns(
     [2.9, 1.5, 1.5, 1.2], gap="small", vertical_alignment="bottom"
