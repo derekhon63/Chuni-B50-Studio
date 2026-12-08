@@ -226,3 +226,9 @@ _install.log
 # 新工作區：uv 與專案內 Python（首跑自動安裝，不入庫）
 tools/
 
+
+# 開發期資料根（b30_datas 副本＋videos/music_datasets junction），不入庫
+_data/
+
+# TextRenderer 的 jieba 分詞快取
+jieba.cache

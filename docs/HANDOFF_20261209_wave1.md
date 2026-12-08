@@ -85,7 +85,55 @@ $env:PYTHONIOENCODING='utf-8'
 - 測試：122 條全綠（新增 preview 16、media 12）。
 - 踩坑：`cli` 進場會 chdir 到資料根，`--out` 的相對路徑若在進場後才算 `abspath` 會寫進資料根（實測一度寫進凍結舊倉庫的 `_tmp`，已清掉並改成「以呼叫者 cwd 為準」）。寫入類命令一律先確認輸出路徑絕對值。
 
-## 5. 下一步（波 3：NiceGUI 外殼與元件）
+## 5. 波 3 進度（2026-12-09 00:4x）：NiceGUI 外殼與時間軸可用
+
+已完成的檔：
+
+| 檔 | 內容 |
+|---|---|
+| `core/timeline_payload.py` | 時間軸 payload 純資料（舊 `build_nle_timeline_payload` 逐欄照搬） |
+| `web/components/timeline.{html,css,js}` | 舊元件前端資產拆檔；JS 只換橋接層（`export default` → `window.chugenTimeline.mount/update`、`setTriggerValue` → `fetch('/api/edit/event')`、nonce 去重整段刪） |
+| `app_ui/edit_api.py` | `EditSession`（UI 輕狀態）＋ `GET /api/edit/state`、`POST /api/edit/event`（單一 dispatch，11 種事件；失敗回 `{ok:false}` 不寫檔） |
+| `core/nle_payload.py` | 播放器 payload（舊 NlePlayer 純資料段；`media_url` 由外部注入，core 不認識 URL） |
+| `app_ui/preview_api.py` | `GET /api/preview/frame`（JPEG）、`GET /api/player/payload` |
+| `app.py` | NiceGUI 入口：token、`/media`、編輯／預覽 API、`/edit` 頁、`/` 導向 |
+| `app_ui/state.py`、`app_ui/runners.py` | 媒體 URL 組裝／輕狀態；`JobRunner` 介面（InlineRunner 可用、SubprocessRunner 留 P2） |
+| `app_ui/pages/step3_edit.py` | ③ 剪輯頁：存檔選擇、時間軸、監視器、播放器；0.6 秒輪詢同步選取 |
+
+驗證（全部實跑）：
+
+```powershell
+# 1) 測試：162 條全綠，解釋器沒有 streamlit
+.venv\Scripts\python.exe -m unittest discover tests        # Ran 162 tests ... OK
+
+# 2) CLI 單獨跑（不需要 UI）
+.venv\Scripts\python.exe cli.py timeline summary --save latest
+.venv\Scripts\python.exe cli.py preview --save latest --section main --index 0
+
+# 3) 起 UI（開發資料根：_data/b30_datas 是副本，videos/music_datasets 是指向舊倉庫的 junction）
+$env:CHUGEN_DATA_ROOT='D:\chu-gen-v2\_data'
+.venv\Scripts\python.exe app.py            # http://127.0.0.1:8080/edit
+
+# 4) 真實瀏覽器（系統 Python 的 playwright + 本機 chromium）
+python _tmp\browser_smoke.py
+```
+
+瀏覽器實測輸出（2026-12-09 00:5x）：頁面 51 個 V1/V2 片段與 51 個 trim 把手都渲染；
+監視器 img 960×540 來自 `/api/preview/frame`；把 main[0] 右緣拖 48px → `POST /api/edit/event`
+回 `{ok:true, duration:10}`，畫面即時更新；**重新整理頁面後仍是 10 秒**（存檔一致）；console 0 error。
+截圖：`_tmp/ui_edit_page.png`。
+
+HTTP 層面另驗過：`/media` Range 回 206（`bytes 0-1023/80074852`）、未知事件回 `{ok:false}` 不 crash、
+resize 後檔案真的落盤。
+
+還沒做（刻意留到下一波）：
+1. **監視器／播放器／富文本的完整互動元件**：監視器改成伺服器端合成（同一份 `core/preview`），播放器先用原生 `<video>`（無舊版的自訂圖層疊加）。富文本編輯器未接。
+2. `app_ui/components.py` 不需要了：時間軸 JS 由頁面注入、事件走 HTTP，沒有額外橋接層。
+3. 時間軸只支援單一實例（CSS 用 `#nle-shell` 隔離），與舊版一致。
+4. 存檔切換靠頁面 select（`EditSession.select_save`），沒有獨立 HTTP 端點。
+5. `core.media.prune_cache()` 目前沒有定期呼叫（生成物只增不減，功能不受影響）。
+
+## 6. 下一步
 
 - `core/preview.py`：把 ProgramMonitor 的 `compose_program_frame`／`bg_frame_rgba` 與 NlePlayer 的 payload 純資料段搬成 core，加 `cli.py timeline preview` 出一張 PNG。
 - `core/media.py`＋`app_ui/media_route.py`：FastAPI Range 路由取代 PreviewMedia 的第二端口。
