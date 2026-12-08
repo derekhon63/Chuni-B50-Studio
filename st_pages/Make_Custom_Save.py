@@ -8,8 +8,13 @@ from utils.PageUtils import calculate_rating
 from utils.PathUtils import get_data_paths, get_user_versions, load_config
 from utils.DataUtils import load_config_with_types, save_song_data, _load_optional_json
 from utils.Variables import REVERSE_LEVEL_LABELS, CHUNI_COMBO_TYPES, CHUNI_CHAIN_TYPES, music_info_path, jp_music_info_path, intl_music_info_path
+from utils import SaveChips
 
 st.title("编辑 Best50 数据")
+
+# ===== 存檔列（改造報告 §4：全站共用 chips）=====
+_save_entry = SaveChips.render_save_bar("custom_save_bar")
+SaveChips.render_state_banner(_save_entry)
 
 SORT_FIELDS = {
     "曲目 ID": "id",

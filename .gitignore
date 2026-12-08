@@ -189,7 +189,10 @@ cloudflare/
 # *.json
 
 # debug and test resources
-tests/
+# tests/ 是本專案的回歸測試：SaveState 的階段/過期判定是高風險元件（判錯會讓該重畫的
+# 沒重畫且不報錯），測試要進版控。只忽略測試跑出來的臨時產物。
+tests/**/__pycache__/
+tests/tmp/
 ffmpeg.exe
 ffprobe.exe
 start.bat

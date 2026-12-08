@@ -14,10 +14,16 @@ from utils.PageUtils import escape_markdown_text
 from utils.fetch_settings import (render_fetch_settings, apply_fetch_settings, settings_from_config,
                                   settings_fingerprint, init_downloader, credential_state)
 from utils.video_crawler import Downloader
+from utils import SaveChips
 
 G_config = read_global_config()
 
 st.header("Step 2: 谱面确认视频搜索、检查与下载")
+
+# ===== 存檔列（改造報告 §4：全站共用 chips，取代各頁複製的存檔下拉）=====
+# 刷新後由 b30_datas/.last_save.json 還原上次那份存檔，不必重新選一次。
+_save_entry = SaveChips.render_save_bar("confirm_save_bar")
+SaveChips.render_state_banner(_save_entry)
 
 ### Savefile Management - Start ###
 if "username" in st.session_state:

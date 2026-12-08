@@ -4,6 +4,7 @@ from utils.PathUtils import *
 from utils.ImageUtils import generate_single_image
 from utils.Variables import root_path, bgclips_path, audios_path, image_root_path, thumbnails_dir
 from utils import IntroBackground
+from utils import SaveChips
 
 # 页面标题
 st.set_page_config(
@@ -14,6 +15,10 @@ st.set_page_config(
 G_config = read_global_config()  # 读取全局配置
 
 st.title("自定义视频样式")
+
+# ===== 存檔列（改造報告 §4：全站共用 chips）=====
+_save_entry = SaveChips.render_save_bar("style_save_bar")
+SaveChips.render_state_banner(_save_entry)
 
 ### Savefile Management - Start ###
 if "username" in st.session_state:

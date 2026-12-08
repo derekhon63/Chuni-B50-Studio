@@ -25,6 +25,16 @@ st.set_page_config(
 
 st.header("获取 / 管理 Best50 成绩与存档")
 
+# ===== 曲庫狀態（改造報告 §4：P1 存檔頁要有「曲庫狀態」）=====
+# 不在這裡重畫下載進度條：後台啟動時就開始補曲庫，這裡只回答「現在能不能建檔」。
+_music_state = music_data_state()
+if not _music_state["core_ready"]:
+    if _music_state["running"]:
+        st.info("正在下載譜面數據（首次約 30s～1min），完成後才能建檔。", icon="⏳")
+    else:
+        st.error(f"譜面數據未就緒：{_music_state['note'] or '本地無曲目數據且後台拉取失敗'}。"
+                 "請確認網路後重啟程序。", icon="⚠️")
+
 # ===== 存檔列（改造報告 §4）=====
 # 這頁是建檔入口，同時也是「我有哪些存檔、各自到哪一步」的總覽：
 # 頂部一列 chips 直接切換，選中後下面各區塊就作用在那份存檔上。

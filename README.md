@@ -6,13 +6,17 @@
 
 ## 架構總覽
 
-本專案以純 Python 核心引擎搭配**檔案即狀態（File-as-State）**運作，提供本機 Streamlit 與 Antigravity 原生 MCP App 雙入口共用同一份存檔：
+本專案以純 Python 核心引擎搭配**檔案即狀態（File-as-State）**運作：進度不記在瀏覽器連線裡，而是由存檔目錄的檔案事實推導（`utils/SaveState.py`），所以重新整理、換瀏覽器、甚至生成中斷之後，都能回到同一步、只重做過期的部分。
 
 ```mermaid
 flowchart LR
-  subgraph UI["雙入口前端層"]
-    ST["Streamlit 網頁 (st_pages/)"]
-    MCP["Antigravity MCP App (chugen-preview)"]
+  subgraph UI["前端：五頁流程"]
+    P1["① 存檔<br/>上傳・建檔"]
+    P2["② 準備<br/>卡片＋素材 一鍵產出"]
+    P3["③ 剪輯"]
+    P4["④ 匯出"]
+    P5["⑤ 設定・說明"]
+    P1 --> P2 --> P3 --> P4
   end
 
   subgraph PIPE["核心資料與出片管線"]
@@ -25,19 +29,31 @@ flowchart LR
   end
 
   subgraph STORE["共享狀態層"]
+    STATE["save_manifest.json<br/>階段・逐首狀態・失敗原因"]
     DB["music_datasets/ (三服曲庫・定數歷史・別名)"]
     SAVE["b30_datas/&lt;user&gt;/&lt;save&gt;/ (b30・video_configs)"]
     MEDIA["videos/downloads/ &amp; assets/"]
   end
 
-  ST -.-> PIPE
-  MCP -.-> S4
+  P1 -.-> S1
+  P2 -.-> S2
+  P2 -.-> S3
+  P3 -.-> S4
+  P4 -.-> S5
   PIPE <--> STORE
+  STATE <-.-> UI
 ```
 
 ---
 
 ## 核心特色
+
+### 0. 進度由存檔事實決定，不怕重新整理
+- 每個存檔目錄自己說得出「我到哪一階段」：`uploaded → tuned → cards_ready → videos_ready → edited → exported`。判定全部是可檢查的檔案事實（`b30_config.json`、`images/background/*.png`、`videos/downloads/*.mp4`、`video_configs.json`、成片），不看瀏覽器 session。
+- 只新增一個 sidecar `save_manifest.json` 記逐首狀態、失敗原因與「上次生成用的版本組合」，不改任何既有檔案格式；舊存檔第一次打開由現有檔案推導，推導不出來就降級為不阻擋（只警告，不逼你全部重做）。
+- 全站頂部一列存檔 chips（不用下拉），選擇會記到 `b30_datas/.last_save.json`：重新整理頁面或換瀏覽器會自動回到上次那份存檔，不再「一刷新就退回只剩首頁」。
+- 改了分數或模板之後，只有過期的部分要重做（卡片／素材／剪輯配置各自判），準備頁的「問題清單」會列出哪幾首、為什麼。
+- 乾跑檢查（不寫任何檔）：`venv\Scripts\python.exe utils\SaveState.py --all`；加 `--json` 出結構化結果、加 `--write` 才把 manifest 寫回存檔。
 
 ### 1. 三服分流建檔與自動定數同步
 - **先選服再建檔**：支援 **國服（CN）**、**國際服（INT）**、**日服（JP）**，將區服基準寫入 `save_meta.json` 並按服別優先序計算單曲 Rating 與 New 20。
@@ -120,15 +136,16 @@ flowchart LR
 
 ## 操作流程
 
-| 步驟 | 頁面 | 說明 |
-| :--- | :--- | :--- |
-| **Step 0** | `0_homepage.py` | 檢查曲庫同步狀態，可一鍵更新全部或僅更新日／國際服（`chunirec` + 定數表）。 |
-| **Step 1** | `1_Setup_Achivments.py` | 先選區服（CN / INT / JP / 其他）：國服走水魚／落雪 OAuth；日／國際服使用油猴 v5.3 匯出 JSON 上傳建檔（同步保留 `all_records_raw.json`）；「其他」沒有查分器，上傳 CSV 或直接貼成績（`曲名或曲ID, 難度, 分數`）建檔。存檔下拉會顯示每份存檔的來源（例：`20261207_144740 (2026 年 12 月 07 日 · CN[水鱼])`）。建檔後若發現有曲目在本地曲庫查不到，會彈窗列出並提供「一鍵修復」。 |
-| **Step 2** | `Generate_Pic_Resources.py` | 預覽與生成成績圖，支援三服定數切換與基準服同步。也是新存檔第一次生成成績板、以及選三服對比版本的入口；之後在「視頻樣式編輯器」切換預設模板，會沿用這裡選的版本組合自動重畫已生成的板。 |
-| **Step 3** | `3_Confirm_Videos.py` | 並行搜尋與人工校對下載源（YouTube / Bilibili / 本地手元影片），查看快取狀態後一鍵下載。頂端曲目選單選了即切換（免按「跳转」）；自動認定只看曲名＋難度標籤，標題定數過期不會被判成待確認。 |
-| **Step 4-1** | `4_Edit_Video_Content.py` | 仿 PR 剪輯工作台：一行式富文本工具欄（字重／標題、顏色＋最近用過、框線、引用、左中右可疊加）、可播放監視器＋走帶＋片段播放條、PS 前景貼圖、`✂️ 剪開片段`、歌名搜尋插 `OTHER` 卡＋背景下載。**片頭／片尾也在這頁編輯**（點時間軸上的片頭／片尾片段，4-2 已併入）。另備「B50 版本」切換（新版／重建前舊版）與素材庫「插入旧卡」。預覽底層會鋪底圖，與出片一致。 |
-| **Step 4-2（已停用）** | `5_Edit_OpEd_Content.py` | 已併入 Step 4-1，不再出現在左側導覽；檔案保留備查。 |
-| **Step 5 / 6** | `6_Compostie_Videos.py` | 一鍵烘焙含評論的完整底圖、選擇 CPU 或 GPU 加速逐段渲染，並最終拼接成片。 |
+左側導覽是五頁流程：① 存檔 → ② 準備 → ③ 剪輯 → ④ 匯出（＋⑤ 設定）。五頁永遠可見，各頁頁首會用一句話告訴你「還缺什麼」，不會再因為狀態不對而把頁面藏起來。
+
+| 頁面 | 說明 |
+| :--- | :--- |
+| **① 存檔**（`1_Setup_Achivments.py`） | 曲庫狀態；國服走水魚／落雪 OAuth；日／國際服使用油猴 v5.3 匯出 JSON 上傳建檔（同步保留 `all_records_raw.json`）；「其他」沒有查分器，上傳 CSV 或直接貼成績（`曲名或曲ID, 難度, 分數`）建檔。頂部存檔 chips 可切換既有存檔，並看到每份存檔各自走到哪一階段。 |
+| **② 準備**（`2_Prepare.py`） | ① 模板與分數確認（三服版本組合沿用 Step 2 的選擇、可直接跳去改模板／改 B50）；② **一鍵產出**：卡片與抓片同時跑、逐首狀態寫回 manifest、中斷後再按一次就是續跑、「只重跑失敗項」不會動已完成的部分；③ 問題清單（缺卡／缺素材／無來源／上次失敗原因）。抓片失敗不擋剪輯，可以先剪。 |
+| **③ 剪輯**（`4_Edit_Video_Content.py`） | 仿 PR 剪輯工作台（原 Step 4-1，片頭尾也在這頁）。準備頁生成期間會鎖住入口，避免看到半套圖。 |
+| **④ 匯出**（`6_Compostie_Videos.py`） | 一鍵烘焙含評論的完整底圖、CPU 或 Quadrants GPU 逐段渲染，最後拼接成片（原 Step 5/6）。 |
+| **⑤ 設定・說明**（`0_homepage.py`） | 曲庫版本與一鍵更新、使用注意事項。 |
+| 進階（舊頁仍可用） | 生成成績圖／查看數據（舊 Step 2，逐版重畫與資料表）、逐首搜片與校對（舊 Step 3，人工換源）、樣式編輯器、編輯 B50 數據。 |
 
 ---
 
@@ -156,12 +173,17 @@ flowchart LR
 ├── st_app.py                      # Streamlit 多頁應用入口
 ├── start.bat                      # Windows 啟動腳本
 ├── global_config.yaml             # 全域下載器、片段預設時長與參數
-├── st_pages/                      # Streamlit 操作頁面（Step 0 ~ Step 6 與樣式編輯）
+├── st_pages/                      # Streamlit 操作頁面（①存檔/②準備/③剪輯/④匯出/⑤設定 + 進階舊頁）
 ├── utils/
 │   ├── DataUtils.py               # 建檔清洗、三服分流算分、版本歸屬查詢
 │   ├── PageUtils.py               # N20/B30 切分、遊玩次數解析、內聯標記解析
 │   ├── SheetConstantSync.py       # 官網版本檢測、chunirec、定數表、變動歷史與別名
 │   ├── CardLibrary.py             # 舊 B50 小卡庫（card_library.json）與版本快照
+│   ├── SaveState.py               # 存檔事實層：階段/逐首狀態/過期判定（附 dry-run CLI）
+│   ├── SaveChips.py               # 全站存檔 chips（頂部一列、記住上次存檔）
+│   ├── VersionPicker.py           # 三服定數版本選擇器（準備頁與舊 Step 2 共用）
+│   ├── CardJobs.py                # 卡片重畫任務層（準備頁與舊 Step 2 共用同一份）
+│   ├── PrepareJobs.py             # 抓片任務層（搜尋/下載/逐首落盤/續跑）
 │   ├── IntroBackground.py         # 片頭／片尾底圖（Background.png → bg_intro_<theme>.mp4）
 │   ├── ImageUtils.py              # 成績圖繪製、官方封繪兜底、文字圖烘焙
 │   ├── TextRenderer.py            # 多語言分詞換行、富文本/色標/樣式覆寫與 Emoji 渲染
@@ -175,7 +197,8 @@ flowchart LR
 │   ├── video_crawler.py           # Bilibili / pytubefix / yt-dlp 搜尋與下載器
 │   ├── SegmentUtils.py            # CPU (FFmpeg) 單段生成與濾鏡鏈
 │   └── Quadrants/                 # GPU (Quadrants Vulkan/CUDA) 合成核心與 I/O
-├── docs/                          # 使用指南與工作交接文件（最新：HANDOFF_20261208_pm.md）
+├── docs/                          # 使用指南與工作交接文件（最新：HANDOFF_20261208_night.md）
+├── tests/                         # 回歸測試（存檔階段/過期判定等離線測試）
 ├── external_scripts/              # CHUNITHM-NET 油猴匯出腳本 (v5.3) 與輔助腳本
 ├── assets/                        # 底圖模板、版本圖標、思源黑體、BGM 與封面快取
 ├── music_datasets/                # 本機三服曲庫、定數歷史表與曲名別名表
@@ -187,6 +210,12 @@ flowchart LR
 
 ## 常見問題
 
+- **重新整理頁面或關掉瀏覽器，會不會又要從頭選存檔？**
+  不會。存檔的選擇記在 `b30_datas/.last_save.json`，進度由存檔目錄的檔案事實推導（`save_manifest.json` + 各階段產物），所以刷新後會回到上次那份存檔與它所處的階段，頁首也會告訴你還缺什麼。
+- **生成到一半斷線／關頁面，算失敗嗎？**
+  不算。逐首狀態寫在 `save_manifest.json`，下次進「準備」頁按「一鍵產出」就是續跑：已完成的不動，只補沒完成的；「只重跑失敗項」只碰失敗的那幾首。
+- **改了分數或模板，要全部重做嗎？**
+  只有受影響的部分會判成過期（卡片、素材、剪輯配置各自看自己的來源）。準備頁的「問題清單」會列出哪幾首、為什麼；已完成的素材不會白下載。
 - **畫面上的背景／底圖是哪張？想換怎麼換？**
   每個模板都有一層「底圖」墊在成績板下面，它與全片共用的 `assets/BgClips/bg.mp4` 在出片時是同一層：模板有專屬背景就用它（**mmj** 出廠帶 `assets/images/Base/intro/mmj/Background.png` 舞台圖），沒有才退回 `bg.mp4`。兩種都能在「視頻樣式編輯器」→「背景素材」→「背景视频」替換，同一個上傳框支援圖片（`Background.png`，出片時自動轉成背景影片）與影片（`Background.mp4`，直接播），換過就自動重建快取。
   成績板本身不一定透明：**mmj** 的板中間有透明視頻窗，所以看得到底圖；**default** 等模板的板是不透明整張，底圖只會在「沒有成績板的頁」（片頭／片尾、純背景頁）或板外留白處看到，這是模板設計而非掉圖。每個模板會畫什麼、能改什麼，宣告在各皮膚檔 `assets/themes/<模板>.json` 的 `capabilities`，樣式頁會直接顯示那張表。

@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -74,6 +75,13 @@ STAGE_HINTS = {
 # 生成中的互斥鎖放在 manifest 裡（不另建檔案）。超過這個秒數還沒更新就當成
 # 上次的進程已經死了（斷線/關頁面/被殺），不再鎖住剪輯入口。
 RUN_STALE_SECONDS = 900
+
+# manifest 的讀-改-寫必須原子化。準備頁會同時跑「卡片」與「抓片」兩條背景執行緒，
+# 兩邊都逐首呼叫 record_song_results；沒有鎖時兩份 read-modify-write 會互相覆蓋，
+# 失敗原因與逐首狀態會整批消失（實測：barrier 對齊後必掉一半），
+# 「重跑失敗項」就退化成「什麼都不知道、只能全部重跑」。
+# 用 RLock：record_song_results 內部會呼叫到同樣需要鎖的函式。
+_MANIFEST_LOCK = threading.RLock()
 
 _SOURCE_FILES = (
     ("b30_raw.json", "raw_file"),
@@ -246,9 +254,14 @@ def card_status(song, save_paths, sources=None, key=None):
     png_mtime = _mtime(path)
     if sources is None:
         sources = read_sources(save_paths)
+    # 刻意不把 images/versions_manifest.json 的 mtime 當判據：它是「整批畫完之後」才寫的
+    # sidecar，而單張 PNG 落盤時間散在批次中間，於是同一次生成裡先完成的卡片會被判成
+    # 「比來源舊」——實測 144740 因此把 16/50 張正常卡片報成過期（16 正好是比 sidecar
+    # 早 1 秒以上落盤的張數），而同一支程式在 185747 的 sidecar 反而比 PNG 早 25 秒。
+    # 版本組合換了沒有改由「manifest 記的版本簽章 vs 現在的版本組合」判斷（derive 內）。
     newest_source = max(
         [t for n, t in sources.items() if n in ("b30_config.json", "b30_raw.json",
-                                                "customization.json", "versions_manifest.json")
+                                                "customization.json")
          and t is not None] or [0]
     )
     if png_mtime and newest_source and png_mtime + 1 < newest_source:
@@ -291,7 +304,13 @@ def video_status(song, downloads_dir=None, cache_index=None):
 
 
 def edit_state(save_paths, songs, cards, videos):
-    """剪輯配置是否已排好：有 main 段，且比卡片與素材新。"""
+    """剪輯配置是否已排好：有 main 段，且不比「曲目資料」與「素材」舊。
+
+    刻意不比卡片 PNG 的 mtime：換模板或重畫卡片會讓 PNG 變新，但時間軸不需要因此重排
+    （出片前會依 templates 重烘 fullbg／文字圖）。拿卡片當判據會讓「剛重畫完卡片」
+    的存檔永遠顯示「剪輯配置過期、要重播重排」，是噪音而非真問題（實測端到端驗證就會踩到）。
+    素材（影片）重新下載則真的可能換了長度，所以仍參與比較。
+    """
     path = save_paths.get("video_config")
     if not is_artifact_valid(path):
         return {"status": "missing", "main": 0, "mtime": None}
@@ -301,9 +320,7 @@ def edit_state(save_paths, songs, cards, videos):
     if not main:
         return {"status": "missing", "main": 0, "mtime": _mtime(path)}
     config_mtime = _mtime(path)
-    newest_input = 0
-    for item in cards.values():
-        newest_input = max(newest_input, item.get("mtime") or 0)
+    newest_input = _mtime(save_paths.get("data_file")) or 0
     for item in videos.values():
         newest_input = max(newest_input, item.get("mtime") or 0)
     if config_mtime and newest_input and config_mtime + 1 < newest_input:
@@ -311,22 +328,36 @@ def edit_state(save_paths, songs, cards, videos):
     return {"status": "ok", "main": len(main), "mtime": config_mtime}
 
 
-def export_state(save_paths, username=None):
-    """成片是否存在且比剪輯配置新。"""
+def export_state(save_paths, username=None, edit=None):
+    """成片是否存在且比剪輯配置新。
+
+    成片的既定命名是 `{username}_Best50.mp4`（SegmentUtils / SafeRender 兩條路都一樣）。
+    只認這個形狀：存檔的 videos/ 底下還有逐段中間產物（`..._clip_*.mp4` 之類），
+    把它們當成片會讓「已輸出」在還沒渲染完時就亮起來（驗證報告 R4）。
+    另外沒有可用的 video_configs.json 時也不可能真的輸出過（R5），一律回 missing。
+    """
+    config_path = save_paths.get("video_config")
+    if edit is not None and edit.get("status") == "missing":
+        return {"status": "missing", "path": "", "mtime": None}
+    if not is_artifact_valid(config_path):
+        return {"status": "missing", "path": "", "mtime": None}
     output_dir = save_paths.get("output_video_dir") or os.path.join(save_dir_of(save_paths), "videos")
-    config_mtime = _mtime(save_paths.get("video_config")) or 0
+    config_mtime = _mtime(config_path) or 0
     candidates = []
+    prefix = f"{username}_" if username else ""
     try:
-        for name in os.listdir(output_dir):
-            if not name.lower().endswith(".mp4"):
-                continue
-            if username and not name.startswith(str(username)):
-                continue
-            path = os.path.join(output_dir, name)
-            if is_artifact_valid(path):
-                candidates.append((_mtime(path) or 0, path))
+        names = os.listdir(output_dir)
     except OSError:
-        pass
+        names = []
+    for name in names:
+        lower = name.lower()
+        if not lower.endswith(".mp4") or not name.endswith("_Best50.mp4"):
+            continue
+        if prefix and not name.startswith(prefix):
+            continue
+        path = os.path.join(output_dir, name)
+        if is_artifact_valid(path):
+            candidates.append((_mtime(path) or 0, path))
     if not candidates:
         return {"status": "missing", "path": "", "mtime": None}
     mtime, path = max(candidates)
@@ -339,11 +370,16 @@ def export_state(save_paths, username=None):
 # ---------- 主推導 ----------
 
 
-def derive(save_paths, username=None, downloads_dir=None, cache_index=None) -> dict:
+def derive(save_paths, username=None, downloads_dir=None, cache_index=None,
+           selected_versions=None) -> dict:
     """把一份存檔推導成「階段 + 逐首狀態 + 還缺什麼」。
 
     純讀取（不寫 manifest）。write=False 的 refresh_manifest 也走這裡，
     dry-run 與 UI 顯示用的是同一份結論。
+
+    selected_versions：UI 上「現在選的三服版本組合」（VersionPicker 的值）。給了就順便
+    比對內容——卡片是照上次那組版本畫的，選了別組卻還沒重畫，就是過期。用內容比對
+    而不是 versions_manifest.json 的 mtime（那條會誤報，見 card_status 的說明）。
     """
     sources = read_sources(save_paths)
     songs = load_songs(save_paths)
@@ -361,6 +397,31 @@ def derive(save_paths, username=None, downloads_dir=None, cache_index=None) -> d
         videos[key]["mtime"] = _mtime(
             os.path.join(downloads_dir or DOWNLOADS_DIR, videos[key].get("clip_file") or ""))
 
+    manifest = load_manifest(save_paths)
+    run = manifest.get("run") or {}
+
+    raw_exists = is_artifact_valid(save_paths.get("raw_file"))
+    data_exists = is_artifact_valid(save_paths.get("data_file"))
+    raw_mtime = _mtime(save_paths.get("raw_file")) or 0
+    data_mtime = _mtime(save_paths.get("data_file")) or 0
+    # 重新上傳了原始成績、但配置還沒重算：分數可能已經對不上，卡片與剪輯配置都算過期
+    config_outdated = bool(raw_exists and data_exists and data_mtime + 1 < raw_mtime)
+
+    recorded_versions = (manifest.get("artifacts") or {}).get("versions")
+    now_versions = current_versions(save_paths)
+    versions_changed = bool(
+        isinstance(recorded_versions, list) and len(recorded_versions) >= 2
+        and isinstance(selected_versions, list) and len(selected_versions) >= 2
+        and set(recorded_versions) != set(selected_versions)
+    )
+
+    if config_outdated or versions_changed:
+        reason = ("成績配置比原始資料舊（要重新生成配置）" if config_outdated
+                  else "三服版本組合與上次生成時不同")
+        for key, item in cards.items():
+            if item["status"] == "ok":
+                cards[key] = {**item, "status": "stale", "reason": reason}
+
     total = len(songs)
     cards_ok = sum(1 for v in cards.values() if v["status"] == "ok")
     cards_stale = [k for k, v in cards.items() if v["status"] == "stale"]
@@ -370,21 +431,19 @@ def derive(save_paths, username=None, downloads_dir=None, cache_index=None) -> d
     no_source = [k for k, v in videos.items() if v["status"] == "no_source"]
 
     edit = edit_state(save_paths, songs, cards, videos)
-    export = export_state(save_paths, username)
+    export = export_state(save_paths, username, edit)
 
-    raw_exists = is_artifact_valid(save_paths.get("raw_file"))
-    data_exists = is_artifact_valid(save_paths.get("data_file"))
-    raw_mtime = _mtime(save_paths.get("raw_file")) or 0
-    data_mtime = _mtime(save_paths.get("data_file")) or 0
-
+    tuned = data_exists and not config_outdated
     flags = {
         "uploaded": raw_exists or data_exists,
         # 定稿 = 有 b30_config.json，且不比 raw 舊（重新上傳 raw 後要重算配置）
-        "tuned": data_exists and data_mtime + 1 >= raw_mtime,
-        "cards_ready": total > 0 and cards_ok == total,
-        "videos_ready": total > 0 and videos_ok == total,
-        "edited": edit["status"] == "ok",
-        "exported": export["status"] == "ok",
+        "tuned": tuned,
+        # 卡片與素材都建立在「定稿的曲目清單」上；配置過期時不能算就緒，
+        # 否則會出現「改了分數但畫面說都好了」的靜默錯誤（驗證報告 R7）。
+        "cards_ready": tuned and total > 0 and cards_ok == total,
+        "videos_ready": tuned and total > 0 and videos_ok == total,
+        "edited": tuned and edit["status"] == "ok",
+        "exported": tuned and export["status"] == "ok",
     }
 
     stage = "empty"
@@ -397,6 +456,10 @@ def derive(save_paths, username=None, downloads_dir=None, cache_index=None) -> d
     details = []
     if not data_exists:
         details.append("缺少 b30_config.json（還沒生成成績配置）")
+    if config_outdated:
+        details.append("原始成績比配置新：要重新生成配置，否則分數對不上")
+    if versions_changed:
+        details.append("三服版本組合換了：卡片要按新版本重畫")
     if total and cards_missing:
         details.append(f"卡片缺 {len(cards_missing)} 首")
     if cards_stale:
@@ -409,9 +472,6 @@ def derive(save_paths, username=None, downloads_dir=None, cache_index=None) -> d
         details.append("剪輯配置比素材舊（要重播/重排）")
     if export["status"] == "stale":
         details.append("成片比剪輯配置舊（要重新匯出）")
-
-    manifest = load_manifest(save_paths)
-    run = manifest.get("run") or {}
 
     return {
         "schema": SCHEMA,
@@ -456,107 +516,131 @@ def derive(save_paths, username=None, downloads_dir=None, cache_index=None) -> d
 
 
 def refresh_manifest(save_paths, username=None, state=None, write=True) -> dict:
-    """把推導結果收斂進 manifest（保留上次的失敗原因，不清空）。
+    """把推導結果收斂進 manifest（保留上次的失敗原因與逐首時間戳，不清空）。
 
     保留失敗原因很重要：佇列跑完後留下「哪幾首、為什麼」才是「重跑失敗項」的依據；
-    每次推導都覆蓋掉就退化成只能全部重跑。
+    每次推導都覆蓋掉就退化成只能全部重跑。逐首 *_at 也一起保留，否則「上次什麼時候
+    重做過這首」在下一輪推導後就沒了。
     """
     state = state or derive(save_paths, username=username)
-    manifest = state["manifest"] if isinstance(state.get("manifest"), dict) else {}
-    old_songs = manifest.get("songs") or {}
-    songs = {}
-    for key, item in state["cards"].items():
-        previous = old_songs.get(key) or {}
-        entry = {
-            "card": item["status"],
-            "video": state["videos"][key]["status"],
-            "video_label": state["videos"][key].get("label", ""),
-        }
-        if previous.get("reason"):
-            entry["reason"] = previous["reason"]
-        songs[key] = entry
+    with _MANIFEST_LOCK:
+        # 一定要在鎖內重讀：呼叫端手上的 state 可能是幾秒前的推導，lock 之外讀到的
+        # manifest 可能已經被另一條執行緒的 record_song_results 更新過
+        manifest = load_manifest(save_paths)
+        old_songs = manifest.get("songs") or {}
+        songs = {}
+        for key, item in state["cards"].items():
+            previous = old_songs.get(key) or {}
+            entry = {
+                "card": item["status"],
+                "video": state["videos"][key]["status"],
+                "video_label": state["videos"][key].get("label", ""),
+            }
+            for carry in ("reason", "card_at", "video_at"):
+                if previous.get(carry):
+                    entry[carry] = previous[carry]
+            songs[key] = entry
 
-    manifest["sources"] = state["sources"]
-    manifest["songs"] = songs
-    manifest["artifacts"] = {
-        "cards": {"count": state["counts"]["cards_ok"], "stale": state["counts"]["cards_stale"],
-                  "total": state["total"]},
-        "videos": {"count": state["counts"]["videos_ok"], "total": state["total"]},
-        "edit": state["edit"].get("status"),
-        "export": state["export"].get("status"),
-    }
-    manifest["stage"] = state["stage"]
-    manifest["details"] = list(state["details"])
-    if write:
-        write_manifest(save_paths, manifest)
-    return manifest
+        manifest["sources"] = state["sources"]
+        manifest["songs"] = songs
+        manifest["artifacts"] = {
+            "cards": {"count": state["counts"]["cards_ok"],
+                      "stale": state["counts"]["cards_stale"],
+                      "total": state["total"]},
+            "videos": {"count": state["counts"]["videos_ok"], "total": state["total"]},
+            "edit": state["edit"].get("status"),
+            "export": state["export"].get("status"),
+            # 版本組合簽章：卡片是否過期用內容比對，不用 versions_manifest.json 的 mtime
+            "versions": current_versions(save_paths),
+            "theme": read_theme(save_paths),
+        }
+        manifest["stage"] = state["stage"]
+        manifest["details"] = list(state["details"])
+        if write:
+            write_manifest(save_paths, manifest)
+        return manifest
 
 
 def record_song_results(save_paths, results: dict, kind: str) -> dict:
     """一次產出後把逐首結果寫回 manifest。kind ∈ {card, video}。
 
     results: {clip_key: {"status": "ok"|"failed"|"pending"|"unconfirmed", "reason": str}}
+
+    必須在 _MANIFEST_LOCK 內做「讀-改-寫」：準備頁的卡片與抓片是兩條背景執行緒，
+    各自逐首回報；沒有鎖時兩份全量寫入會互相覆蓋（實測必掉一半），失敗清單就沒了。
     """
-    manifest = load_manifest(save_paths)
-    songs = manifest.setdefault("songs", {})
-    now = _iso()
-    for key, result in results.items():
-        entry = songs.setdefault(key, {})
-        entry[kind] = result.get("status", "pending")
-        if result.get("reason"):
-            entry["reason"] = result["reason"]
-        else:
-            entry.pop("reason", None)
-        entry[f"{kind}_at"] = now
-    manifest["last_run"] = {"kind": kind, "at": now, "count": len(results)}
-    write_manifest(save_paths, manifest)
-    return manifest
+    with _MANIFEST_LOCK:
+        manifest = load_manifest(save_paths)
+        songs = manifest.setdefault("songs", {})
+        now = _iso()
+        for key, result in results.items():
+            entry = songs.setdefault(key, {})
+            entry[kind] = result.get("status", "pending")
+            if result.get("reason"):
+                entry["reason"] = result["reason"]
+            else:
+                entry.pop("reason", None)
+            entry[f"{kind}_at"] = now
+        manifest["last_run"] = {"kind": kind, "at": now, "count": len(results)}
+        write_manifest(save_paths, manifest)
+        return manifest
 
 
 # ---------- 生成中的互斥鎖 ----------
 
 
 def is_running(save_paths, run=None) -> bool:
+    """生成中判定。取 started 與 heartbeat 的較晚者：長批次會持續 update_run，
+    只按 started 算的話跑超過 15 分鐘的批次會被下一頁誤判成「已死」而放行。
+    """
     run = run if run is not None else (load_manifest(save_paths).get("run") or {})
     if not run:
         return False
-    try:
-        started = datetime.fromisoformat(run.get("started") or "")
-    except ValueError:
+    stamps = []
+    for key in ("heartbeat", "started"):
+        try:
+            stamps.append(datetime.fromisoformat(run.get(key) or ""))
+        except ValueError:
+            continue
+    if not stamps:
         return False
-    return datetime.now() - started < timedelta(seconds=RUN_STALE_SECONDS)
+    return datetime.now() - max(stamps) < timedelta(seconds=RUN_STALE_SECONDS)
 
 
 def begin_run(save_paths, kind: str, total: int = 0) -> dict:
     """標記「生成中」。剪輯頁看到這個旗標就擋住入口，避免看到半套圖。"""
-    manifest = load_manifest(save_paths)
-    manifest["run"] = {
-        "kind": kind,
-        "started": datetime.now().isoformat(timespec="seconds"),
-        "pid": os.getpid(),
-        "total": int(total or 0),
-    }
-    write_manifest(save_paths, manifest)
-    return manifest["run"]
+    with _MANIFEST_LOCK:
+        manifest = load_manifest(save_paths)
+        manifest["run"] = {
+            "kind": kind,
+            "started": datetime.now().isoformat(timespec="seconds"),
+            "heartbeat": datetime.now().isoformat(timespec="seconds"),
+            "pid": os.getpid(),
+            "total": int(total or 0),
+        }
+        write_manifest(save_paths, manifest)
+        return manifest["run"]
 
 
 def update_run(save_paths, **fields) -> dict:
-    manifest = load_manifest(save_paths)
-    run = manifest.get("run") or {}
-    run.update(fields)
-    run["heartbeat"] = datetime.now().isoformat(timespec="seconds")
-    manifest["run"] = run
-    write_manifest(save_paths, manifest)
-    return run
+    with _MANIFEST_LOCK:
+        manifest = load_manifest(save_paths)
+        run = manifest.get("run") or {}
+        run.update(fields)
+        run["heartbeat"] = datetime.now().isoformat(timespec="seconds")
+        manifest["run"] = run
+        write_manifest(save_paths, manifest)
+        return run
 
 
 def end_run(save_paths, summary=None) -> dict:
-    manifest = load_manifest(save_paths)
-    manifest["run"] = {}
-    if summary:
-        manifest["last_run"] = summary
-    write_manifest(save_paths, manifest)
-    return manifest
+    with _MANIFEST_LOCK:
+        manifest = load_manifest(save_paths)
+        manifest["run"] = {}
+        if summary:
+            manifest["last_run"] = summary
+        write_manifest(save_paths, manifest)
+        return manifest
 
 
 # ---------- 給 UI 的一行摘要 ----------
@@ -617,12 +701,6 @@ def format_report(state) -> str:
     return "\n".join(lines)
 
 
-def _print_json(state):
-    payload = {k: v for k, v in state.items() if k != "manifest"}
-    payload["video_states"] = state["videos"]
-    print(json.dumps(payload, ensure_ascii=False, indent=2, default=str))
-
-
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     for stream in (sys.stdout, sys.stderr):
@@ -651,13 +729,17 @@ def main(argv=None):
         return 1
 
     exit_code = 0
+    collected = []
     for username, save_id, paths in targets:
         try:
             state = derive(paths, username=username)
             if write:
                 refresh_manifest(paths, username=username, state=state, write=True)
             if as_json:
-                _print_json(state)
+                # 多份存檔時輸出單一合法 JSON 陣列，讓 --json 可以被程式直接吃掉
+                payload = {k: v for k, v in state.items() if k != "manifest"}
+                payload["username"] = username
+                collected.append(payload)
             else:
                 print(format_report(state))
                 print("-" * 60)
@@ -666,6 +748,9 @@ def main(argv=None):
         except Exception as exc:  # 單一存檔壞掉不該讓 --all 整批中斷
             print(f"存檔讀取失敗 {paths.get('meta_file')}: {exc}")
             exit_code = max(exit_code, 3)
+    if as_json:
+        print(json.dumps(collected[0] if len(collected) == 1 else collected,
+                         ensure_ascii=False, indent=2, default=str))
     return exit_code
 
 

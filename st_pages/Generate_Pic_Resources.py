@@ -1,112 +1,41 @@
 import streamlit as st
-from copy import deepcopy
 from datetime import datetime
 from utils.PageUtils import *
 from utils.PathUtils import *
-import os, time, traceback, shutil
+import os, traceback, shutil
 from utils.Variables import root_path, music_info_path, jp_music_info_path, intl_music_info_path
-from concurrent.futures import ThreadPoolExecutor
 from utils.DataUtils import load_config_with_types, _load_optional_json
-from utils.ImageUtils import (generate_single_image, version_selection_changed,
-                              save_version_selection, positive_constant)
+from utils.ImageUtils import save_version_selection, positive_constant
+from utils.CardJobs import plan_card_jobs, run_card_jobs
 
 def st_generate_b30_images(placeholder, save_paths, force_regen=False, version_columns=None):
+    """Step 2 的「生成成绩图底图」：UI 薄包裝，核心在 utils/CardJobs。
+
+    對外行為刻意照舊（前端流程改造報告 §3.1）：先掃一遍算出「要畫幾張／跳過幾張」、
+    跳過的先 toast、進度條只算真正在畫的、失敗清單照樣列在 st.error、最後寫版本布局。
+    抽出去的理由是準備頁也要同一套生成，而且那頁要在背景執行緒跑（不能碰 st.*）。
+    """
     b50_data = load_config(save_paths['data_file'])
-    image_path = f"{save_paths['image_dir']}/background"
-    
-    # 确保图片目录存在
-    os.makedirs(image_path, exist_ok=True)
-
     version_columns = [v for v in (version_columns or []) if v][:3] or None
-    version_indexes = None
-    if version_columns:
-        version_indexes = build_song_indexes(
-            load_config(music_info_path, use_cache=True) or [],
-            load_config(jp_music_info_path, use_cache=True) or [],
-            _load_optional_json(intl_music_info_path) or [],
-        )
-
-    # 版本组合变了就忽略旧底图；否则切完版本点生成会继续用旧图
-    force_regen = force_regen or version_selection_changed(
-        save_paths['image_dir'], version_columns)
-
-    def check_image_exists(record_detail):
-        """检查图片是否已存在（强制重生成时一律视为不存在）"""
-        prefix, index = record_detail['clip_id'].split('_', 1)
-        # 构建预期的图片文件名（根据你的命名规则调整）
-        expected_filename = f"{prefix}_{index}.png"  # 或其他扩展名
-        expected_path = os.path.join(image_path, expected_filename)
-        if force_regen:
-            return False, expected_filename
-        # 用同一条产物判据：0 字节的失败 PNG 不能算"已生成"而跳过
-        return is_artifact_valid(expected_path), expected_filename
-    
-    def worker(index, record_detail):
-        # 先检查图片是否已存在
-        exists, filename = check_image_exists(record_detail)
-        if exists:
-            print(f"图片 {filename} 已存在，跳过生成")
-            return "skipped", None
-        
-        custom_data = load_config(current_paths['custom_style'])
-        try:
-            if version_columns and version_indexes is not None:
-                stored_levels = record_levels(record_detail)
-                _, live_levels = lookup_song_fields(
-                    record_detail.get('id'),
-                    record_detail.get('song_name') or '',
-                    record_detail.get('level_index'),
-                    version_indexes,
-                )
-                version_levels = {
-                    key: live_levels.get(key) or stored_levels.get(key)
-                    for key in version_columns
-                }
-                generate_single_image(
-                    record_detail,
-                    custom_data,
-                    image_path,
-                    version_columns=version_columns,
-                    version_levels=version_levels,
-                )
-            else:
-                generate_single_image(
-                    record_detail,
-                    custom_data,
-                    image_path,
-                )
-            return "success", None
-        except Exception as e:
-            clip_id = record_detail['clip_id']
-            print(f"在生成图片 {clip_id} 失败: {e}")
-            return "failed", f"{clip_id}: {e}"
+    plan = plan_card_jobs(save_paths, b50_data, version_columns=version_columns,
+                          force=force_regen)
 
     with placeholder.container(border=False):
         start_time = datetime.now()
-        
-        # 预处理：检查哪些需要生成
-        total_items = len(b50_data)
-        existing_count = 0
-        to_generate = []
-        
-        for i, d in enumerate(b50_data):
-            exists, filename = check_image_exists(d)
-            if exists:
-                existing_count += 1
-            else:
-                to_generate.append((i, deepcopy(d)))
-        
+        existing_count = len(plan['existing'])
+        to_generate = plan['to_generate']
+
         # 显示初始状态
         if existing_count > 0:
             st.toast(f"将跳过已发现的 {existing_count} 张图片", icon="ℹ️")
-        
+
         if not to_generate:
             st.toast("所有图片已存在，无需生成", icon="✅")
             return
-        
+
         # 创建进度条
         pb = st.progress(0, text=f"准备生成 {len(to_generate)} 张图片...")
-        
+
         # 统计数据 - 初始化时只包含跳过的
         stats = {
             'success': 0,
@@ -114,74 +43,57 @@ def st_generate_b30_images(placeholder, save_paths, force_regen=False, version_c
             'skipped': existing_count
         }
         failures = []
-        
-        # 记录已完成的任务，避免重复统计
-        completed_tasks = set()
-        
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            futures = {executor.submit(worker, i, d): i for i, d in to_generate}
-            
-            completed = 0
-            total_to_generate = len(to_generate)
-            
-            while completed < total_to_generate:
-                # 检查新完成的任务
-                for future in list(futures.keys()):
-                    if future.done() and future not in completed_tasks:
-                        completed += 1
-                        completed_tasks.add(future)
-                        
-                        # 统计结果
-                        result, detail = future.result()
-                        if result == "success":
-                            stats['success'] += 1
-                        elif result == "failed":
-                            stats['failed'] += 1
-                            failures.append(detail)
-                        # skipped 已经包含在初始统计中
-                        
-                        # 计算进度
-                        elapsed = (datetime.now() - start_time).total_seconds()
-                        speed = completed / max(elapsed, 1e-3)
-                        remaining = (total_to_generate - completed) / max(speed, 1e-3)
-                        
-                        # 更新进度条显示
-                        progress_text = (
-                            f"进度: {completed} / {total_to_generate} | "
-                            f"成功: {stats['success']} | "
-                            f"失败: {stats['failed']} | "
-                            f"剩余: {remaining:.1f} 秒"
-                        )
-                        
-                        pb.progress(
-                            min(completed / total_to_generate, 1.0),
-                            text=progress_text
-                        )
-                
-                time.sleep(0.01)
-            
-            # 生成完成后显示总结
-            pb.empty()
-            
-            # 显示最终统计
-            summary = []
-            if stats['success'] > 0:
-                summary.append(f"成功生成: {stats['success']} 张")
-            if stats['skipped'] > 0:
-                summary.append(f"已跳过: {stats['skipped']} 张")
-            if stats['failed'] > 0:
-                summary.append(f"失败: {stats['failed']} 张")
-            
-            st.info(" | ".join(summary), icon="ℹ️")
-            
-            if stats['failed'] == 0:
-                st.toast("所有图片处理完成！", icon="✅")
+        total_to_generate = len(to_generate)
+        completed = 0
+
+        def on_progress(done, total, key, status, reason):
+            """把任务层的逐首结果换算成旧页的进度条与统计（skipped 已在开画前计过）。"""
+            nonlocal completed
+            if status == "skipped":
+                return
+            completed += 1
+            if status == "ok":
+                stats['success'] += 1
             else:
-                st.toast(f"处理完成，但有 {stats['failed']} 张生成失败", icon="⚠️")
-                shown = "；".join(failures[:10])
-                more = f"；另有 {len(failures) - 10} 条见控制台" if len(failures) > 10 else ""
-                st.error(f"以下记录渲染失败、未落盘，请修正数据后重新生成：{shown}{more}", icon="❌")
-            # 不自动 rerun：重跑会把上面这份失败清单一起抹掉，而生成结果都在磁盘上，没有需要重新探测的状态
+                stats['failed'] += 1
+                failures.append(f"{key}: {reason}")
+            # 计算进度
+            elapsed = (datetime.now() - start_time).total_seconds()
+            speed = completed / max(elapsed, 1e-3)
+            remaining = (total_to_generate - completed) / max(speed, 1e-3)
+            pb.progress(
+                min(completed / total_to_generate, 1.0),
+                text=(f"进度: {completed} / {total_to_generate} | "
+                      f"成功: {stats['success']} | "
+                      f"失败: {stats['failed']} | "
+                      f"剩余: {remaining:.1f} 秒"),
+            )
+
+        run_card_jobs(save_paths, b50_data, version_columns=version_columns,
+                      force=force_regen, threads=8, progress_cb=on_progress)
+
+        # 生成完成后显示总结
+        pb.empty()
+
+        # 显示最终统计
+        summary = []
+        if stats['success'] > 0:
+            summary.append(f"成功生成: {stats['success']} 张")
+        if stats['skipped'] > 0:
+            summary.append(f"已跳过: {stats['skipped']} 张")
+        if stats['failed'] > 0:
+            summary.append(f"失败: {stats['failed']} 张")
+
+        st.info(" | ".join(summary), icon="ℹ️")
+
+        if stats['failed'] == 0:
+            st.toast("所有图片处理完成！", icon="✅")
+        else:
+            st.toast(f"处理完成，但有 {stats['failed']} 张生成失败", icon="⚠️")
+            shown = "；".join(failures[:10])
+            more = f"；另有 {len(failures) - 10} 条见控制台" if len(failures) > 10 else ""
+            st.error(f"以下记录渲染失败、未落盘，请修正数据后重新生成：{shown}{more}", icon="❌")
+        # 不自动 rerun：重跑会把上面这份失败清单一起抹掉，而生成结果都在磁盘上，没有需要重新探测的状态
 
         try:
             save_version_selection(save_paths['image_dir'], version_columns)
