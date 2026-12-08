@@ -1,4 +1,4 @@
-"""影片素材任務層：搜尋、下載、每首落盤，供「準備」頁的批次佇列直接呼叫（不碰 Streamlit）。
+"""影片素材任務層：搜尋、下載、每首落盤，供「準備」頁的批次佇列直接呼叫（不碰界面框架）。
 
 舊流程把「搜尋全部缺配源」與「下載全部有配源」拆成兩個按鈕、兩段各自複製的批次迴圈
 （3_Confirm_Videos.st_search_all_videos / st_download_video）。準備頁要「一鍵產出」按一首歌
@@ -21,8 +21,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from utils import SaveState as SS
-from utils.DataUtils import (
+from core import save_state as SS
+from core.data_utils import (
     download_one_video,
     is_video_cached,
     load_video_cache_index,
@@ -30,7 +30,7 @@ from utils.DataUtils import (
     search_one_video,
     video_clip_name,
 )
-from utils.PathUtils import DOWNLOADS_DIR, load_config, read_global_config, save_config
+from core.paths import DOWNLOADS_DIR, load_config, read_global_config, save_config
 
 # 下載器名稱 → 抓片索引檔在 save_paths 裡的鍵（與 3_Confirm_Videos 的 if/elif 同一口徑）
 DOWNLOADER_CONFIG_KEYS = {"youtube": "config_yt", "yt-dlp": "config_yt", "bilibili": "config_bi"}

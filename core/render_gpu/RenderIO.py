@@ -14,7 +14,6 @@ resize_bilinear），使本模块完全不依赖任何 GPU 计算框架，可独
 import json
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -23,12 +22,16 @@ import numpy as np
 from collections import deque
 from typing import Optional, Tuple
 
-# 编码器的唯一一张表在 utils.Variables（HW_ENCODERS）：这里只按它实探、按它取调参。
-# 放 Variables 而不是放本模块，是因为 Variables 只 import os——反过来会让常量模块
+# 编码器的唯一一张表在 core.variables（HW_ENCODERS）：这里只按它实探、按它取调参。
+# 放 variables 而不是放本模块，是因为 variables 只 import os——反过来会让常量模块
 # 拖上 cv2/numpy。encoder_tuning 也从这里过一道手，SegmentUtils 沿用同一个导入口。
-from utils.Variables import (SOFTWARE_ENCODER, SOFTWARE_ENCODERS,
-                             ENCODER_BY_CODEC,
-                             encoder_probe_order, encoder_tuning)
+from core.variables import (SOFTWARE_ENCODER, SOFTWARE_ENCODERS,
+                            ENCODER_BY_CODEC,
+                            encoder_probe_order, encoder_tuning)
+# get_ffmpeg_binary 已抽到 core/ffmpeg.py（core 内唯一的 ffmpeg 定位入口）。这里重新
+# 导出同名函数，历史调用方照旧能 import core.render_gpu.RenderIO.get_ffmpeg_binary；
+# 不再保留第二份实现。
+from core.ffmpeg import get_ffmpeg_binary
 
 
 class SegmentRenderError(RuntimeError):
@@ -103,28 +106,6 @@ OUTPUT_PIX_FMT = "rgb24"   # 合成器→编码：kernel 已把输出写回 RGB
 
 _FFMPEG_MIN_VERSION = (5, 0)  # 最低要求 FFmpeg 5.0（NVENC 新版 preset API、xfade）
 _ffmpeg_version_checked = False
-
-
-def get_ffmpeg_binary(tool_name: str = 'ffmpeg') -> str:
-    """解析 FFmpeg 工具路径：运行目录 → 应用根目录 → PATH。
-
-    只信 os.getcwd() 不够：随包的 ffmpeg.exe 放在应用根，而 cwd 取决于用户怎么启动
-    （快捷方式"起始于"填错、从别处 streamlit run 都不一样）。PATH 上没有 ffmpeg 的机器
-    于是会在这一步默默拿不到工具。以前 B 站下载合并还会把 cwd 切到 videos/downloads
-    （现已取消，见 video_crawler.bilibili_download），那时连页面其它环节的解析都不一致。
-    """
-    executable = f"{tool_name}.exe" if os.name == 'nt' else tool_name
-    app_root = os.path.dirname(os.path.dirname(
-        os.path.dirname(os.path.abspath(__file__))))
-    for candidate in (os.path.join(os.getcwd(), executable), os.path.join(app_root, executable)):
-        if os.path.exists(candidate):
-            return candidate
-
-    resolved = shutil.which(tool_name)
-    if resolved:
-        return resolved
-
-    raise FileNotFoundError(f"未找到 {executable}")
 
 
 def check_ffmpeg_version():

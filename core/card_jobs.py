@@ -1,13 +1,13 @@
-"""成績板卡片的任務層：把 Step 2（Generate_Pic_Resources）的生成核心抽成不碰 Streamlit 的函式。
+"""成績板卡片的任務層：把 Step 2（Generate_Pic_Resources）的生成核心抽成不碰界面框架的函式。
 
 為什麼要抽（前端流程改造報告 §3）：
-- 新「準備」頁要讓卡片與素材抓取同時跑；Streamlit 控件只能留在主執行緒，背景 worker 只能
+- 新「準備」頁要讓卡片與素材抓取同時跑；界面控件只能留在主執行緒，背景 worker 只能
   呼叫純函式，否則兩條執行緒會一起碰 `st.*`（實測會直接 ScriptRunContext 錯誤）。
 - 「中斷續跑」「只重跑失敗項」都需要對單首（或一小批）重畫，不該為了重畫一首繞整頁 UI。
 - 判據必須與舊頁逐條一致，否則同一份存檔在兩處看到不同結果：跳過用 `is_artifact_valid`
   （0 字節 PNG 不算已生成）、版本組合變了視同 force、單首失敗不中斷整批。
 
-本模組不呼叫任何 `st.*`；`generate_single_image` 這類底層函式本身 import streamlit 沒關係，
+本模組不呼叫任何 `st.*`；`generate_single_image` 這類底層函式本身依賴界面框架沒關係，
 只要不在 worker 裡叫 UI 函式。
 """
 from __future__ import annotations
@@ -16,12 +16,12 @@ import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 
-from utils import SaveState as SS
-from utils.DataUtils import _load_optional_json
-from utils.ImageUtils import generate_single_image, version_selection_changed
-from utils.PageUtils import build_song_indexes, lookup_song_fields, record_levels
-from utils.PathUtils import is_artifact_valid, load_config
-from utils.Variables import intl_music_info_path, jp_music_info_path, music_info_path
+from core import save_state as SS
+from core.data_utils import _load_optional_json
+from core.image_utils import generate_single_image, version_selection_changed
+from core.page_utils import build_song_indexes, lookup_song_fields, record_levels
+from core.paths import is_artifact_valid, load_config
+from core.variables import intl_music_info_path, jp_music_info_path, music_info_path
 
 # 成績板落在 <save>/images/background/<clip_id>.png；下游（剪輯、合成、MCP）都讀這個位置
 CARD_SUBDIR = "background"

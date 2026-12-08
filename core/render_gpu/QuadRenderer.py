@@ -31,14 +31,13 @@ from typing import Optional, Tuple
 import cv2
 import numpy as np
 
-from utils.Variables import REVERSE_LEVEL_LABELS, bgclips_path, audios_path
-from utils.PathUtils import is_artifact_valid
+from core.variables import REVERSE_LEVEL_LABELS, bgclips_path, audios_path
+from core.paths import is_artifact_valid
 # 素材判据与"缺素材"异常类型都取自标准路，两条路共用同一份（SegmentUtils 顶层不 import
-# Quadrants，所以这里在模块级导入不会成环）。响度对齐增益同理共用一份：以前 GPU 路自己
+# Quadrants，所以原本在模块级导入不会成环）。响度对齐增益同理共用一份：以前 GPU 路自己
 # 算了一遍（info，夹在 ±9.5）并且对 main 干脆写死 0，两条路对同一段素材的音量不一致。
-from utils.SegmentUtils import (MissingClipInputError, resolve_clip_board_image,
-                                resolve_clip_video_path, measure_audio_gain_db,
-                                board_has_transparency, resolve_clip_overlay_timeline)
+# 现在改走 core.render_cpu：该模块由另一波落地，模块层 import 会炸，故各使用点改成
+# 函数内延迟 import（模块落地后行为不变）。
 
 from . import QuadAccel
 from .QuadAccel import (
@@ -61,6 +60,8 @@ def _load_layer_or_missing(path: str, resolution):
     降级只留在控制台里。经典路对同一个文件是让 ffmpeg 打不开输入、这一段带着原因失败，
     其余照跑——这里把两条路对齐（MissingClipInputError 不进重试、不触发 CPU 全量回退）。
     """
+    # 延迟 import：core.render_cpu 由另一波落地
+    from core.render_cpu import MissingClipInputError
     try:
         return _load_image_rgba(path, resolution)
     except ImageDecodeError as e:
@@ -285,6 +286,9 @@ def render_info_segment(
     bg_start_offset: float = 0.0,
 ) -> dict:
     """渲染开场/结尾信息片段。bg_start_offset: 背景视频起始偏移（秒），用于跨片段连续循环。"""
+    # 延迟 import：core.render_cpu 由另一波落地
+    from core.render_cpu import (MissingClipInputError, resolve_clip_overlay_timeline,
+                                 measure_audio_gain_db)
     clip_id = clip_config['id']
     duration = clip_config['duration']
     total_frames = int(duration * ctx.fps)
@@ -339,7 +343,7 @@ def render_info_segment(
         # 1. 背景视频：片頭／片尾用主題固定背景（Background.png 快取成的影片），其餘用 bg.mp4
         bg_video_path = os.path.abspath(f"{bgclips_path}/bg.mp4")
         try:
-            from utils.IntroBackground import ensure_intro_bg_video
+            from core.intro_background import ensure_intro_bg_video
             _intro_bg = ensure_intro_bg_video((ctx.style_config or {}).get('themes'))
             if _intro_bg:
                 bg_video_path = os.path.abspath(_intro_bg)
@@ -475,9 +479,13 @@ def render_video_segment(
     bg_start_offset: float = 0.0,
 ) -> dict:
     """渲染主片段（成绩板 + 谱面确认视频）。bg_start_offset: 背景视频起始偏移（秒）。"""
+    # 延迟 import：core.render_cpu 由另一波落地
+    from core.render_cpu import (MissingClipInputError, resolve_clip_board_image,
+                                 resolve_clip_video_path, measure_audio_gain_db,
+                                 board_has_transparency, resolve_clip_overlay_timeline)
     if clip_config.get('is_transition'):
         from datetime import datetime
-        from utils.SegmentUtils import VideoSegmentGenerator
+        from core.render_cpu import VideoSegmentGenerator
         br_val = int(str(ctx.bitrate).rstrip('kK') or 5000)
         gen = VideoSegmentGenerator(
             {'resolution': ctx.resolution, 'bitrate': br_val, 'fps': ctx.fps, 'codec': ctx.codec},
@@ -527,7 +535,7 @@ def render_video_segment(
         #    且不再套 darkness（底圖已含色彩填色）。
         bg_video_path = os.path.abspath(f"{bgclips_path}/bg.mp4")
         try:
-            from utils.IntroBackground import ensure_intro_bg_video
+            from core.intro_background import ensure_intro_bg_video
             _theme_bg = ensure_intro_bg_video((ctx.style_config or {}).get('themes'))
             if _theme_bg:
                 bg_video_path = os.path.abspath(_theme_bg)
@@ -804,13 +812,15 @@ def render_all_clips(
     # 缺素材的段：带着原因失败、其余照跑（判据与文案都来自标准路的 resolve_*）
     failed: list = []
 
-    # 指纹与清单：判据走 utils.SegmentUtils.clip_is_fresh，与经典路**同一份**。
+    # 指纹与清单：判据走 core.render_cpu.clip_is_fresh，与经典路**同一份**。
     # 以前这里只有 `is_artifact_valid and not force_render`（文件在就算渲过），
     # 于是换过分辨率/码率/素材之后 GPU 路照旧沿用上一轮的片段，而经典路会重渲——
     # 两条路对同一片段的取舍分叉，成片里混进旧内容。GPU 路不烘焙转场，故 bake_fades=False。
-    from utils.SegmentUtils import (global_render_signature, clip_render_signature,
-                                    read_render_manifest, write_render_manifest,
-                                    clip_is_fresh, LEGACY_SIGNATURE)
+    # 延迟 import：core.render_cpu 由另一波落地，模块层 import 会炸。MissingClipInputError
+    # 也在这里导入——下面的 _render_with_retry 与三个 except 子句要用，函数局部由闭包捕获。
+    from core.render_cpu import (MissingClipInputError, global_render_signature,
+                                 clip_render_signature, read_render_manifest,
+                                 write_render_manifest, clip_is_fresh, LEGACY_SIGNATURE)
     global_sig = global_render_signature(encoder_param, style_configs, trans_param,
                                          bake_fades=False)
     _manifest = read_render_manifest(video_output_path)

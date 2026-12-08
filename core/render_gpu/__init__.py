@@ -1,14 +1,14 @@
 """
-utils.Quadrants - Quadrants GPU 视频渲染模块（Taichi → Quadrants 迁移）
+core.render_gpu - Quadrants GPU 视频渲染模块（Taichi → Quadrants 迁移）
 
 自包含、可导入。公共入口：
 
-    from utils.Quadrants import render_full_video_safe
+    from core.render_gpu import render_full_video_safe
     render_full_video_safe(video_configs, video_output_path, trans_param,
                            encoder_param, style_config, username, ...)
 
 渲染策略：Quadrants GPU 优先（CUDA；不可用时尝试 Vulkan），失败优雅回退到现有
-utils.SegmentUtils（CPU/ffmpeg）。本模块不修改任何页面；接线方式见
+core.render_cpu（CPU/ffmpeg）。本模块不修改任何页面；接线方式见
 SafeRender.render_full_video_safe 文档。
 
 子模块：

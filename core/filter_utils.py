@@ -1,7 +1,7 @@
 """
 国服成绩池的规范化、筛选与参数翻译。
 
-纯函数层：只依赖标准库，不 import streamlit / requests / DataUtils，
+纯函数层：只依赖标准库，不 import 界面框架 / requests / DataUtils，
 所以取数链路可以整体打桩、这一层可以脱离网络与界面单独验证。
 
 规范化记录（CANON_KEYS）是谓词层唯一认得的输入：两家 provider 的原始字段

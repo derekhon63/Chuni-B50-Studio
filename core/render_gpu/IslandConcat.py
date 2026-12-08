@@ -3,7 +3,8 @@ IslandConcat.py - transition-island 低内存视频拼接
 
 节选自 utils/VideoUtils-mgv.py（上游 mai-gen-video 合成层），改为自包含：
 - get_ffmpeg_binary / get_ffmpeg_encoder_args 从本包 RenderIO 导入（不再依赖 utils.AccelRenderer）
-- sort_video_files 从 utils.DataUtils 导入（稳定通用工具）
+- sort_video_files 从 core.data_utils 导入（稳定通用工具；该模块由另一波落地，故在
+  两个拼接函数的函数体内延迟导入，模块层不准炸）
 
 核心思想（治 README 记录的 _ArrayMemoryError）：
 传统做法是把所有片段塞进一条巨型 ffmpeg xfade 滤镜链，片段一多内存爆炸。
@@ -21,10 +22,9 @@ import subprocess
 import time
 from typing import Optional
 
-from utils.DataUtils import sort_video_files
-from utils.PathUtils import TEMP_GENERATED_DIR
-from utils.Variables import (SOFTWARE_ENCODER, fallback_encoder_on_failure,
-                             is_hevc_codec)
+from core.paths import TEMP_GENERATED_DIR
+from core.variables import (SOFTWARE_ENCODER, fallback_encoder_on_failure,
+                            is_hevc_codec)
 
 from .RenderIO import (get_ffmpeg_binary, get_ffmpeg_encoder_args, get_active_render_job,
                        run_owned_complete, check_ffmpeg_version)
@@ -337,7 +337,8 @@ def combine_full_video_xfade_islands(video_clip_path: str, trans_time: float = 1
 
     # 与 CPU 路共用同一份"拼哪些段"判据：渲染侧留下的清单说了算，
     # 不再从目录里捞——换名单后遗留的下一号、撞号的旧文件都会被那边拦住。
-    from utils.SegmentUtils import concat_clip_list
+    from core.render_cpu import concat_clip_list
+    from core.data_utils import sort_video_files   # 延迟 import：该模块由另一波落地
     listed = concat_clip_list(video_clip_path)
     if listed:
         sorted_files = listed
@@ -472,7 +473,8 @@ def combine_full_video_direct(video_clip_path: str, auto_add_transition: bool = 
     t_concat_start = time.perf_counter()
 
     # 同上：清单优先，没有清单才退回按目录捞
-    from utils.SegmentUtils import concat_clip_list
+    from core.render_cpu import concat_clip_list
+    from core.data_utils import sort_video_files   # 延迟 import：该模块由另一波落地
     listed = concat_clip_list(video_clip_path)
     if listed:
         sorted_files = listed

@@ -4,7 +4,7 @@
 跳去樣式編輯器的按鈕；樣式編輯器也要顯示「這個模板會畫什麼、能改什麼」。同一套邏輯
 （複製模板 json → 重畫已生成的成績板 → 重烘評論文字圖）不能抄兩份，否則兩邊行為會漂。
 
-這裡只做檔案與繪圖，不碰 streamlit；進度用 progress_cb(done, total) 回呼，
+這裡只做檔案與繪圖，不碰界面框架；進度用 progress_cb(done, total) 回呼，
 由頁面自己決定顯示在哪。`st.session_state.preset_style` 這種 UI 狀態留在頁面。
 """
 from __future__ import annotations
@@ -12,8 +12,8 @@ from __future__ import annotations
 import os
 import shutil
 
-from utils.PathUtils import load_config, save_config
-from utils.Variables import root_path
+from core.paths import load_config, save_config
+from core.variables import root_path
 
 
 def themes_dir() -> str:
@@ -108,7 +108,7 @@ def regen_generated_images(save_paths, progress_cb=None):
         if not style_cfg.get("themes"):
             return None
 
-        from utils.ImageUtils import generate_single_image, render_all_images
+        from core.image_utils import generate_single_image, render_all_images
 
         # 三服對比面板沿用上次生成時記在 versions_manifest.json 的組合；讀不到退回基本版面
         version_columns, version_indexes = None, None
@@ -118,10 +118,10 @@ def regen_generated_images(save_paths, progress_cb=None):
             vers = [v for v in (manifest.get("versions") or []) if v][:3]
             theme_now = str(style_cfg.get("themes") or "")
             if len(vers) >= 2 and theme_now in ("default", "custom_default"):
-                from utils.DataUtils import _load_optional_json
-                from utils.PageUtils import build_song_indexes
-                from utils.Variables import (intl_music_info_path, jp_music_info_path,
-                                             music_info_path)
+                from core.data_utils import _load_optional_json
+                from core.page_utils import build_song_indexes
+                from core.variables import (intl_music_info_path, jp_music_info_path,
+                                            music_info_path)
                 version_indexes = build_song_indexes(
                     load_config(music_info_path, use_cache=True) or [],
                     load_config(jp_music_info_path, use_cache=True) or [],
@@ -149,7 +149,7 @@ def regen_generated_images(save_paths, progress_cb=None):
             rec.setdefault("artist", "")
             try:
                 if version_columns and version_indexes is not None:
-                    from utils.PageUtils import lookup_song_fields, record_levels
+                    from core.page_utils import lookup_song_fields, record_levels
                     stored = record_levels(rec)
                     _, live = lookup_song_fields(
                         rec.get("id"), rec.get("song_name") or "",

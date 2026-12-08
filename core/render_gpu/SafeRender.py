@@ -4,7 +4,7 @@ SafeRender.py - 安全渲染入口（Quadrants 优先，失败优雅回退 Segme
 体现「安全接入」而非「盲目接入」：
 - 先尝试 Quadrants GPU 加速：init_quad → render_all_clips → island 低内存拼接 → loudnorm。
 - 任一步抛异常 / Quadrants 不可用 → 打印 traceback 并回退到现有 proven 路径
-  utils.SegmentUtils（render_all_video_clips + combine_full_video_direct）。
+  core.render_cpu（render_all_video_clips + combine_full_video_direct）。
 
 回退时强制 force_render，覆盖 Quadrants 可能产生的半成品片段，保证回退输出自洽
 （SegmentUtils 片段含烘焙淡入淡出 + 普通 concat）。回退仅在失败时触发，重渲染可接受。
@@ -23,7 +23,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Optional, Set
 
-from utils.PathUtils import TEMP_GENERATED_DIR
+from core.paths import TEMP_GENERATED_DIR
 
 from .RenderIO import (get_ffmpeg_binary, detect_hw_encoder, retry_on_lock,
                        is_transient_lock_error, run_owned_complete,
@@ -398,7 +398,8 @@ def _render_classic(video_configs, video_output_path, trans_param, encoder_param
     语义与原来一致：片段内烘焙淡变（bake_fades 默认 True）+ concat 流拷贝拼接，
     不走 xfade islands，也不做loudnorm 二次编码。
     """
-    from utils.SegmentUtils import render_all_video_clips, combine_full_video_direct
+    # 延迟 import：core.render_cpu 由另一波落地，模块层 import 会炸
+    from core.render_cpu import render_all_video_clips, combine_full_video_direct
 
     RENDER_STATUS.job = job
     RENDER_STATUS.phase = "初始化"
@@ -645,7 +646,7 @@ def _render_full_video_safe_impl(
     print("=" * 60)
     RENDER_STATUS.phase = "回退渲染（CPU，无逐帧进度）"
     try:
-        from utils.SegmentUtils import render_all_video_clips
+        from core.render_cpu import render_all_video_clips
         from .IslandConcat import combine_full_video_xfade_islands
 
         # 防御性补全 SegmentUtils 强依赖的键（页面通常已提供；用浅拷贝避免污染调用方字典）

@@ -15,7 +15,7 @@
   （该接口文档标注「无需验证」，但服务端用 oauth_optional_required 装饰，
     带 Bearer 时身份直接取自令牌，请求体只需是合法 JSON、不必含 username/qq）
 
-授权流程不占用 Streamlit 页面：本模块在 OAUTH_CALLBACK_PORT 上起一个只监听
+授权流程不占用主页面：本模块在 OAUTH_CALLBACK_PORT 上起一个只监听
 回环地址的小 HTTP 服务专门收回调，换票与落盘都在那个线程里完成，
 界面靠 pop_auth_result 轮询结果。这样授权标签页不会再次加载生成器，
 正在操作的存档页也不会被跳转或换 session。
@@ -41,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ==================== 回调监听 ====================
 # 必须与两家开发者控制台里登记的回调地址完全一致（水鱼明写：协议、端口、路径、尾斜杠都计入比较）。
-# 之所以另起端口而不是复用 Streamlit 的 8501：回调若落在应用首页，会在那个小标签页里
+# 之所以另起端口而不是复用旧版界面的 8501：回调若落在应用首页，会在那个小标签页里
 # 再渲染一遍生成器（表现为「重复打开一个存档页」），并且换 session，存档状态容易乱。
 OAUTH_CALLBACK_PORT = 8599
 OAUTH_REDIRECT_URI = f"http://localhost:{OAUTH_CALLBACK_PORT}"
@@ -85,7 +85,7 @@ FISH_TOKEN_FILE = os.path.join(CRED_DIR, "fish_oauth.json")
 # access token 过期前的提前量（秒），避免临界时刻使用过期令牌
 EXPIRY_MARGIN = 30
 
-# 进程级运行时盒子。Streamlit 的文件监视器（watcher/local_sources_watcher.py）会在
+# 进程级运行时盒子。旧版界面框架的文件监视器（watcher/local_sources_watcher.py）会在
 # 本文件源码变化时把它从 sys.modules 里删掉，下次重跑就是一份全新命名空间：模块级全局
 # 全部清零，可上一份模块起的监听线程还活着、还绑着 8599 —— 新实例再 bind 就是
 # WinError 10048，而且这个端口之后谁都拿不到，只能重启生成器。授权中间态放在这里而不
@@ -105,7 +105,7 @@ if not _rt:
 
 # 水鱼刷新令牌每次使用都会轮换，且复用已作废的旧令牌会吊销整条令牌链
 # （连新签发的也一起失效），因此同进程内的刷新必须串行。
-# Streamlit 每个会话跑在独立线程，多个标签页可能同时触发刷新。
+# 旧版界面框架每个会话跑在独立线程，多个标签页可能同时触发刷新。
 _fish_refresh_lock = _rt["refresh_lock"]
 
 
@@ -423,7 +423,7 @@ def _page(title, text, action=None):
 
     action 给出时渲染一个自关按钮：先把生成器那个标签页带回前台，再关掉本页。
     浏览器只允许关闭「由脚本以用户手势打开」的标签页，所以授权入口必须走浮窗里的
-    window.open（st.link_button 带 rel="noreferrer"，那样既关不掉也拿不到 opener）；
+    window.open（带 rel="noreferrer" 的普通链接按钮，那样既关不掉也拿不到 opener）；
     仍被拦下时 300 毫秒后换成 fallback 文案，让用户知道得手动关。
     """
     return (
