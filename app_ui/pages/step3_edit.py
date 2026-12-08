@@ -1,30 +1,25 @@
-"""③ 剪輯頁：存檔選擇 ＋ 時間軸元件 ＋ 監視器 ＋ 播放器。
+"""③ 剪輯頁：時間軸元件 ＋ 監視器 ＋ 播放器。
 
 這一層只做版面與事件線路；資料在 core，時間軸事件走 `/api/edit/event`（app_ui/edit_api），
 監視器走 `/api/preview/frame`，播放器資料走 `/api/player/payload`。
 
-時間軸前端資產在 `web/components/timeline.{css,js,html}`：CSS/JS 由頁面注入，
-JS 對 `#nle-host` 掛載；事件由 JS 直接 POST 回後端，回應帶新 payload 就地重繪，
-所以拖曳／剪開之後不用整頁重載。頁面另一邊用 0.6 秒輪詢把「目前選取」同步到
-監視器與播放器（單一使用者本機工具，輪詢比跨層事件簡單可靠）。
+時間軸前端資產在 `web/components/timeline.{css,js,html}`：由 `core.frontend_assets`
+讀成字串再注入（app_ui 不直接開檔）；JS 對 `#nle-host` 掛載，事件由 JS 直接 POST 回後端，
+回應帶新 payload 就地重繪，所以拖曳／剪開之後不用整頁重載。頁面另一邊用 0.6 秒輪詢把
+「目前選取」同步到監視器與播放器（單一使用者本機工具，輪詢比跨層事件簡單可靠）。
+
+切換存檔只留在 ① 頁；這裡跟著 `session` 的目前存檔走，換存檔會自動重掛時間軸。
 """
 from __future__ import annotations
 
 import json
-import pathlib
 import time
 
 from nicegui import ui
 
-from core import save_index, timeline_ops
+from app_ui import nav
+from core import frontend_assets, timeline_ops
 from core.contracts import CoreError, NotReady
-
-WEB_COMPONENTS = pathlib.Path(__file__).resolve().parents[2] / "web" / "components"
-
-
-def _asset(name: str) -> str:
-    return (WEB_COMPONENTS / name).read_text(encoding="utf-8")
-
 
 PLAYER_JS = r"""
 window.chugenLoadPlayer = async function (section, index) {
@@ -79,14 +74,6 @@ window.chugenRefreshTimeline = async function () {
 """
 
 
-def _save_options(save_root: str) -> dict[str, str]:
-    options: dict[str, str] = {}
-    for entry in save_index.list_saves(root=save_root):
-        key = f"{entry['username']}/{entry['save_id']}"
-        options[key] = key
-    return options
-
-
 def _summary_text(session) -> str:
     paths = session.paths()
     if not paths:
@@ -105,115 +92,122 @@ def _summary_text(session) -> str:
     )
 
 
-def register(session, ui_state, runner, media_url_for) -> None:
+def register(session, runner, media_url_for) -> None:
     """註冊 /edit 頁。session 是 app_ui.edit_api.EditSession（伺服器共用）。"""
 
     @ui.page("/edit")
     async def edit_page():
-        ui.add_css(_asset("timeline.css"))
-        ui.add_head_html(
-            "<style>body{background:#0f1115;color:#e5e7eb}"
-            ".nicegui-content{padding:0}.chugen-card{background:#161a22;border:1px solid #263041;"
-            "border-radius:10px;padding:10px}"
-            "</style>"
-        )
+        with nav.frame("③ 剪輯", session=session, active="/edit"):
+            mount_state = {"mounted": False}
+            poll_state: dict = {"key": None, "save": None}
 
-        mount_state = {"mounted": False}
-        poll_state: dict[str, object] = {"key": None}
+            def _current_payload():
+                try:
+                    return session.payload()
+                except NotReady as exc:
+                    return {"__error__": str(exc)}
+                except CoreError as exc:
+                    return {"__error__": exc.message}
 
-        def _current_payload():
-            try:
-                return session.payload()
-            except NotReady as exc:
-                return {"__error__": str(exc)}
-            except CoreError as exc:
-                return {"__error__": exc.message}
+            def _apply_payload(payload: dict) -> None:
+                if "__error__" in payload:
+                    ui.notify(payload["__error__"], type="warning")
+                    return
+                mount_state["mounted"] = True
+                ui.run_javascript(
+                    "window.chugenTimeline.update(%s);"
+                    % json.dumps(payload, ensure_ascii=False))
 
-        def _apply_payload(payload: dict) -> None:
-            if "__error__" in payload:
-                ui.notify(payload["__error__"], type="warning")
-                return
-            mount_state["mounted"] = True
-            ui.run_javascript(
-                "window.chugenTimeline.update(%s);" % json.dumps(payload, ensure_ascii=False)
-            )
+            def _mount_payload(payload: dict) -> None:
+                """第一次掛載（或換存檔後重新掛載）：update() 需要先 mount 過才有目標。"""
+                if "__error__" in payload:
+                    ui.notify(payload["__error__"], type="warning")
+                    return
+                mount_state["mounted"] = True
+                ui.run_javascript(
+                    "window.chugenTimeline.mount(document.getElementById('nle-host'), %s);"
+                    % json.dumps(payload, ensure_ascii=False))
 
-        def refresh_inspector() -> None:
-            section = session.section
-            index = int(session.idx)
-            sel_label.set_text(f"{section} #{index + 1}")
-            stats_label.set_text(_summary_text(session))
-            monitor.set_source(
-                f"/api/preview/frame?section={section}&index={index}&max_w=960&_={time.time():.3f}"
-            )
-            ui.run_javascript(
-                f"window.chugenLoadPlayer({json.dumps(section)}, {index});"
-            )
+            def _clear_host() -> None:
+                """讀不到時間軸時把舊畫面清掉，不要讓人以為那是新存檔的內容。"""
+                ui.run_javascript(
+                    "const host=document.getElementById('nle-host');"
+                    "if (host) { host.innerHTML = ''; }")
+                mount_state["mounted"] = False
 
-        def poll() -> None:
-            key = (session.username, session.save_id, session.section, session.idx,
-                   session.text_seg_idx)
-            if key != poll_state["key"]:
+            def refresh_inspector() -> None:
+                section = session.section
+                index = int(session.idx)
+                sel_label.set_text(f"{section} #{index + 1}")
+                stats_label.set_text(_summary_text(session))
+                monitor.set_source(
+                    f"/api/preview/frame?section={section}&index={index}&max_w=960"
+                    f"&_={time.time():.3f}")
+                ui.run_javascript(
+                    f"window.chugenLoadPlayer({json.dumps(section)}, {index});")
+
+            def on_reload() -> None:
+                ui.run_javascript("window.chugenRefreshTimeline()")
+
+            def poll() -> None:
+                key = (session.username, session.save_id, session.section, session.idx,
+                       session.text_seg_idx)
+                if key == poll_state["key"]:
+                    return
                 poll_state["key"] = key
-                refresh_inspector()
-
-        def on_save_change(event) -> None:
-            value = event.value or ""
-            if "/" not in value:
-                return
-            username, save_id = value.split("/", 1)
-            session.select_save(username, save_id)
-            payload = _current_payload()
-            if "__error__" not in payload:
-                if mount_state["mounted"]:
+                save_now = (session.username, session.save_id)
+                save_changed = save_now != poll_state["save"]
+                poll_state["save"] = save_now
+                payload = _current_payload()
+                if "__error__" in payload:
+                    hint_label.set_text(payload["__error__"])
+                    if save_changed:
+                        _clear_host()
+                    return
+                hint_label.set_text("")
+                if not mount_state["mounted"]:
+                    _mount_payload(payload)
+                elif save_changed:
                     _apply_payload(payload)
-                poll_state["key"] = (session.username, session.save_id, session.section,
-                                     session.idx, session.text_seg_idx)
                 refresh_inspector()
 
-        with ui.column().classes("w-full gap-2 p-3"):
-            with ui.row().classes("w-full items-center gap-3"):
-                ui.label("③ 剪輯").classes("text-lg font-bold")
-                options = _save_options(session.root)
-                ui.select(
-                    options=options,
-                    value=(f"{session.username}/{session.save_id}"
-                           if session.username and session.save_id else None),
-                    label="存檔",
-                    on_change=on_save_change,
-                ).classes("min-w-[300px]").props("dense outlined")
-                ui.button("重新載入", on_click=lambda: ui.run_javascript("window.chugenRefreshTimeline()")) \
-                    .props("dense")
-                sel_label = ui.label("—").classes("text-sm opacity-80")
-                stats_label = ui.label("").classes("text-sm opacity-70")
+            with ui.column().classes("w-full gap-2"):
+                with ui.row().classes("w-full items-center gap-3"):
+                    ui.label("時間軸").classes("text-sm font-bold")
+                    sel_label = ui.label("—").classes("text-xs chugen-muted")
+                    stats_label = ui.label("").classes("text-xs chugen-muted")
+                    ui.space()
+                    ui.button("重新載入", on_click=on_reload).props("dense")
+                    ui.link("切換存檔（①）", "/save").classes("text-xs")
 
-            ui.html('<div id="nle-host" class="w-full"></div>')
+                hint_label = ui.label("").classes("text-xs text-amber-300")
+                ui.html('<div id="nle-host" class="w-full"></div>')
 
-            with ui.row().classes("w-full gap-3 items-start"):
-                with ui.column().classes("flex-1 gap-1"):
-                    ui.label("監視器").classes("text-sm opacity-80")
-                    monitor = ui.image("").classes("w-full rounded")
-                with ui.column().classes("w-[520px] gap-1"):
-                    ui.label("播放器").classes("text-sm opacity-80")
-                    ui.html(
-                        '<video id="chugen-player" controls preload="metadata" '
-                        'style="width:100%;display:none;background:#000;border-radius:8px">'
-                        "</video>"
-                        '<img id="chugen-still" alt="片段畫面" '
-                        'style="width:100%;display:none;border-radius:8px" />'
-                    )
+                with ui.row().classes("w-full gap-3 items-start"):
+                    with ui.column().classes("flex-1 gap-1"):
+                        ui.label("監視器").classes("text-xs chugen-muted")
+                        monitor = ui.image("").classes("w-full rounded")
+                    with ui.column().classes("w-[520px] gap-1"):
+                        ui.label("播放器").classes("text-xs chugen-muted")
+                        ui.html(
+                            '<video id="chugen-player" controls preload="metadata" '
+                            'style="width:100%;display:none;background:#000;border-radius:8px">'
+                            "</video>"
+                            '<img id="chugen-still" alt="片段畫面" '
+                            'style="width:100%;display:none;border-radius:8px" />')
 
-        # 前端資產與初始掛載
-        await ui.run_javascript(_asset("timeline.js"))
-        await ui.run_javascript(PLAYER_JS)
-        payload = _current_payload()
-        if "__error__" in payload:
-            ui.notify(payload["__error__"], type="warning")
-        else:
-            mount_state["mounted"] = True
-            await ui.run_javascript(
-                "window.chugenTimeline.mount(document.getElementById('nle-host'), %s);"
-                % json.dumps(payload, ensure_ascii=False)
-            )
-        refresh_inspector()
-        ui.timer(0.6, poll)
+            # 前端資產與初始掛載
+            ui.add_css(frontend_assets.read_asset("timeline.css"))
+            await ui.run_javascript(frontend_assets.read_asset("timeline.js"))
+            await ui.run_javascript(PLAYER_JS)
+            payload = _current_payload()
+            if "__error__" in payload:
+                hint_label.set_text(payload["__error__"])
+                ui.notify(payload["__error__"], type="warning")
+            else:
+                mount_state["mounted"] = True
+                await ui.run_javascript(
+                    "window.chugenTimeline.mount(document.getElementById('nle-host'), %s);"
+                    % json.dumps(payload, ensure_ascii=False))
+            refresh_inspector()
+            ui.timer(0.6, poll)

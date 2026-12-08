@@ -145,6 +145,22 @@ def resolve_media_path(rel_path: str, roots: Sequence[str] | None = None) -> str
     return ""
 
 
+# ---------------------------------------------------------------- 檔案大小
+
+
+def file_size(path) -> int | None:
+    """檔案大小；不是檔案或讀不到回 None（路由層據此回 404）。
+
+    給 `/media` 路由用：app_ui 只准呼叫 core，不自己在 UI 層 stat 檔案。
+    """
+    try:
+        if not os.path.isfile(path):
+            return None
+        return os.path.getsize(path)
+    except OSError:
+        return None
+
+
 # ---------------------------------------------------------------- 內容型別
 
 

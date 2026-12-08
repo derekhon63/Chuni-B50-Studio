@@ -683,6 +683,26 @@ def set_video_source(save_paths, clip_id, video_info: dict) -> dict:
     return item
 
 
+def set_local_video(save_paths, clip_id, path, *, section="main") -> dict:
+    """把某一首的影片換成本機檔案（手動指定來源；不改下載器配源）。
+
+    UI 只傳 clip_id 與路徑；讀寫 `video_configs.json` 的 `video` 欄位（預覽／渲染實際讀的
+    檔案）在 core 完成。路徑必須是本機既有檔案，不存在由 `timeline_ops.set_clip_video` 擋。
+    回 `{"clip_id", "section", "video"}`。
+    """
+    from core import timeline_ops  # 延遲 import：只在真的要換源時背時間軸模組
+
+    paths = save_paths or {}
+    config_path = str(paths.get("video_config") or "")
+    if not config_path:
+        raise CoreError("save_paths_invalid", "存檔路徑不完整（缺 video_configs.json）")
+    video_config = timeline_ops.load_video_config(config_path)
+    item = timeline_ops.set_clip_video(video_config, section, clip_id, path)
+    timeline_ops.save_video_config(config_path, video_config)
+    return {"clip_id": str(item.get("clip_id") or clip_id), "section": section,
+            "video": str(item.get("video") or "")}
+
+
 __all__ = [
     "DOWNLOADER_NAMES",
     "SEARCH_MAX_RESULTS_RANGE",
@@ -697,4 +717,5 @@ __all__ = [
     "regen_resources",
     "list_videos",
     "set_video_source",
+    "set_local_video",
 ]

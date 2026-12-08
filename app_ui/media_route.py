@@ -58,9 +58,8 @@ def build_media_router(
         path = _lookup(request)
         if not path:
             return _not_found()
-        try:
-            size = os.path.getsize(path)
-        except OSError:
+        size = media.file_size(path)
+        if size is None:
             return _not_found()
         # 舊版 HEAD 不理 Range：一律回整檔 header、無 body。
         headers = {**_base_headers(path), "Content-Length": str(size)}
@@ -71,9 +70,8 @@ def build_media_router(
         path = _lookup(request)
         if not path:
             return _not_found()
-        try:
-            size = os.path.getsize(path)
-        except OSError:
+        size = media.file_size(path)
+        if size is None:
             return _not_found()
         try:
             byte_range = media.parse_range_header(request.headers.get("range"), size)

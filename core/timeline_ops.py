@@ -1115,3 +1115,74 @@ def set_clip_range(video_config, section, idx, start=None, end=None, duration=No
             raise CoreError("invalid_duration", f"duration 必須 >= 1 秒（收到 {dur_val}）。")
         item["duration"] = dur_val
     return item
+
+
+# ---------------------------------------------------------------- clip_id 入口
+# 為什麼要有這一組：時間軸拖曳的事件軸沿用舊版 JS，用「索引」指片段；但列表順序一變、
+# 或畫面重新載入後，同一個索引可能已經不是同一段。對外（UI 清單、CLI、之後的自動化）
+# 應該用穩定的 clip_id 指同一段，索引只在 core 內部解析。
+# 這裡只做「clip_id → 目前索引」的解析，其餘規則全走既有的索引版函式，不重寫第二套。
+
+
+def get_clip_by_id(video_config, section, clip_id) -> dict:
+    """依 clip_id 取某段（回傳存檔裡那個 dict，不是副本）；找不到丟 CoreError。"""
+    index = find_clip_index(video_config, section, clip_id)
+    return video_config[section][index]
+
+
+def find_clip_index(video_config, section, clip_id) -> int:
+    """依 clip_id 找目前索引；軌道或 clip_id 不合法、找不到都丟 CoreError。"""
+    name = str(section or "").strip()
+    if name not in SECTIONS:
+        raise CoreError("section_invalid",
+                        f"軌道只接受 {'／'.join(SECTIONS)}（收到 {section!r}）")
+    wanted = str(clip_id or "").strip()
+    if not wanted:
+        raise CoreError("clip_id_invalid", "缺少 clip_id（要用哪一段？）")
+    ensure_oped_sections(video_config)
+    for index, item in enumerate(video_config.get(name) or []):
+        if str((item or {}).get("clip_id") or "") == wanted:
+            return index
+    raise CoreError("clip_not_found", f"{name} 軌道找不到 clip_id【{wanted}】")
+
+
+def move_clip_by_id(video_config, section, clip_id, delta) -> int:
+    """依 clip_id 上下移動一段（delta 負數往上），回傳移動後索引；到邊界就原地不動。
+
+    實際搬動仍走 `reorder_section_clip`（含 intro/ending 重新編號的規則）。
+    """
+    index = find_clip_index(video_config, section, clip_id)
+    try:
+        step = int(delta)
+    except (TypeError, ValueError):
+        raise CoreError("invalid_delta", f"delta 必須是整數（收到 {delta!r}）") from None
+    items = video_config.get(section) or []
+    target = max(0, min(index + step, len(items) - 1))
+    return reorder_section_clip(video_config, section, index, target)
+
+
+def set_clip_range_by_id(video_config, section, clip_id, *, start=None, end=None,
+                         duration=None) -> dict:
+    """依 clip_id 改一段的入出點／時長（規則全走 `set_clip_range`，回傳改後的 clip）。"""
+    index = find_clip_index(video_config, section, clip_id)
+    return set_clip_range(video_config, section, index,
+                          start=start, end=end, duration=duration)
+
+
+def set_clip_video(video_config, section, clip_id, path) -> dict:
+    """把某段要用的影片換成本機檔案（只寫絕對路徑，不搬檔、不下載）。
+
+    寫入的是 preview／player／render 實際讀的 `video` 欄位，不是下載器的
+    `video_info_match`；手動指定來源與「自動配源」是兩件事，不互相覆蓋。
+    檔案不存在就擋（否則要等渲染到一半才發現）。
+    """
+    index = find_clip_index(video_config, section, clip_id)
+    raw = str(path or "").strip().strip('"')
+    if not raw:
+        raise CoreError("video_path_invalid", "請填本機影片檔路徑")
+    absolute = os.path.abspath(raw)
+    if not os.path.isfile(absolute):
+        raise CoreError("video_path_missing", f"找不到影片檔：{absolute}")
+    item = video_config[section][index]
+    item["video"] = absolute
+    return item

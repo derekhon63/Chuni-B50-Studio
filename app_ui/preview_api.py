@@ -23,7 +23,6 @@ FastAPI 應用的兩條 GET 路由，前端（NiceGUI 或原生 JS）直接吃�
 """
 from __future__ import annotations
 
-import os
 from typing import Optional
 
 from fastapi import APIRouter, Query
@@ -73,7 +72,7 @@ def _save_file(save_paths: dict, key: str) -> str:
 def _load_video_config(save_paths: dict) -> Optional[dict]:
     """讀 `video_configs.json`；缺檔／壞檔／不是映射都回 None（呼叫端轉 404）。"""
     config_path = _save_file(save_paths, "video_config")
-    if not os.path.isfile(config_path) or not paths.is_artifact_valid(config_path):
+    if not paths.is_artifact_valid(config_path):
         return None
     try:
         config = paths.load_config(config_path)

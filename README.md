@@ -3,7 +3,7 @@
 把 CHUNITHM 的 Best 30 / New 20 成績做成展示影片的工具。原本是 `chu-gen-videob30`（上游
 `mai-gen-videob50` 的 fork），現在正把外殼從 Streamlit 換成 NiceGUI，並把功能抽成可獨立執行的 CLI。
 
-**施工狀態：功能核心（core）與 CLI 已完成；NiceGUI 介面只做了 ③ 剪輯頁。目前不能從 UI 跑完整出片流程，但 CLI 可以跑完 ⑤→①→②→③→④。**
+**施工狀態：功能核心（core）與 CLI 已完成；NiceGUI 五頁（① 存檔／② 準備／③ 剪輯／④ 匯出／⑤ 設定）與左側導覽已接上，UI 與 CLI 都能走完整流程。**
 
 ## 目前狀態（2026-12-09）
 
@@ -12,9 +12,9 @@
 | 架構 | `core/`（純 Python，零 UI 框架）＋ `cli.py`（功能入口）＋ `app_ui/`（NiceGUI 版面）＋ `web/components/`（前端資產） |
 | 舊引擎 `utils/` | 已整個刪除；所有邏輯都搬進 `core/`，要對照舊寫法看凍結倉庫 `chu-gen\` |
 | 核心功能 | ①存檔 ②準備 ④匯出 ⑤設定 的業務都在 `core/*_ops.py`，CLI 各有子命令 |
-| UI | `app.py` ＋ `/edit`（③ 剪輯）可用；①②④⑤頁與導覽尚未建立 |
+| UI | `app.py` ＋ 五頁（`/save` `/prepare` `/edit` `/export` `/settings`）與左側五步導覽 |
 | 渲染 | CPU 的 ffmpeg 管線（GPU 後端已移除）；影格、編碼、拼接都走 `core/ffmpeg.py` 與 `core/render_cpu.py` |
-| 測試 | 431 條全綠：`python -m unittest discover tests` |
+| 測試 | 456 條全綠：`python -m unittest discover tests` |
 | 環境 | 專案內 uv＋CPython 3.13.15，**沒有 streamlit**；`requirements.lock.txt` 為交付鎖檔 |
 
 ## 快速開始
@@ -78,14 +78,19 @@ $env:PYTHONIOENCODING='utf-8'
 .venv\Scripts\python.exe cli.py export all  --save latest
 ```
 
-### 4. 網頁（目前只有 ③ 剪輯頁）
+### 4. 網頁（五頁）
 
 ```powershell
 $env:CHUGEN_DATA_ROOT=(Resolve-Path _data).Path
-.venv\Scripts\python.exe app.py        # http://127.0.0.1:8080/edit
+.venv\Scripts\python.exe app.py        # http://127.0.0.1:8080/save
 ```
 
+左側導覽：① 存檔（切換唯一入口）→ ② 準備（卡片／素材）→ ③ 剪輯（時間軸）→ ④ 匯出（烘焙／渲染／拼接）→ ⑤ 設定。
 時間軸可以拖曳改時長、剪開、換位；改動會寫回 `video_configs.json`，重新整理後數值一致。
+長工作（卡片、素材、渲染）跑在執行緒池，進度一律讀 `save_manifest.json` 的 `run` 欄位。
+
+⑤ 設定只放模板／版本／逐首來源／素材重生成；抓取設定與下載引擎切換刻意不進 UI
+（`cli.py settings show/set` 改），逐首來源可手動指定本機影片檔。
 
 ### 5. 測試
 
@@ -100,12 +105,12 @@ $env:PYTHONIOENCODING='utf-8'
 ## 目錄
 
 ```
-app.py              NiceGUI 入口（目前只有 / 與 /edit）
+app.py              NiceGUI 入口（首頁導向 /save，五頁＋媒體／時間軸 API）
 cli.py              功能入口：doctor/saves/save/prepare/timeline/preview/export/settings
 core/               純 Python 功能層（資料、取數、圖像、時間軸、渲染、各階段編排）
-app_ui/             NiceGUI 頁面與 HTTP 轉接（media/edit/preview API、oauth 登入流程）
+app_ui/             NiceGUI 版面（nav／widgets／pages）與 HTTP 轉接（media/edit/preview API）
 web/components/     時間軸前端資產（timeline.html/css/js）
-tests/              431 條 unittest（契約測試＋切分守門）
+tests/              456 條 unittest（契約測試＋切分守門）
 docs/               交接與設計文件；最新一份是 交接_2026-12-09_02-36.md
 ```
 
@@ -119,8 +124,10 @@ docs/               交接與設計文件；最新一份是 交接_2026-12-09_02
 
 ## 還沒做
 
-1. NiceGUI ①②④⑤頁與導覽（下一步）。
-2. `app_ui/` 結構守門測試（禁檔案 I/O、回呼 ≤30 行）。
+1. 剪輯頁目前仍用時間軸（索引事件）操作；core 已有 clip_id 版排序／起止秒入口，
+   但 UI 還沒有對應的清單式編輯器。
+2. 手動影片來源只接受本機檔案；貼 URL 由 core 下載的入口還沒做。
+3. ⑤ 設定不含抓取設定與下載引擎切換（刻意；用 CLI 改）。
 3. `start.bat` 首次安裝鏈（uv 下載、進度顯示、錯誤訊息人話化）。
 4. 公開前整理：`global_config.yaml` 的本機 proxy 設定、素材授權、README 陌生人測試。
 

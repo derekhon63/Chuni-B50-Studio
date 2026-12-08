@@ -17,7 +17,7 @@ from app_ui.edit_api import EditSession, build_edit_router
 from app_ui.media_route import build_media_router
 from app_ui.preview_api import build_preview_router
 from app_ui.runners import InlineRunner
-from app_ui.state import UiState, media_url
+from app_ui.state import media_url
 from core import paths as core_paths
 from core.media import new_token
 
@@ -36,7 +36,6 @@ if _entry is None:
     _entry = _save_index.latest_entry(root=SAVE_ROOT)
 if _entry:
     SESSION.select_save(_entry["username"], _entry["save_id"])
-UI_STATE = UiState()
 RUNNER = InlineRunner()
 
 
@@ -50,15 +49,20 @@ app.include_router(build_media_router(TOKEN))
 app.include_router(build_edit_router(SESSION))
 app.include_router(build_preview_router(SESSION, media_url_for))
 
-from app_ui.pages import step3_edit  # noqa: E402  (import 時註冊 /edit 頁)
+from app_ui.pages import settings as settings_page  # noqa: E402
+from app_ui.pages import step1_save, step2_prepare, step3_edit, step4_export  # noqa: E402
 
-step3_edit.register(SESSION, UI_STATE, RUNNER, media_url_for)
+step1_save.register(SESSION, RUNNER)
+step2_prepare.register(SESSION, RUNNER)
+step3_edit.register(SESSION, RUNNER, media_url_for)
+step4_export.register(SESSION, RUNNER)
+settings_page.register(SESSION, RUNNER)
 
 
 @ui.page("/")
 def home():
-    """首頁先直達 ③ 剪輯（P1 之後改成存檔頁）。"""
-    ui.navigate.to("/edit")
+    """首頁直達 ① 存檔（流程起點；切換存檔只在那頁）。"""
+    ui.navigate.to("/save")
 
 
 if __name__ in {"__main__", "__mp_main__"}:
