@@ -18,6 +18,7 @@ Python 3.13.15（見 §9）；st_pages/ 與 st_app.py 已刪除，不要從舊�
 現在可執行：無（入口還沒寫）。第一步只回報你要怎麼切 core / cli / app_ui / web，以及第一個切片
 （③ 剪輯）的檔案清單，等使用者確認再動檔。
 現有測試：python -m unittest discover tests（只剩 test_savestate.py，必須全綠）。
+施工要拆給 subagent 做，規則與三段提示詞見 D7；主 agent 只做整合、review diff 與跑測試。
 ```
 
 ---
@@ -150,9 +151,72 @@ NiceGUI 本身就是 FastAPI，直接把這段改成 FastAPI 路由（保留範�
 142–209 行）。四個進階工具改成獨立路由，從設定頁連過去。這一改，現在那四五層框自然消失，
 因為框的來源就是「彈窗裝四個頁面」的 workaround 疊層。
 
-**D5 雙軌並存到最後。**
-`st_app.py` 與四個舊頁在 P6 驗收前不動、不刪。新舊兩套同時能跑，才有逐頁對照與回滾的本錢。
-用 `git tag pre-nicegui-p0` 之類在每階段前打點。
+**D5 舊版只當保險，不再改它。**
+舊倉庫（同層 `chu-gen\`，tag `frozen-streamlit-2026-12-08`）保持可出片，任何時候能回去拿一支片。
+新倉庫裡已沒有 `st_pages/`、`st_app.py`，所以不存在「兩套同時維護」。回滾靠 git tag，不靠留活頁面。
+
+**D6 剝離時的三類替換規則（照這三條做，不要照網上那套「stop 一律改成 raise」）。**
+曾評估過一份流行流程：把所有 `st.error`／`st.stop` 換成 `raise ValueError`、把狀態改成一個
+`core.py` 的純函式、進度用 `on_progress` 回調、UI 用記憶體字典綁定。那套對本專案有三處不成立：
+
+1. **`st.stop()` 要分兩類，不能一律 raise。** 實測本專案 24 處 `st.stop()`，混著兩種：
+   ① 未就緒（缺存檔、缺曲目、資料還沒建）→ 回傳 `NotReady(reason)` 或 `(None, reason)`，不要拋例外；
+   ② 真錯誤（IO、解析、外部 API 失敗）→ 拋自訂 `CoreError(code, message)`，訊息要是能直接顯示的人話。
+   反例證據：`2_Prepare.py:441-442`「这份存档还没有曲目数据」＋`st.stop()`，那是正常狀態；改成例外，
+   使用者第一次開新存檔就會看到紅字。
+2. **進度不靠記憶體、不靠回調。** 一律寫 `save_manifest.json` 的 run 欄位
+   （`begin_run`／`update_run`／`end_run`）。核心函式可以有可選 `on_progress` 給 CLI 印日誌，
+   但**不能當成 UI 的唯一來源**；UI 只讀檔案。跨進程時記憶體字典完全無效（見 D2）。
+3. **狀態要分類，不要整包換成全域 dict。** 實測頁面層有 550 個 `st.session_state` 引用，分三類：
+   ① 純 UI 選擇（目前選哪首、哪個分頁、展開哪個框）→ 留在 UI 層，用查詢字串或 UI 記憶體；
+   ② 業務中間資料 → 進 core 的顯式參數，或由 `SaveState.derive()` 從檔案推導（本來就有）；
+   ③ 跨頁共享的當前存檔 → 走 `SaveIndex.current_save()` 一條路，不要每頁各存一份。
+   把 550 個引用換成模組級全域字典，會在多分頁／重跑時留下髒資料，而且更難查。
+4. **`core/` 是套件，不是單一 `core.py`。** 引擎 27,219 行、34 個模組，單檔會變成怪物。
+   至少切成：`save_state`／`save_index`／`data_utils`／`image_utils`／`text_render`／`render_cpu`／
+   `render_gpu`／`crawler`／`media`。
+5. **每剝離一個模組就補一個契約測試**，不要等 34 個全搬完才測。測試是純函式層的，不碰 UI。
+
+**D7 分 Agent 施工（每個階段的提示詞都要求拆給 subagent，主 agent 只做整合與驗收）。**
+理由：這份專案單檔上千行，一個 agent 一次讀完會把上下文耗光，而且容易改出「只改一半」的半成品。
+分工規則（硬性，寫進每一段提示詞）：
+
+- **一個檔案只能有一個 owner。** 兩個 agent 同時改 `utils/` 或同一頁，等於手工製造衝突。
+- **介面先定，實作後填。** 主 agent 先把函式簽名、資料契約、回傳型別寫進 `core/contracts.py` 或
+  交接檔，subagent 只准填實作，不准改簽名。
+- **subagent 交回三樣：改了哪些檔、測試輸出、還沒解決的疑點。** 不貼整段程式碼。
+- **整合與驗收只有主 agent 做**：跑測試、review diff、決定取捨。subagent 不准自己跑 git commit。
+- **並行上限 3 個。** 超過就代表切太碎，改成串行。
+
+第一段（剝離，同一對話，3 個 agent 並行）：
+
+```
+Agent A（寫）：把 utils/ 內仍 import streamlit 的 7 個模組逐一拔乾淨
+  （DataUtils、ImageUtils、video_crawler、fetch_settings、PathUtils、SaveChips、VersionPicker）。
+  規則照交接檔 D6：不加新的全域狀態、不改函式簽名、每個模組改完自己跑一次 import 冒煙。
+Agent B（只讀）：盤點頁面層 550 個 st.session_state 引用，按 D6 的三類做成對照表，
+  標出哪些能直接刪、哪些要進 core 參數、哪些留 UI。不准改檔。
+Agent C（只讀）：跑 tests/test_savestate.py 拿基線，並列出「剝離後會失去保護」的斷言，
+  給主 agent 決定要不要補測試。不准改檔。
+```
+
+第二段（CLI 冒煙，1 個 agent，串行）：
+
+```
+寫 cli.py：子命令 prepare／export／doctor，用 argparse；進度寫 save_manifest 的 run 欄位；
+  每首歌後檢查停止旗標檔；輸出一律落 logs/ 並帶時間戳；不准 import nicegui 或 streamlit。
+  驗收：刪掉 app_ui/ 之後，cli.py prepare --save <id> 能在真實存檔上跑完一輪。
+```
+
+第三段（新對話，NiceGUI 外殼，分 3 個 agent）：
+
+```
+先只給 core 的函式簽名與資料契約，不給舊頁面檔案（避免把 Streamlit 的寫法帶進來）。
+Agent D：app.py 骨架、四頁路由、設定頁、SaveIndex 接線。
+Agent E：搬四個自訂元件（web/components/），只換橋接層，JS 邏輯不動；先做時間軸那一個。
+Agent F：② 準備頁與 JobRunner 接線（InlineRunner 先，SubprocessRunner 後）。
+三個 agent 不准碰同一個檔；D 先把頁面骨架與 contracts 寫好，E、F 才開始。
+```
 
 ---
 
@@ -169,6 +233,8 @@ NiceGUI 本身就是 FastAPI，直接把這段改成 FastAPI 路由（保留範�
 | P6 | 首跑自動化收尾與陌生人測試：native 視窗、FFmpeg 內嵌、安裝進度顯示、錯誤訊息人話化、README 重寫 | 在一台沒裝 Python 的乾淨 Windows 上：clone → 按 `start.bat` → 等安裝 → 出片 | 3–5 輪 |
 
 P3 過不了就不要往下做，代表選型要重新談；P3 過了，P4/P5 是重複勞動。
+每一階段的 agent 分工照 D7 的三段提示詞執行，不要一個 agent 從頭做到尾；主 agent 不准把
+「整合」也外包出去。
 
 ---
 
