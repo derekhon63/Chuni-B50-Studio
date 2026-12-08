@@ -121,17 +121,15 @@ def _entry_state():
     return SaveChips.current_save(require=False, with_state=True)
 
 
-def _embedded_tool_expander(label: str, page_path: str, help_text: str) -> None:
-    """把一個進階工具收進 expander 內嵌渲染（預設收起，避免一開始就很高）。
+def _embedded_tool_block(label: str, page_path: str, help_text: str) -> None:
+    """把一個進階工具用「正常的框」內嵌渲染（使用者要求：設定裡不要折疊）。
 
-    其他頁面可以指定 st.session_state["settings_open_tool"]＝這個 page_path，
-    讓彈窗打開時直接展開對應工具（用完即清）。
+    不再用 expander：一進來就看得到，內容放在固定高度的框內自己捲。
     """
-    requested = st.session_state.pop("settings_open_tool", None) == page_path
-    with st.expander(f"進階：{label}", expanded=requested):
-        st.caption(help_text)
+    box = _card(f"進階：{label}", help_text)
+    with box:
         st.markdown('<div class="embedded-tool"></div>', unsafe_allow_html=True)
-        with st.container(height=460, border=False):
+        with st.container(height=520, border=False):
             _render_embedded_page(page_path)
 
 
@@ -149,6 +147,7 @@ def _render_embedded_page(page_path: str) -> None:
     real_dialog = st.dialog
     real_title = st.title
     real_header = st.header
+    real_expander = st.expander
     _heading_state = {"skipped": False}
 
     def _skip_set_page_config(*args, **kwargs):
@@ -170,11 +169,18 @@ def _render_embedded_page(page_path: str) -> None:
             return renderer(*args, **kwargs)
         return wrapper
 
+    def _plain_expander(label=None, *args, **kwargs):
+        """把舊頁的 expander 變成「正常框」：標題一行、內容直接展開（使用者要求不要折疊）。"""
+        if label:
+            st.markdown(f"**{label}**")
+        return st.container(border=True)
+
     st.set_page_config = _skip_set_page_config
     st.switch_page = _blocked_switch_page
     st.dialog = _inline_dialog
     st.title = _skip_first_heading(real_title)
     st.header = _skip_first_heading(real_header)
+    st.expander = _plain_expander
     st.session_state["_embedded_tool"] = os.path.basename(page_path)
     try:
         source = Path(page_path).read_text(encoding="utf-8")
@@ -195,6 +201,7 @@ def _render_embedded_page(page_path: str) -> None:
         st.dialog = real_dialog
         st.title = real_title
         st.header = real_header
+        st.expander = real_expander
         st.session_state.pop("_embedded_tool", None)
 
 
@@ -202,7 +209,7 @@ def _render_embedded_page(page_path: str) -> None:
 
 def _step_tools(view: str):
     for key, label, page, help_text in STEP_TOOLS.get(view, []):
-        _embedded_tool_expander(label, page, help_text)
+        _embedded_tool_block(label, page, help_text)
 
 
 def render_step_setup(music_state, library):
@@ -254,13 +261,14 @@ def render_about():
             "- 使用時請不要隨意刷新頁面，可能導致索引遺失；發生時重新載入存檔並檢查資料完整性\n"
             "- 1080p 以上螢幕建議縮放 125% 使用"
         )
-        with st.expander("資料放在哪裡", expanded=False):
-            st.markdown(
-                "- 存檔：`b30_datas/<玩家>/<存檔時間>/`\n"
-                "- 譜面影片：`videos/downloads/`（所有存檔共用，同一首只下一次）\n"
-                "- 全域設定：`global_config.yaml`（下載器、代理、搜尋參數）\n"
-                "- 曲庫：`music_datasets/`"
-            )
+        # 使用者要求：設定裡不要折疊——資料位置直接列出來
+        st.markdown("**資料放在哪裡**")
+        st.markdown(
+            "- 存檔：`b30_datas/<玩家>/<存檔時間>/`\n"
+            "- 譜面影片：`videos/downloads/`（所有存檔共用，同一首只下一次）\n"
+            "- 全域設定：`global_config.yaml`（下載器、代理、搜尋參數）\n"
+            "- 曲庫：`music_datasets/`"
+        )
 
 
 # ---------------------------------------------------------------- 各設定卡（前身的分類）
@@ -280,45 +288,46 @@ def _render_library_card(music_state, library):
         if library["problems"]:
             st.warning("\n".join(f"- {p}" for p in library["problems"]), icon="⚠️")
 
-        with st.expander("查看曲庫版本與更新", expanded=False):
-            st.markdown(library["table"])
-            sheet_meta = read_sheet_sync_meta()
-            if sheet_meta:
-                same_text = "同版本" if sheet_meta.get("same_version") else "不同版本"
-                st.caption(
-                    f"日服版本：{sheet_meta.get('jp_version') or '未知'} ｜ "
-                    f"国际服版本：{sheet_meta.get('int_version') or '未知'}（{same_text}）｜ "
-                    f"新增曲目：日服 +{sheet_meta.get('jp_new_songs_added', 0)} / "
-                    f"国际服 +{sheet_meta.get('intl_new_songs_added', 0)} ｜ "
-                    f"同步时间：{sheet_meta.get('updated_at')}"
-                )
-            else:
-                st.caption(f"程序每次启动都會自動比對，超過 {DU.MUSIC_DATA_STALENESS_HOURS // 24} 天嘗試重新拉取。")
+        # 使用者要求：設定裡不要折疊——曲庫版本表直接展開
+        st.markdown("**曲庫版本與更新**")
+        st.markdown(library["table"])
+        sheet_meta = read_sheet_sync_meta()
+        if sheet_meta:
+            same_text = "同版本" if sheet_meta.get("same_version") else "不同版本"
+            st.caption(
+                f"日服版本：{sheet_meta.get('jp_version') or '未知'} ｜ "
+                f"国际服版本：{sheet_meta.get('int_version') or '未知'}（{same_text}）｜ "
+                f"新增曲目：日服 +{sheet_meta.get('jp_new_songs_added', 0)} / "
+                f"国际服 +{sheet_meta.get('intl_new_songs_added', 0)} ｜ "
+                f"同步时间：{sheet_meta.get('updated_at')}"
+            )
+        else:
+            st.caption(f"程序每次启动都會自動比對，超過 {DU.MUSIC_DATA_STALENESS_HOURS // 24} 天嘗試重新拉取。")
 
-            col1, col2 = st.columns(2, vertical_alignment="center")
-            with col1:
-                if st.button("強制更新全部譜面資料", width="stretch",
-                             help="同時更新國服（落雪／水魚）與日／國際服（chunirec + 定數表）"):
-                    DU.start_music_data_update(force=True)
+        col1, col2 = st.columns(2, vertical_alignment="center")
+        with col1:
+            if st.button("強制更新全部譜面資料", width="stretch",
+                         help="同時更新國服（落雪／水魚）與日／國際服（chunirec + 定數表）"):
+                DU.start_music_data_update(force=True)
+                st.rerun()
+        with col2:
+            if st.button("僅更新日／國際服", width="stretch",
+                         help="只拉 chunirec 日服曲庫與 Google 定數表，不動國服"):
+                try:
+                    with st.spinner("正在拉取 chunirec 日服曲庫並同步定數表..."):
+                        meta = sync_constants_from_sheet(refresh_jp_from_chunirec=True)
+                    st.cache_data.clear()
+                    same_label = "同版本" if meta.get("same_version") else "不同版本"
+                    st.toast(
+                        f"同步完成：JP={meta.get('jp_version')} / INT={meta.get('int_version')}"
+                        f"（{same_label}），国际服 +{meta.get('intl_new_songs_added', 0)} 曲 / "
+                        f"{meta.get('intl_charts_updated', 0)} 谱面，日服 "
+                        f"+{meta.get('jp_new_songs_added', 0)} 曲 / {meta.get('jp_charts_updated', 0)} 谱面",
+                        icon="✅",
+                    )
                     st.rerun()
-            with col2:
-                if st.button("僅更新日／國際服", width="stretch",
-                             help="只拉 chunirec 日服曲庫與 Google 定數表，不動國服"):
-                    try:
-                        with st.spinner("正在拉取 chunirec 日服曲庫並同步定數表..."):
-                            meta = sync_constants_from_sheet(refresh_jp_from_chunirec=True)
-                        st.cache_data.clear()
-                        same_label = "同版本" if meta.get("same_version") else "不同版本"
-                        st.toast(
-                            f"同步完成：JP={meta.get('jp_version')} / INT={meta.get('int_version')}"
-                            f"（{same_label}），国际服 +{meta.get('intl_new_songs_added', 0)} 曲 / "
-                            f"{meta.get('intl_charts_updated', 0)} 谱面，日服 "
-                            f"+{meta.get('jp_new_songs_added', 0)} 曲 / {meta.get('jp_charts_updated', 0)} 谱面",
-                            icon="✅",
-                        )
-                        st.rerun()
-                    except Exception as exc:  # noqa: BLE001 - 網路錯誤要給人話
-                        st.error(f"从定数表同步失败：{exc}", icon="❌")
+                except Exception as exc:  # noqa: BLE001 - 網路錯誤要給人話
+                    st.error(f"从定数表同步失败：{exc}", icon="❌")
 
 
 def _render_download_card():

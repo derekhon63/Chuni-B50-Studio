@@ -146,13 +146,20 @@ class SettingsEntriesTest(unittest.TestCase):
     def test_tools_are_embedded_not_linked(self):
         self.assertIn("def _render_embedded_page", self.source, "缺少內嵌渲染器")
         self.assertIn("exec(code", self.source, "內嵌渲染器沒有實際執行頁面原始碼")
-        self.assertIn("_embedded_tool_expander", self.source)
+        self.assertIn("_embedded_tool_block", self.source)
         self.assertNotIn("st.page_link(page", self.source,
                          "設定面板還在用 page_link 連到獨立頁面")
 
     def test_embedded_apis_are_neutralised(self):
-        for needle in ("set_page_config", "switch_page", "st.dialog", "StopException"):
+        for needle in ("set_page_config", "switch_page", "st.dialog", "StopException", "expander"):
             self.assertIn(needle, self.source, f"內嵌渲染器沒處理 {needle}")
+
+    def test_no_collapsibles_in_settings(self):
+        # 使用者要求：設定裡不要折疊，全部改成正常框
+        self.assertNotIn("with st.expander(", self.source,
+                         "設定面板又出現折疊區；使用者要求全部改成正常框")
+        self.assertIn("_plain_expander", self.source,
+                      "內嵌舊頁的 expander 沒有被換成正常框")
 
     def test_embedded_page_title_is_hidden(self):
         self.assertIn("_skip_first_heading", self.source,
@@ -222,4 +229,5 @@ class NewSaveRoutingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 
