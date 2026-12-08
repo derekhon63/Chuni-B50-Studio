@@ -5,6 +5,8 @@ import time, traceback
 from utils.ImageUtils import render_all_images
 from utils.Variables import ENCODER_BY_CODEC, encoder_choices
 from utils.PageUtils import get_ffmpeg_version
+from utils import SaveChips
+from utils import SaveState as SS
 
 from utils.Quadrants.SafeRender import (RENDER_STATUS, submit_render,
                                         cancel_render, gpu_preflight)
@@ -98,6 +100,10 @@ G_config = read_global_config()
 button_disable_stat = RENDER_STATUS.running
 
 ### Savefile Management - Start ###
+# 存檔列（改造報告 §4）：重整/換瀏覽器後自動回到上次那份存檔，不必重選。
+_save_entry = SaveChips.render_save_bar("render_save_bar")
+SaveChips.render_state_banner(_save_entry)
+
 if "username" in st.session_state:
     st.session_state.username = st.session_state.username
 
@@ -167,6 +173,13 @@ with st.container(border=True):
         # "None 不可下标"（实测页 6 因此摊出 42 条）。写进代码比让人记住更可靠。
         st.stop()
 ### Savefile Management - End ###
+
+# 準備頁生成中時，出片會讀到半套卡片（images/background 正在被重畫）。
+# 鎖是檔案事實（save_manifest.json 的 run 欄），超過 15 分鐘沒心跳自動失效。
+_export_state = SS.derive(current_paths, username=username)
+if _export_state.get("running"):
+    st.warning("準備頁正在生成卡片／素材，先等它結束再渲染，避免用到半套圖。", icon="⏳")
+    st.stop()
 
 @st.fragment
 def video_settings_widget(config, config_file_path):

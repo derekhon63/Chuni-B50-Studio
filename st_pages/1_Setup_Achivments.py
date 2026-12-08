@@ -16,6 +16,7 @@ from utils.Variables import (jp_music_info_path, music_info_path, image_root_pat
                              CHUNI_LEVEL_NAMES, CHUNI_FULL_CHAIN_TYPES, CHUNI_CLEAR_TYPES,
                              CHUNI_RANK_TYPES)
 from utils import OAuthUtils
+from utils import SaveChips
 
 st.set_page_config(
     page_title="获取 / 管理 Best50 成绩与存档",
@@ -23,6 +24,13 @@ st.set_page_config(
 )
 
 st.header("获取 / 管理 Best50 成绩与存档")
+
+# ===== 存檔列（改造報告 §4）=====
+# 這頁是建檔入口，同時也是「我有哪些存檔、各自到哪一步」的總覽：
+# 頂部一列 chips 直接切換，選中後下面各區塊就作用在那份存檔上。
+_save_entry = SaveChips.render_save_bar("setup_save_bar", allow_none=True, show_reset=False)
+if _save_entry:
+    SaveChips.render_state_banner(_save_entry)
 
 # 展示授权结果（换票由 OAuthUtils 的本地回环监听完成，下面的等待 fragment 取到结果后整页重绘）
 if "oauth_callback_msg" in st.session_state:

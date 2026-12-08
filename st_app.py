@@ -1,6 +1,7 @@
-import streamlit as st
 import os
 import sys
+
+import streamlit as st
 
 # 工作目录锚定到应用根（本文件所在目录），必须在导入 utils 之前：曲库/缓存/存档路径都是
 # './music_datasets'、'./cache'、'b30_datas' 这类相对写法，cwd 不是应用根时数据会落到别处
@@ -10,16 +11,17 @@ import sys
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 from utils import DataUtils as DU
+from utils import SaveChips
 
 
 # 控制台默认代码页不是 UTF-8 时（手工 `streamlit run st_app.py`，未走 start.bat 的
 # chcp 65001），渲染里 print 曲名中的 `・` 等字符会抛 UnicodeEncodeError 打断整条
 # 渲染。只放宽错误处理、不改编码，输出内容照常。
 for _stream in (sys.stdout, sys.stderr):
-    reconfigure = getattr(_stream, 'reconfigure', None)
+    reconfigure = getattr(_stream, "reconfigure", None)
     if callable(reconfigure):
         try:
-            reconfigure(errors='replace')
+            reconfigure(errors="replace")
         except Exception:
             pass
 
@@ -78,8 +80,10 @@ if not st.session_state.get("music_data_started"):
     st.session_state.music_data_started = True
     DU.start_music_data_update()
 
-# 每轮重算，不能只算一次：后台线程把曲库拉回来后，"获取 / 管理存档"要自己冒出来。
+# 每轮重算，不能只算一次：后台线程把曲库拉回来后，各页面自己会重新判断曲库状态
 st.session_state.has_data = DU.music_data_state()["core_ready"]
+# 这三个键是旧导航用来隐藏页面的；现在导航不再看它们（进度改由存檔目錄的檔案事實決定），
+# 但页面内部仍会读写（Step 1 建档成功后置真、页尾据此决定下一步按钮），保留初始化。
 if 'config_saved' not in st.session_state:
     st.session_state.config_saved = False
 if 'data_updated_step1' not in st.session_state:
@@ -89,72 +93,67 @@ if 'save_id' not in st.session_state:
 if 'username' not in st.session_state:
     st.session_state.username = None
 
-# ========== 检查存档状态 ==========
-
-
-def has_datas():
-    return st.session_state.get('has_data', False)
-
-
-def has_valid_save():
-    """检查是否有有效存档"""
-    return (st.session_state.get('config_saved', False) and
-            st.session_state.get('save_id') is not None and
-            st.session_state.get('data_updated_step1', False))
-
-
-# ========== 定义所有页面（根据状态设置 visibility）==========
+# ========== 导航 ==========
+# 改造报告 §4：8 页併成 5 页，导航永远可见。
+# 旧版按 config_saved／save_id／data_updated_step1 三个 session 变量决定显示哪些页，
+# 重新整理或换浏览器就退回只剩首页；现在这层闸门拿掉，页面自己用「存檔事实」
+# 决定显示什么（还缺什么写在各页页首的横幅上）。
 homepage = st.Page("st_pages/0_homepage.py",
-                   title="首页",
-                   icon=":material/home:")
+                   title="⑤ 設定・說明",
+                   icon=":material/settings:")
 
 setup = st.Page("st_pages/1_Setup_Achivments.py",
-                title="获取 / 管理存档",
-                icon=":material/leaderboard:",
-                visibility="visible" if has_datas() else "hidden"
-                )
+                title="① 存檔",
+                icon=":material/inventory_2:")
 
-# 需要存档的页面 - 根据状态决定是否可见
-img_gen = st.Page("st_pages/Generate_Pic_Resources.py",
-                  title="生成 Best50 图 / 查看数据",
-                  icon=":material/photo_library:",
-                  visibility="visible" if has_valid_save() else "hidden")
-
-custom_style = st.Page("st_pages/Custom_Video_Style.py",
-                       title="视频样式编辑器",
-                       icon=":material/palette:",
-                       visibility="visible" if has_valid_save() else "hidden")
-
-custom_save = st.Page("st_pages/Make_Custom_Save.py",
-                      title="编辑 Best50 数据",
-                      icon=":material/leaderboard:",
-                      visibility="visible" if has_valid_save() else "hidden")
-
-download = st.Page("st_pages/3_Confirm_Videos.py",
-                   title="搜索、检查和下载视频",
-                   icon=":material/video_settings:",
-                   visibility="visible" if has_valid_save() else "hidden")
+# 準備頁是新增的（卡片＋抓片合併成一個佇列）。檔案不存在時退回舊的兩頁，
+# 讓「改造做到一半」的檢出也跑得起來，不會一啟動就 FileNotFoundError。
+_HAVE_PREPARE = os.path.exists("st_pages/2_Prepare.py")
+if _HAVE_PREPARE:
+    prepare = st.Page("st_pages/2_Prepare.py",
+                      title="② 準備",
+                      icon=":material/auto_awesome:")
+else:
+    prepare = st.Page("st_pages/Generate_Pic_Resources.py",
+                      title="② 準備（舊：生成成績圖）",
+                      icon=":material/auto_awesome:")
 
 edit_comment = st.Page("st_pages/4_Edit_Video_Content.py",
-                       title="编辑 Best50 视频片段",
-                       icon=":material/movie_edit:",
-                       visibility="visible" if has_valid_save() else "hidden")
+                       title="③ 剪輯",
+                       icon=":material/movie_edit:")
 
 composite = st.Page("st_pages/6_Compostie_Videos.py",
-                    title="合成视频",
-                    icon=":material/animated_images:",
-                    visibility="visible" if has_valid_save() else "hidden")
+                    title="④ 匯出",
+                    icon=":material/animated_images:")
 
-# ========== 创建导航 ==========
+# 舊流程頁面保留可用（報告 §7：只從導航降級，不刪檔案）。人工校對素材、
+# 單獨重畫某一版、改樣式都還在這幾頁裡。
+gen_pic = st.Page("st_pages/Generate_Pic_Resources.py",
+                  title="生成成績圖 / 查看數據（舊 Step 2）",
+                  icon=":material/photo_library:")
+confirm_videos = st.Page("st_pages/3_Confirm_Videos.py",
+                         title="逐首搜片與校對（舊 Step 3）",
+                         icon=":material/video_settings:")
+custom_style = st.Page("st_pages/Custom_Video_Style.py",
+                       title="樣式編輯器",
+                       icon=":material/palette:")
+custom_save = st.Page("st_pages/Make_Custom_Save.py",
+                      title="編輯 B50 數據",
+                      icon=":material/leaderboard:")
+
 nav_dict = {
-    "主页 & 存档准备": [homepage, setup],
-    "[可选]个性化 & 自定义": [custom_save, custom_style],
-    "预生成": [img_gen, download],
-    "内容编辑": [edit_comment],
-    "最终生成": [composite]
+    "流程": [setup, prepare, edit_comment, composite, homepage],
+    # 準備頁還沒落地時，舊的生成成績圖頁已經在「流程」裡，不能再列一次
+    # （Streamlit 會以 URL pathname 重複為由直接報錯）
+    "進階（舊頁仍可用）": ([gen_pic] if _HAVE_PREPARE else []) + [confirm_videos, custom_style, custom_save],
 }
 
-pg = st.navigation(nav_dict, expanded=False)
+# 側欄一行「上次用的存檔」：純文字，不佔用 chips 的 widget 鍵
+_last_save = SaveChips.load_last_save()
+if _last_save.get("save_id"):
+    st.sidebar.caption(f"上次存檔：{_last_save.get('username', '')} / {_last_save['save_id']}")
+
+pg = st.navigation(nav_dict, expanded=True)
 
 # ========== 运行页面 ==========
 pg.run()

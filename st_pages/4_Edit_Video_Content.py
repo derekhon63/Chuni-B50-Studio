@@ -37,6 +37,8 @@ from utils.TimelineUtils import (
 )
 from utils.Variables import REVERSE_LEVEL_LABELS, image_root_path, font_path
 from utils.ImageUtils import render_all_images
+from utils import SaveChips
+from utils import SaveState as SS
 
 DEFAULT_VIDEO_MAX_DURATION = 180
 
@@ -99,6 +101,12 @@ st.markdown(
 
 G_config = read_global_config()
 
+# 存檔列（改造報告 §4）：頂部一列 chips 取代「只有 popover 下拉」的舊做法。
+# 重整頁面或換瀏覽器後 session 會消失，這條會從 b30_datas/.last_save.json 還原上次那份存檔，
+# 不再出現「回來只剩首頁、要一路重選」。
+_save_entry = SaveChips.render_save_bar("edit_save_bar")
+SaveChips.render_state_banner(_save_entry)
+
 username = st.session_state.get("username", None)
 save_id = st.session_state.get("save_id", None)
 current_paths: dict = {}
@@ -138,6 +146,20 @@ with bar_col2:
 
 if not save_id or not current_paths:
     st.warning("未索引到存档，请在上方点击「存档」选择一份存档！", icon="⚠️")
+    st.stop()
+
+# 準備頁正在生成卡片／抓素材時，images/ 與 videos/downloads 都在被寫入：
+# 這時進剪輯會拿到半套圖或正在替換的素材（報告 §5「生成中要鎖住會讀 images/ 的入口」）。
+# 鎖是檔案事實（save_manifest.json 的 run 欄），超過 15 分鐘沒心跳就自動失效，
+# 不會因為上次關了頁面就永久鎖住。
+_edit_state = SS.derive(current_paths, username=username)
+if _edit_state.get("running"):
+    _run = _edit_state["running"]
+    st.warning(
+        f"準備頁正在生成（{_run.get('kind', 'prepare')}，開始於 {_run.get('started', '')}），"
+        "卡片與素材可能只有半套。生成完成後再進來，或到「準備」頁等它結束。",
+        icon="⏳",
+    )
     st.stop()
 
 image_output_path = f"{current_paths['image_dir']}/background"
