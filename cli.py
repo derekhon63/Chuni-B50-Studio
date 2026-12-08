@@ -357,6 +357,133 @@ def cmd_prepare_run(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- settings
+
+
+def _parse_settings_pairs(pairs) -> dict:
+    parsed: dict = {}
+    for raw in pairs or []:
+        if "=" not in str(raw):
+            raise CoreError("invalid_argument", f"--set 需要 key=value 形式（收到 {raw!r}）")
+        key, value = str(raw).split("=", 1)
+        key, value = key.strip(), value.strip()
+        try:
+            parsed[key] = json.loads(value)
+        except (TypeError, ValueError):
+            parsed[key] = value
+    return parsed
+
+
+def cmd_settings_show(args) -> int:
+    from core import settings_ops
+
+    _emit(settings_ops.read_settings())
+    return 0
+
+
+def cmd_settings_set(args) -> int:
+    from core import settings_ops
+
+    if args.file:
+        with open(args.file, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+        if isinstance(payload, dict) and "settings" in payload:
+            payload = payload["settings"]
+        if not isinstance(payload, dict):
+            raise CoreError("invalid_argument", "--file 的內容必須是 JSON 物件（或含 settings 的物件）")
+        settings = payload
+    else:
+        settings = dict(settings_ops.read_settings().get("settings") or {})
+        settings.update(_parse_settings_pairs(args.set))
+    result = settings_ops.apply_settings(settings)
+    _emit({"ok": True, "settings": result.get("settings")})
+    return 0
+
+
+def cmd_settings_downloader(args) -> int:
+    from core import settings_ops
+
+    _emit(settings_ops.downloader_state())
+    return 0
+
+
+def cmd_settings_themes(args) -> int:
+    from core import settings_ops
+
+    _emit(settings_ops.list_themes())
+    return 0
+
+
+def cmd_settings_theme(args) -> int:
+    from core import settings_ops
+
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        result = settings_ops.apply_theme(entry["paths"], args.name, regen=args.regen)
+    _emit({"save": f"{entry['username']}/{entry['save_id']}", **result})
+    return 0
+
+
+def cmd_settings_versions_show(args) -> int:
+    from core import settings_ops
+
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        result = settings_ops.version_state(entry["paths"])
+    _emit({"save": f"{entry['username']}/{entry['save_id']}", **result})
+    return 0
+
+
+def cmd_settings_versions_set(args) -> int:
+    from core import settings_ops
+
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        state = {"version_ref": args.ref, "version_cmp1": args.cmp1, "version_cmp2": args.cmp2}
+        result = settings_ops.apply_versions(entry["paths"], state)
+    _emit({"save": f"{entry['username']}/{entry['save_id']}", **result})
+    return 0
+
+
+def cmd_settings_videos_list(args) -> int:
+    from core import settings_ops
+
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        rows = settings_ops.list_videos(entry["paths"])
+    if args.missing_only:
+        rows = [row for row in rows
+                if not (row.get("source") or (row.get("video_info_match") or {}))]
+    _emit(rows)
+    return 0
+
+
+def cmd_settings_videos_set(args) -> int:
+    from core import settings_ops
+
+    try:
+        video_info = json.loads(args.video)
+    except (TypeError, ValueError) as exc:
+        raise CoreError("invalid_argument", f"--video 必須是 JSON 物件：{exc}") from exc
+    if not isinstance(video_info, dict):
+        raise CoreError("invalid_argument", "--video 必須是 JSON 物件")
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        result = settings_ops.set_video_source(entry["paths"], args.clip, video_info)
+    _emit(result)
+    return 0
+
+
+def cmd_settings_regen(args) -> int:
+    from core import settings_ops
+
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        result = settings_ops.regen_resources(entry["paths"], force=not args.no_force)
+    _emit({"save": f"{entry['username']}/{entry['save_id']}", **result})
+    return 0
+
+
 # ---------------------------------------------------------------- parser
 
 
@@ -461,6 +588,58 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--limit", type=int, default=None, help="只處理前 N 首")
         p.add_argument("--dry-run", action="store_true", help="只印計畫，不真的跑")
         p.set_defaults(func=cmd_prepare_run)
+
+    settings = sub.add_parser("settings", help="⑤ 設定：抓取／版本／主題／素材")
+    ssub = settings.add_subparsers(dest="settings_command", required=True)
+
+    p = ssub.add_parser("show", help="顯示目前抓取設定（16 鍵＋唯讀欄位）")
+    p.set_defaults(func=cmd_settings_show)
+
+    p = ssub.add_parser("set", help="寫回抓取設定")
+    p.add_argument("--set", action="append", metavar="KEY=VALUE", help="逐項覆寫，可重複")
+    p.add_argument("--file", default=None, help="用 JSON 檔整份覆寫")
+    p.set_defaults(func=cmd_settings_set)
+
+    p = ssub.add_parser("downloader", help="下載器與憑證狀態（不登入）")
+    p.set_defaults(func=cmd_settings_downloader)
+
+    p = ssub.add_parser("themes", help="列出可用主題")
+    p.set_defaults(func=cmd_settings_themes)
+
+    p = ssub.add_parser("theme", help="套用主題到某份存檔")
+    p.add_argument("--save", required=True, help="存檔：user/saveid 或 latest")
+    p.add_argument("--name", required=True, help="主題名（custom_ 前綴＝解鎖編輯）")
+    p.add_argument("--regen", action="store_true", help="套用後重新生成素材")
+    p.set_defaults(func=cmd_settings_theme)
+
+    versions = ssub.add_parser("versions", help="版本選擇")
+    vs = versions.add_subparsers(dest="versions_command", required=True)
+    p = vs.add_parser("show", help="目前版本選擇與可選項")
+    p.add_argument("--save", required=True, help="存檔：user/saveid 或 latest")
+    p.set_defaults(func=cmd_settings_versions_show)
+    p = vs.add_parser("set", help="套用版本選擇")
+    p.add_argument("--save", required=True, help="存檔：user/saveid 或 latest")
+    p.add_argument("--ref", required=True, help="基準服：CN／INT／JP")
+    p.add_argument("--cmp1", default=None, help="對比服 1")
+    p.add_argument("--cmp2", default=None, help="對比服 2")
+    p.set_defaults(func=cmd_settings_versions_set)
+
+    videos = ssub.add_parser("videos", help="逐首影片來源")
+    vsub = videos.add_subparsers(dest="videos_command", required=True)
+    p = vsub.add_parser("list", help="列出逐首影片來源與狀態")
+    p.add_argument("--save", required=True, help="存檔：user/saveid 或 latest")
+    p.add_argument("--missing-only", action="store_true", help="只列沒有來源的")
+    p.set_defaults(func=cmd_settings_videos_list)
+    p = vsub.add_parser("set", help="改某首的影片來源")
+    p.add_argument("--save", required=True, help="存檔：user/saveid 或 latest")
+    p.add_argument("--clip", required=True, help="clip_id（例如 Best_1）")
+    p.add_argument("--video", required=True, help="video_info_match 的 JSON")
+    p.set_defaults(func=cmd_settings_videos_set)
+
+    p = ssub.add_parser("regen", help="重新生成卡片／素材")
+    p.add_argument("--save", required=True, help="存檔：user/saveid 或 latest")
+    p.add_argument("--no-force", action="store_true", help="只補缺的，不全部重畫")
+    p.set_defaults(func=cmd_settings_regen)
 
     return parser
 

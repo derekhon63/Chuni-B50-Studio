@@ -1,0 +1,530 @@
+"""⑤ 設定 core 層契約測試（`core/settings_ops.py`）。
+
+全部零網路、零真實存檔：global_config 用 mock、存檔用 tempfile 現造、
+曲庫索引直接餵假索引。涵蓋：
+- `read_settings`／`apply_settings`：讀出形狀、round-trip、不合法值（CoreError）。
+- `downloader_state`：無憑證時的形狀。
+- `list_themes`：default 在列、每項 key 齊、name／kind／capabilities 各是什麼。
+- `version_state`／`apply_versions`：token、可選項、寫回 `images/versions_manifest.json`。
+- `list_videos`／`set_video_source`：改完再讀一致、未知 clip_id 丟 CoreError、快取標記清除。
+- `regen_resources`：委派 `prepare_ops.run_cards` 與回傳形狀。
+- `apply_theme`：套模板（含 `custom_` 解鎖）與 regen 時的 manifest run 收尾。
+- 架構守門：AST 掃 `core/settings_ops.py` 禁 import streamlit／nicegui／utils。
+"""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import tempfile
+import unittest
+from unittest import mock
+
+from core import paths, prepare_ops, settings_ops, theme_jobs, version_picker
+from core.contracts import CoreError
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FORBIDDEN = {"streamlit", "nicegui", "utils"}
+SETTING_KEYS = tuple(settings_ops.SETTING_KEYS)
+
+
+def _config() -> dict:
+    """一份像樣的 global_config.yaml（bilibili 分支，含唯讀欄位與 yaml tuple）。"""
+    return {
+        "DOWNLOADER": "bilibili",
+        "USE_PROXY": True,
+        "PROXY_ADDRESS": "127.0.0.1:7890",
+        "NO_BILIBILI_CREDENTIAL": False,
+        "DOWNLOAD_HIGH_RES": True,
+        "USE_OAUTH": False,
+        "USE_CUSTOM_PO_TOKEN": True,
+        "USE_AUTO_PO_TOKEN": False,
+        "CUSTOMER_PO_TOKEN": {"po_token": "PO", "visitor_data": "VD"},
+        "YOUTUBE_CHANNEL": "@chunithm_humen",
+        "USE_YOUTUBE_API": False,
+        "YOUTUBE_API_KEY": "",
+        "SEARCH_MAX_RESULTS": 7,
+        "SEARCH_SCAN_PAGES": 2,
+        "SEARCH_WAIT_TIME": [3, 8],
+        # 以下是不會被 apply_settings 寫回的唯讀欄位
+        "DATA_ROOT": "../chu-gen",
+        "CLIP_PLAY_TIME": 10,
+        "VIDEO_RES": (1920, 1080),
+    }
+
+
+def _expected_settings() -> dict:
+    return {
+        "downloader": "bilibili",
+        "use_proxy": True,
+        "proxy_address": "127.0.0.1:7890",
+        "no_credential": False,
+        "download_high_res": True,
+        "use_oauth": False,
+        "use_custom_po_token": True,
+        "use_auto_po_token": False,
+        "po_token": "PO",
+        "visitor_data": "VD",
+        "youtube_channel": "@chunithm_humen",
+        "use_youtube_api": False,
+        "youtube_api_key": "",
+        "search_max_results": 7,
+        "search_scan_pages": 2,
+        "search_wait_time": [3, 8],
+    }
+
+
+def _write_json(path: str, data) -> None:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False)
+
+
+def _read_json(path: str):
+    with open(path, "r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+# --------------------------------------------------------------------- 設定讀寫
+
+class ReadSettingsTest(unittest.TestCase):
+    def setUp(self):
+        self.config = _config()
+        patcher = mock.patch.object(settings_ops, "read_global_config",
+                                    side_effect=lambda: self.config)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_splits_writable_settings_and_readonly_config(self):
+        result = settings_ops.read_settings()
+        self.assertEqual(result["settings"], _expected_settings())
+        self.assertEqual(result["global_config"], {
+            "DATA_ROOT": "../chu-gen",
+            "CLIP_PLAY_TIME": 10,
+            "VIDEO_RES": [1920, 1080],  # yaml tuple 收成 JSON 友善的 list
+        })
+        self.assertEqual(set(result), {"settings", "global_config"})
+        self.assertEqual(set(result["settings"]), set(SETTING_KEYS))
+
+    def test_unreadable_config_becomes_core_error(self):
+        with mock.patch.object(settings_ops, "read_global_config",
+                               side_effect=OSError("no file")):
+            with self.assertRaises(CoreError) as ctx:
+                settings_ops.read_settings()
+        self.assertEqual(ctx.exception.code, "settings_unreadable")
+
+
+class ApplySettingsTest(unittest.TestCase):
+    def setUp(self):
+        self.config = _config()
+        patcher = mock.patch.object(settings_ops, "read_global_config",
+                                    side_effect=lambda: self.config)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        write = mock.patch("core.fetch_settings.write_global_config")
+        self.write = write.start()
+        self.addCleanup(write.stop)
+
+    def test_round_trip_of_read_then_apply(self):
+        before = settings_ops.read_settings()
+        after = settings_ops.apply_settings(before)
+        self.assertEqual(after["settings"], before["settings"])
+        self.write.assert_called_once()
+        self.assertEqual(self.config["DOWNLOADER"], "bilibili")
+
+    def test_accepts_plain_settings_mapping(self):
+        plain = settings_ops.read_settings()["settings"]
+        after = settings_ops.apply_settings(plain)
+        self.assertEqual(after["settings"], plain)
+
+    def test_changed_values_are_written_and_returned(self):
+        settings = dict(settings_ops.read_settings()["settings"],
+                        proxy_address="10.0.0.9:1080",
+                        search_wait_time=(1, 2))
+        after = settings_ops.apply_settings(settings)
+        self.assertEqual(after["settings"]["proxy_address"], "10.0.0.9:1080")
+        self.assertEqual(after["settings"]["search_wait_time"], [1, 2])
+        self.assertEqual(self.config["PROXY_ADDRESS"], "10.0.0.9:1080")
+        self.assertEqual(self.config["SEARCH_WAIT_TIME"], [1, 2])
+        self.assertIsInstance(self.config["SEARCH_WAIT_TIME"], list)
+
+    def test_readonly_config_fields_are_not_rewritten(self):
+        settings_ops.apply_settings(settings_ops.read_settings())
+        self.assertEqual(self.config["DATA_ROOT"], "../chu-gen")
+        self.assertEqual(self.config["CLIP_PLAY_TIME"], 10)
+
+    def test_write_failure_becomes_core_error(self):
+        self.write.side_effect = OSError("disk full")
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.apply_settings(settings_ops.read_settings())
+        self.assertEqual(ctx.exception.code, "settings_write_failed")
+
+    def _invalid(self, settings) -> CoreError:
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.apply_settings(settings)
+        self.assertEqual(ctx.exception.code, "settings_invalid")
+        self.assertTrue(ctx.exception.message)
+        return ctx.exception
+
+    def test_rejects_non_mapping(self):
+        self._invalid([("downloader", "bilibili")])
+
+    def test_rejects_missing_key(self):
+        settings = settings_ops.read_settings()["settings"]
+        settings.pop("search_scan_pages")
+        self.assertIn("search_scan_pages", self._invalid(settings).message)
+
+    def test_rejects_unknown_downloader(self):
+        settings = dict(settings_ops.read_settings()["settings"], downloader="megacrawler")
+        self.assertIn("megacrawler", self._invalid(settings).message)
+
+    def test_rejects_non_boolean_flag(self):
+        settings = dict(settings_ops.read_settings()["settings"], use_proxy="yes")
+        self.assertIn("use_proxy", self._invalid(settings).message)
+
+    def test_rejects_out_of_range_search_values(self):
+        base = settings_ops.read_settings()["settings"]
+        self._invalid(dict(base, search_max_results=0))
+        self._invalid(dict(base, search_scan_pages=4))
+
+    def test_rejects_bad_wait_window(self):
+        base = settings_ops.read_settings()["settings"]
+        self._invalid(dict(base, search_wait_time=[9, 2]))
+        self._invalid(dict(base, search_wait_time=[1]))
+        self._invalid(dict(base, search_wait_time=[-1, 2]))
+
+    def test_rejects_youtube_api_without_key(self):
+        base = dict(settings_ops.read_settings()["settings"],
+                    downloader="youtube", use_youtube_api=True, youtube_api_key="")
+        self.assertIn("API Key", self._invalid(base).message)
+
+
+# --------------------------------------------------------------------- 下載器狀態
+
+class DownloaderStateTest(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(settings_ops, "read_global_config",
+                                    side_effect=lambda: _config())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_shape_without_credential(self):
+        with mock.patch.object(settings_ops, "credential_state", return_value=(False, 0)):
+            state = settings_ops.downloader_state()
+        self.assertEqual(set(state), {"name", "credential", "login_hint"})
+        self.assertEqual(state["name"], "bilibili")
+        self.assertEqual(state["credential"], (False, 0))
+        self.assertIsInstance(state["login_hint"], str)
+        self.assertIn("未檢測到", state["login_hint"])
+
+    def test_hint_changes_with_credential(self):
+        with mock.patch.object(settings_ops, "credential_state", return_value=(True, 123.0)):
+            state = settings_ops.downloader_state()
+        self.assertEqual(state["credential"], (True, 123.0))
+        self.assertIn("已檢測到", state["login_hint"])
+
+    def test_yt_dlp_has_no_login_requirement(self):
+        config = dict(_config(), DOWNLOADER="yt-dlp")
+        with mock.patch.object(settings_ops, "read_global_config", return_value=config), \
+             mock.patch.object(settings_ops, "credential_state", return_value=(False, 0)):
+            state = settings_ops.downloader_state()
+        self.assertEqual(state["name"], "yt-dlp")
+        self.assertIn("免登入", state["login_hint"])
+
+
+# --------------------------------------------------------------------- 模板
+
+class ListThemesTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.themes = tmp.name
+        _write_json(os.path.join(self.themes, "default.json"),
+                    {"themes": "default", "capabilities": {"draw": ["成绩板"], "edit": ["坐标"]}})
+        _write_json(os.path.join(self.themes, "mmj.json"), {"themes": "mmj"})
+        # 檔名與渲染分支不同：name=my_mmj、kind=mmj
+        _write_json(os.path.join(self.themes, "my_mmj.json"), {"themes": "mmj"})
+        patcher = mock.patch.object(theme_jobs, "themes_dir", side_effect=lambda: self.themes)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_default_is_listed_with_all_keys(self):
+        themes = settings_ops.list_themes()
+        names = [item["name"] for item in themes]
+        self.assertIn("default", names)
+        for item in themes:
+            self.assertEqual(set(item), {"name", "kind", "capabilities"})
+            self.assertIsInstance(item["name"], str)
+            self.assertIsInstance(item["kind"], str)
+
+    def test_kind_is_renderer_branch_and_capabilities_come_from_theme(self):
+        by_name = {item["name"]: item for item in settings_ops.list_themes()}
+        self.assertEqual(by_name["default"]["kind"], "default")
+        self.assertEqual(by_name["default"]["capabilities"]["draw"], ["成绩板"])
+        self.assertEqual(by_name["my_mmj"]["kind"], "mmj")
+        self.assertIsNone(by_name["mmj"]["capabilities"])
+
+
+# --------------------------------------------------------------------- 版本選擇
+
+class VersionTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.paths = paths.get_data_paths("player", "20250101_120000", root=self.tmp)
+        _write_json(self.paths["meta_file"], {"schema": 1, "region": "CN"})
+        _write_json(self.paths["data_file"], [
+            {"clip_id": "Best_1", "id": 1, "song_name": "曲一", "level_index": 3,
+             "level_cn": 14.5, "level_jp": 14.6, "level_int": 14.4},
+            {"clip_id": "Best_2", "id": 2, "song_name": "曲二", "level_index": 2,
+             "level_cn": 13.0, "level_jp": 13.1, "level_int": 13.2},
+        ])
+        os.makedirs(self.paths["image_dir"], exist_ok=True)
+        _write_json(os.path.join(self.paths["image_dir"], "versions_manifest.json"),
+                    {"versions": ["CN", "JP"], "layout": 1})
+        # 空索引：定數全部從存檔的 level_cn/jp/int 來，測試不碰真實曲庫
+        patcher = mock.patch.object(
+            version_picker, "load_song_indexes",
+            return_value={"CN": {}, "CN_TITLE": {}, "JP": {}, "INT": {}, "INT_ID": {}})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_state_token_and_available_selection(self):
+        state = settings_ops.version_state(self.paths)
+        self.assertEqual(state["region"], "CN")
+        self.assertEqual(state["token"], ("player", "20250101_120000", "CN"))
+        self.assertEqual(state["available"], ["CN", "INT", "JP"])
+        self.assertEqual(state["selected"], ["CN", "JP"])  # 沿用 versions_manifest
+        self.assertEqual(state["coverage"], {"CN": 2, "INT": 2, "JP": 2})
+        self.assertTrue(state["ready"])
+
+    def test_state_without_song_library_is_not_ready(self):
+        with mock.patch.object(version_picker, "load_song_indexes", return_value=None):
+            state = settings_ops.version_state(self.paths)
+        self.assertFalse(state["ready"])
+        self.assertEqual(state["available"], [])
+        self.assertEqual(state["selected"], [])
+        self.assertEqual(state["coverage"], {})
+
+    def test_apply_versions_writes_versions_manifest(self):
+        result = settings_ops.apply_versions(
+            self.paths, {"version_ref": "CN", "version_cmp1": "INT", "version_cmp2": ""})
+        self.assertEqual(result["selected"], ["CN", "INT"])
+        manifest_path = os.path.join(self.paths["image_dir"], "versions_manifest.json")
+        self.assertEqual(_read_json(manifest_path), {"versions": ["CN", "INT"], "layout": 1})
+
+    def test_apply_versions_dedupes_and_requires_base(self):
+        result = settings_ops.apply_versions(
+            self.paths, {"version_ref": "CN", "version_cmp1": "CN", "version_cmp2": None})
+        self.assertEqual(result["selected"], ["CN"])
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.apply_versions(self.paths, {"version_ref": "", "version_cmp1": "JP"})
+        self.assertEqual(ctx.exception.code, "version_invalid")
+
+    def test_apply_versions_rejects_unknown_or_unavailable(self):
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.apply_versions(self.paths, {"version_ref": "XX"})
+        self.assertEqual(ctx.exception.code, "version_invalid")
+        with mock.patch.object(version_picker, "version_coverage",
+                               return_value={"CN": 2, "JP": 0, "INT": 0}):
+            with self.assertRaises(CoreError) as ctx:
+                settings_ops.apply_versions(self.paths, {"version_ref": "INT"})
+        self.assertEqual(ctx.exception.code, "version_invalid")
+
+    def test_apply_versions_accepts_version_state_selected(self):
+        state = settings_ops.version_state(self.paths)
+        result = settings_ops.apply_versions(self.paths, {"selected": ["JP", "INT"]})
+        self.assertEqual(state["selected"], ["CN", "JP"])
+        self.assertEqual(result["selected"], ["JP", "INT"])
+
+    def test_apply_versions_without_library_still_writes_and_echoes_selection(self):
+        with mock.patch.object(version_picker, "load_song_indexes", return_value=None):
+            result = settings_ops.apply_versions(self.paths, {"version_ref": "JP"})
+        self.assertEqual(result["selected"], ["JP"])
+        self.assertFalse(result["ready"])
+        manifest_path = os.path.join(self.paths["image_dir"], "versions_manifest.json")
+        self.assertEqual(_read_json(manifest_path)["versions"], ["JP"])
+
+
+# --------------------------------------------------------------------- 逐首影片來源
+
+class VideosTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.paths = paths.get_data_paths("player", "20250101_120000", root=self.tmp)
+        _write_json(self.paths["data_file"], [
+            {"clip_id": "Best_1", "id": 1, "song_name": "曲一", "level_index": 3},
+            {"clip_id": "Best_2", "id": 2, "song_name": "曲二", "level_index": 2},
+        ])
+        # 下載器名固定成 yt-dlp，索引檔才會是 config_yt（不讀本機 global_config）
+        patcher = mock.patch("core.prepare_jobs.downloader_name", return_value="yt-dlp")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.cache_file = os.path.join(self.tmp, "cache", "video_cache_index.json")
+        cache_patcher = mock.patch.object(settings_ops, "_video_cache_index_file",
+                                          side_effect=lambda: self.cache_file)
+        cache_patcher.start()
+        self.addCleanup(cache_patcher.stop)
+
+    def test_list_videos_reads_index_and_reports_gaps(self):
+        videos = settings_ops.list_videos(self.paths)
+        self.assertEqual([item["clip_id"] for item in videos], ["Best_1", "Best_2"])
+        first = videos[0]
+        for key in ("clip_id", "key", "id", "song_name", "level_index", "level_label",
+                    "video_info_match", "video_info_list", "source", "source_label",
+                    "clip_file", "cache_status", "cache_status_label"):
+            self.assertIn(key, first)
+        self.assertEqual(first["video_info_match"], {})
+        self.assertEqual(first["source"], "none")
+        self.assertEqual(first["level_label"], "MASTER")
+        self.assertEqual(first["clip_file"], "1-MASTER.mp4")
+
+    def test_set_video_source_writes_both_keys_and_round_trips(self):
+        info = {"id": "VID123", "title": "谱面", "source": "youtube",
+                "duration": 12, "url": "https://example.invalid/VID123"}
+        updated = settings_ops.set_video_source(self.paths, "Best_1", info)
+        self.assertEqual(updated["video_info_match"], info)
+        self.assertEqual(updated["video_info_list"], [info])
+        self.assertTrue(updated["source_label"])
+        self.assertFalse(updated["cache_cleared"])
+
+        # 直接讀索引檔：兩個鍵都寫進去了（舊頁手動換源就是同時改 match 與 list）
+        records = _read_json(self.paths["config_yt"])
+        target = next(item for item in records if item["clip_id"] == "Best_1")
+        self.assertEqual(target["video_info_match"], info)
+        self.assertEqual(target["video_info_list"], [info])
+
+        # 再讀一次清單，內容一致
+        again = {item["clip_id"]: item for item in settings_ops.list_videos(self.paths)}
+        self.assertEqual(again["Best_1"]["video_info_match"], info)
+
+    def test_unknown_clip_id_raises_core_error(self):
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.set_video_source(self.paths, "Best_99", {"id": "x", "source": "youtube"})
+        self.assertEqual(ctx.exception.code, "clip_not_found")
+        self.assertIn("Best_99", ctx.exception.message)
+
+    def test_invalid_video_info_raises_core_error(self):
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.set_video_source(self.paths, "Best_1", {})
+        self.assertEqual(ctx.exception.code, "video_invalid")
+
+    def test_changing_source_clears_video_cache_marker(self):
+        _write_json(self.cache_file, {
+            "1-MASTER": {"video_id": "OLD", "p_index": 0},
+            "2-EXPERT": {"video_id": "OTHER", "p_index": 0},
+        })
+        updated = settings_ops.set_video_source(
+            self.paths, "Best_1",
+            {"id": "NEW", "title": "新的", "source": "youtube", "duration": 9})
+        self.assertTrue(updated["cache_cleared"])
+        cache = _read_json(self.cache_file)
+        self.assertNotIn("1-MASTER", cache)
+        self.assertIn("2-EXPERT", cache, "不該清掉別首的快取標記")
+
+
+# --------------------------------------------------------------------- 卡片重生成
+
+class RegenResourcesTest(unittest.TestCase):
+    def test_delegates_to_prepare_ops_and_maps_shape(self):
+        save_paths = {"meta_file": "x/save_meta.json"}
+        fake = {"kind": "cards", "total": 3,
+                "counts": {"ok": 2, "skipped": 0, "failed": 1},
+                "failed": [{"key": "Best_3", "status": "failed", "reason": "no data"}]}
+        progress = mock.Mock()
+        with mock.patch.object(prepare_ops, "run_cards", return_value=fake) as run:
+            result = settings_ops.regen_resources(save_paths, force=True, on_progress=progress)
+        run.assert_called_once_with(save_paths, force=True, on_progress=progress)
+        self.assertEqual(result["ok"], 2)
+        self.assertEqual(result["failed"], fake["failed"])
+        self.assertEqual(result["total"], 3)
+        self.assertIn("生成失敗", "；".join(result["warnings"]))
+
+    def test_skipped_items_become_warning(self):
+        fake = {"kind": "cards", "total": 2,
+                "counts": {"ok": 0, "skipped": 2, "failed": 0}, "failed": []}
+        with mock.patch.object(prepare_ops, "run_cards", return_value=fake):
+            result = settings_ops.regen_resources({"meta_file": "x"}, force=False)
+        self.assertEqual(result["ok"], 0)
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(result["skipped"], 2)
+        self.assertIn("跳過 2 張", "；".join(result["warnings"]))
+
+
+# --------------------------------------------------------------------- 套用模板
+
+class ApplyThemeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.themes = os.path.join(self.tmp, "themes")
+        _write_json(os.path.join(self.themes, "default.json"),
+                    {"themes": "default", "capabilities": {"draw": ["成绩板"]}})
+        patcher = mock.patch.object(theme_jobs, "themes_dir", side_effect=lambda: self.themes)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        save_dir = os.path.join(self.tmp, "b30_datas", "player", "20250101_120000")
+        self.themes_dir = self.themes
+        self.save_paths = {
+            "meta_file": os.path.join(save_dir, "save_meta.json"),
+            "custom_style": os.path.join(save_dir, "customization.json"),
+            "video_config": os.path.join(save_dir, "video_configs.json"),
+            "image_dir": os.path.join(save_dir, "images"),
+        }
+
+    def test_apply_copies_template_into_save(self):
+        result = settings_ops.apply_theme(self.save_paths, "default")
+        self.assertEqual(result["theme"], "default")
+        self.assertEqual(result["regen"], {"regen": 0, "failed": 0, "error": ""})
+        style = _read_json(self.save_paths["custom_style"])
+        self.assertEqual(style["themes"], "default")
+        self.assertTrue(os.path.exists(os.path.join(self.themes_dir, "default.json")))
+
+    def test_custom_prefix_unlocks_editing_mode(self):
+        result = settings_ops.apply_theme(self.save_paths, "custom_default")
+        self.assertEqual(result["theme"], "custom_default")
+        style = _read_json(self.save_paths["custom_style"])
+        self.assertEqual(style["themes"], "custom_default")
+
+    def test_regen_records_and_clears_manifest_run(self):
+        result = settings_ops.apply_theme(self.save_paths, "default", regen=True)
+        self.assertEqual(set(result["regen"]), {"regen", "failed", "error"})
+        manifest_path = os.path.join(os.path.dirname(self.save_paths["meta_file"]),
+                                     "save_manifest.json")
+        manifest = _read_json(manifest_path)
+        self.assertEqual(manifest["run"], {}, "重畫結束要把 run 收尾，UI 才不會一直顯示生成中")
+        self.assertEqual(manifest["last_run"]["kind"], "theme")
+
+    def test_unknown_theme_raises_core_error(self):
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.apply_theme(self.save_paths, "no_such_theme")
+        self.assertEqual(ctx.exception.code, "theme_invalid")
+
+    def test_missing_save_paths_raises_core_error(self):
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.apply_theme({}, "default")
+        self.assertEqual(ctx.exception.code, "save_paths_invalid")
+
+
+# --------------------------------------------------------------------- 架構守門
+
+class SettingsOpsBoundaryTest(unittest.TestCase):
+    def test_module_imports_no_ui_or_legacy_modules(self):
+        path = os.path.join(ROOT, "core", "settings_ops.py")
+        with open(path, "r", encoding="utf-8") as handle:
+            tree = ast.parse(handle.read(), filename=path)
+        roots = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                roots.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                roots.add((node.module or "").split(".")[0])
+        self.assertEqual(roots & FORBIDDEN, set())
+
+
+if __name__ == "__main__":
+    unittest.main()
