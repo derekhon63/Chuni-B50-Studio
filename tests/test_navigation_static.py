@@ -119,48 +119,56 @@ class PageRegistryTest(unittest.TestCase):
 
 
 class SettingsEntriesTest(unittest.TestCase):
-    """設定面板：四個進階工具內嵌在設定頁裡（不是獨立頁面、也不是連出去）。"""
+    """設定面板：以「詳細版的步驟」分組；四個工具內嵌在各自步驟底下（不是獨立頁、也不再另開一組）。"""
 
     @classmethod
     def setUpClass(cls):
-        cls.tree = _tree(SETTINGS)
-        cls.consts = [node.value for node in ast.walk(cls.tree)
-                      if isinstance(node, ast.Constant) and isinstance(node.value, str)]
         cls.source = SETTINGS.read_text(encoding="utf-8")
+
+    def test_nav_is_step_based(self):
+        for step in ("step:setup", "step:prepare", "step:edit", "step:export"):
+            self.assertIn(f'"{step}"', self.source, f"左側導覽少了 {step}")
+        for label in ("① 存檔", "② 準備", "③ 剪輯", "④ 匯出"):
+            self.assertIn(label, self.source, f"左側導覽少了步驟「{label}」")
+
+    def test_no_standalone_tool_group(self):
+        # 工具不再獨立成「進階工具」一組，而是掛在各步驟下面
+        self.assertIn("STEP_TOOLS", self.source, "缺少「步驟 → 工具」對應表")
+        self.assertNotIn("def render_tools", self.source)
 
     def test_embedded_page_paths_present(self):
         for path in ("st_pages/Generate_Pic_Resources.py",
                      "st_pages/3_Confirm_Videos.py",
                      "st_pages/Custom_Video_Style.py",
                      "st_pages/Make_Custom_Save.py"):
-            self.assertIn(path, self.consts, f"設定面板少了這個內嵌工具：{path}")
+            self.assertIn(path, self.source, f"設定面板少了這個內嵌工具：{path}")
 
     def test_tools_are_embedded_not_linked(self):
-        # 內嵌＝直接執行頁面原始碼；不可以用 page_link 連出去、也不可以有「一頁列四工具」
-        self.assertIn("def _render_embedded_page", self.source,
-                      "缺少內嵌渲染器")
+        self.assertIn("def _render_embedded_page", self.source, "缺少內嵌渲染器")
         self.assertIn("exec(code", self.source, "內嵌渲染器沒有實際執行頁面原始碼")
-        self.assertNotIn("def render_tools", self.source,
-                         "又回到「一頁列四個工具」了")
+        self.assertIn("_embedded_tool_expander", self.source)
         self.assertNotIn("st.page_link(page", self.source,
                          "設定面板還在用 page_link 連到獨立頁面")
 
     def test_embedded_apis_are_neutralised(self):
-        # 內嵌時必須換掉會跳出去／不能巢狀的 API，否則舊頁一呼叫就整塊爆
         for needle in ("set_page_config", "switch_page", "st.dialog", "StopException"):
             self.assertIn(needle, self.source, f"內嵌渲染器沒處理 {needle}")
 
     def test_embedded_page_title_is_hidden(self):
-        # 使用者要求：內嵌頁自己的大標題不要（左邊選單已經有工具名）
         self.assertIn("_skip_first_heading", self.source,
                       "內嵌頁的大標題沒有被吞掉；會和設定頁標題打架")
 
     def test_embedded_flag_for_legacy_pages(self):
-        # 讓內嵌的舊頁知道自己身在設定頁（用來避免重畫抓取設定等重複功能）
         self.assertIn('st.session_state["_embedded_tool"]', self.source)
         confirm = (ROOT / "st_pages" / "3_Confirm_Videos.py").read_text(encoding="utf-8")
         self.assertIn("_embedded_tool", confirm,
                       "3_Confirm 沒判斷內嵌旗標，抓取設定會重複出現兩份")
+
+    def test_current_save_info_moved_to_top_line(self):
+        # A：不再有「存檔」分類，改成彈窗最頂一行資訊
+        self.assertIn("_render_top_info", self.source)
+        self.assertNotIn('"cat:save"', self.source, "「存檔」分類應該已經取消")
+        self.assertNotIn('"cat:theme"', self.source, "「外觀與模板」分類應該已合併進 ③ 剪輯")
 
 
 class SettingsEntryWiringTest(unittest.TestCase):

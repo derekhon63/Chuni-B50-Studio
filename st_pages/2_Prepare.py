@@ -416,14 +416,16 @@ def _run_queue(save_paths, songs, version_columns, area, *, username,
 # ---------- 頁面 ----------
 
 
-def _open_settings(view: str) -> None:
-    """開「⚙ 設定」彈窗並指定左側選中項目。
+def _open_settings(step: str, tool_page: str = "") -> None:
+    """開「⚙ 設定」彈窗，跳到指定步驟，並可順便展開某個內嵌工具。
 
-    使用者要求（2026-12-08）：舊的進階頁不要獨立頁面，全部內嵌進設定。
+    使用者要求（2026-12-08）：設定＝詳細版的步驟，進階工具內嵌在各步驟底下。
     設定彈窗由 st_app 的側欄按鈕繪製，所以頁面只能先寫 session 再 rerun，
     由 st_app 在下一輪把它消費掉、打開彈窗。
     """
-    st.session_state["settings_view"] = view
+    st.session_state["settings_view"] = step
+    if tool_page:
+        st.session_state["settings_open_tool"] = tool_page
     st.session_state["open_settings_requested"] = True
     st.rerun()
 
@@ -540,11 +542,11 @@ style_cols = st.columns(2)
 with style_cols[0]:
     if st.button("進階樣式編輯（座標／顏色）", key="prepare_edit_style", width="stretch",
                  help="換模板用上面的 chips 就好；要調座標、顏色、字號才進樣式編輯器（在設定彈窗內開啟）"):
-        _open_settings("tool:style")
+        _open_settings("step:edit", "st_pages/Custom_Video_Style.py")
 with style_cols[1]:
     if st.button("改 B50 分数", key="prepare_edit_scores", width="stretch",
                  help="到 Best50 数据编辑器改分數／曲目（在設定彈窗內開啟）；改完回来重画即可套用"):
-        _open_settings("tool:b50")
+        _open_settings("step:setup", "st_pages/Make_Custom_Save.py")
 
 
 # ===== 區塊②：一鍵產出佇列 =====
@@ -666,11 +668,11 @@ link_cols = st.columns(2)
 with link_cols[0]:
     if st.button("生成 Best50 图 / 查看数据", key="prepare_open_gen_pic",
                  icon=":material/photo_library:", width="stretch"):
-        _open_settings("tool:gen_pic")
+        _open_settings("step:prepare", "st_pages/Generate_Pic_Resources.py")
 with link_cols[1]:
     if st.button("搜索、检查和下载视频", key="prepare_open_confirm",
                  icon=":material/video_settings:", width="stretch"):
-        _open_settings("tool:confirm")
+        _open_settings("step:prepare", "st_pages/3_Confirm_Videos.py")
 
 
 # ===== 按鈕處理放最後：先把整頁 UI 長出來，執行中的進度才不會蓋掉下面的清單 =====
@@ -681,3 +683,4 @@ if run_all_clicked or retry_clicked or problem_retry_clicked:
         force=force_cards,
         retry_failed=retry_clicked or problem_retry_clicked,
     )
+
