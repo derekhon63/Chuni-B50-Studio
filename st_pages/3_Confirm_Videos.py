@@ -407,23 +407,28 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
         # 改进的快速跳转UI
         st.markdown("### 当前曲目")
         # st.warning("如果您不同存档间曲目数量不同，请先回到 Best#1 后再切换存档", icon="⚠️")
-        col1, col2 = st.columns([3, 1])
-        with col1:
-            clip_selector = st.selectbox(
-                label="快速跳转到曲目", 
-                options=record_ids,
-                index=current_index,
-                key="record_selector",
-                label_visibility="collapsed"
-            )
-        with col2:
-            if st.button("跳转", width='stretch'):
-                target_index = record_ids.index(clip_selector)
-                if target_index != current_index:
-                    st.session_state.current_index = target_index
-                    st.rerun()
-                else:
-                    st.toast("已经是当前记录！")
+        # 下拉選單與 current_index 雙向同步：
+        #   選了就走，不必再按「跳转」；
+        #   按上一個／下一個改了下標時，選單文字也跟著撥過去。
+        # 只做單向會出現「選單顯示新曲目、下面還在編輯舊曲目」：widget 一旦存了值，
+        # 後續 rerun 的 index= 參數就被忽略，會一直卡在舊值上。
+        def _jump_to_selected():
+            try:
+                st.session_state.current_index = record_ids.index(
+                    st.session_state.get("record_selector"))
+            except (ValueError, TypeError):
+                pass
+
+        _current_label = record_ids[current_index] if 0 <= current_index < len(record_ids) else None
+        if _current_label is not None and st.session_state.get("record_selector") != _current_label:
+            st.session_state["record_selector"] = _current_label
+        clip_selector = st.selectbox(
+            label="快速跳转到曲目",
+            options=record_ids,
+            key="record_selector",
+            on_change=_jump_to_selected,
+            label_visibility="collapsed"
+        )
 
         # 当前曲目与下载源状态头
         diff_lbl = REVERSE_LEVEL_LABELS.get(song['level_index'])
