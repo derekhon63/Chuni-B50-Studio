@@ -17,8 +17,8 @@ APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
-from utils import SaveState as SS  # noqa: E402
-from utils.PathUtils import get_data_paths  # noqa: E402
+from core import save_state as SS  # noqa: E402
+from core.paths import get_data_paths  # noqa: E402
 
 SAVE_IDS = ("20261207_144740", "20261207_185742", "20261207_185747")
 USER = "player"
@@ -83,7 +83,7 @@ def main():
 
         # 「素材 ok」是否真有檔案證據：直接看全站下載目錄
         try:
-            from utils.DataUtils import load_video_cache_index
+            from core.video_cache import load_video_cache_index
             cache_index = load_video_cache_index()
         except Exception:
             cache_index = {}

@@ -1,18 +1,28 @@
+"""頁面共用的純函式（Rating、B30 清洗、片頭片尾標記、存檔 meta 讀寫）。
+
+由舊 `utils/PageUtils.py` 搬入（2026-12-08）。依賴全部收在 core：
+路徑／配置讀寫走 core.paths，常量走 core.variables，ffmpeg 走 core.ffmpeg，
+定數表同步走 core.sheet_constant_sync，曲庫版本表走 core.music_meta。
+不碰 UI 框架與舊工具模組（tests/test_no_ui_imports.py 是守門測試）。
+
+函式簽名、資料格式與原有註解（踩過的坑）都保持原樣；import 風格沿用舊版
+（含函式內的延遲 import），方便和舊檔逐段對照。
+"""
 import os
 import ast
 import re, subprocess
-import shutil, streamlit as st
+import shutil
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from concurrent.futures import ThreadPoolExecutor
-from utils.PathUtils import APP_ROOT, load_config, save_config
-from utils.Variables import CHUNI_CHAIN_TYPES, CHUNI_COMBO_TYPES, LEVEL_LABELS, REVERSE_LEVEL_LABELS
+from core.paths import APP_ROOT, load_config, save_config
+from core.variables import CHUNI_CHAIN_TYPES, CHUNI_COMBO_TYPES, LEVEL_LABELS, REVERSE_LEVEL_LABELS
 
 # 三服定数持久化字段。旧存档只有 levels:{CN,JP,INT}，读取统一走 record_levels。
 LEVEL_FIELDS = {"CN": "level_cn", "JP": "level_jp", "INT": "level_int"}
 
 def escape_markdown_text(text: str) -> str:
-    # 更全面的转义，包括 Streamlit 可能需要的额外字符
+    # 更全面的转义，包括 UI 渲染可能需要的额外字符
     special_chars = r'\_*[]()~`>#+-=|{}.!'
     return re.sub(f'([{re.escape(special_chars)}])', r'\\\1', text)
 
@@ -82,10 +92,10 @@ def get_ffmpeg_version():
     try:
         # 调用 ffmpeg -version 命令
         try:  # 没装 GPU 后端时也要能报出版本，这只是个展示用的探测
-            from utils.Quadrants.RenderIO import get_ffmpeg_binary
+            from core.ffmpeg import get_ffmpeg_binary
             ffmpeg_bin = get_ffmpeg_binary('ffmpeg')
         except Exception:
-            # 拿不到 RenderIO 时不能只信 PATH：随包的 ffmpeg.exe 在应用根，而裸 'ffmpeg'
+            # 拿不到 core.ffmpeg 时不能只信 PATH：随包的 ffmpeg.exe 在应用根，而裸 'ffmpeg'
             # 在 Windows 上只按当前目录解析，启动方式一变就把明明装了的 ffmpeg 报成"未安装"。
             bundled = os.path.join(APP_ROOT, 'ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
             ffmpeg_bin = next((c for c in (bundled, shutil.which('ffmpeg')) if c and os.path.exists(c)),
@@ -524,7 +534,7 @@ def records_to_best_new(records, best_n=30, new_n=20, region="CN"):
     返回 {"best": [...], "new": [...]}，元素字段与 intr 源一致：
     idx / title / difficulty / score / isFullCombo / isAllJustice。
     """
-    from utils.Variables import music_info_path, jp_music_info_path, intl_music_info_path
+    from core.variables import music_info_path, jp_music_info_path, intl_music_info_path
 
     song_db = load_config(music_info_path, use_cache=True) or []
     jp_song_db = load_config(jp_music_info_path, use_cache=True) or []
@@ -640,7 +650,7 @@ def records_to_best_new(records, best_n=30, new_n=20, region="CN"):
         try:
             import json as _json
             import os as _os
-            from utils.SheetConstantSync import SHEET_NEW_SONGS_PATH, read_sheet_sync_meta, _norm_title, _norm_ver
+            from core.sheet_constant_sync import SHEET_NEW_SONGS_PATH, read_sheet_sync_meta, _norm_title, _norm_ver
             _sync_meta = read_sheet_sync_meta() or {}
             _col_key = "int_col_used" if _region_upper == "INT" else "jp_col_used"
             _ver_key = "int_version" if _region_upper == "INT" else "jp_version"
@@ -694,8 +704,8 @@ def records_to_best_new(records, best_n=30, new_n=20, region="CN"):
         versions = sorted({v for v in ver_of.values() if v}, reverse=True)
         latest_titles, version_titles = set(), {}
         try:
-            from utils.DataUtils import cn_version_titles
-            from utils.Variables import fish_latest_version_path
+            from core.music_meta import cn_version_titles
+            from core.variables import fish_latest_version_path
             latest_titles = set((load_config(fish_latest_version_path, use_cache=True) or {}).get("version") or [])
             version_titles = cn_version_titles() or {}
         except Exception:

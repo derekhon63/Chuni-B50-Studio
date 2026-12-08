@@ -13,9 +13,9 @@
 - 判定是純函式，UI 只負責顯示；同一份存檔在兩個入口（Streamlit / MCP）看到同一個階段。
 
 CLI（dry-run，預設不寫任何檔案）：
-    python utils/SaveState.py --all
-    python utils/SaveState.py --save b30_datas/player/20261207_185747 --json
-    python utils/SaveState.py --all --write      # 才真的寫 save_manifest.json
+    python -m core.save_state --all
+    python -m core.save_state --save b30_datas/player/20261207_185747 --json
+    python -m core.save_state --all --write      # 才真的寫 save_manifest.json
 """
 from __future__ import annotations
 
@@ -26,24 +26,26 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-# 直接 `python utils/SaveState.py` 執行時沒有 -m，套件根不在 sys.path；
-# 必須在 import utils.* 之前補上，否則 dry-run CLI 一啟動就 ModuleNotFoundError。
+# 直接 `python core/save_state.py` 執行時沒有 -m，套件根不在 sys.path；
+# 必須在 import core.* 之前補上，否則 dry-run CLI 一啟動就 ModuleNotFoundError。
 if __package__ in (None, ""):
     _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if _APP_ROOT not in sys.path:
         sys.path.insert(0, _APP_ROOT)
 
-from utils.PathUtils import (
+from core.paths import (
+    DEFAULT_SAVE_ROOT,
     DOWNLOADS_DIR,
     get_data_paths,
     get_user_base_dir,
     get_user_versions,
     is_artifact_valid,
-    is_save_id,
     load_config,
     read_global_config,
     save_config,
 )
+# 素材判定維持單一口徑：不要在這裡另寫「檔案存在就算有」（0 字節殼子會被誤判成已下載）。
+from core.video_cache import describe_video_source, load_video_cache_index
 
 MANIFEST_NAME = "save_manifest.json"
 SCHEMA = 1
@@ -276,11 +278,9 @@ def card_status(song, save_paths, sources=None, key=None):
 
 
 def video_status(song, downloads_dir=None, cache_index=None):
-    """單首素材狀態。判據全部委派給 DataUtils.describe_video_source（單一口徑，
+    """單首素材狀態。判據全部委派給 core.video_cache.describe_video_source（單一口徑，
     不在這裡另寫一套「檔案存在就算有」——0 字節的殼子會被誤判成已下載）。
     """
-    from utils.DataUtils import describe_video_source, load_video_cache_index
-
     if cache_index is None:
         cache_index = load_video_cache_index()
     info = describe_video_source(song, downloads_dir or DOWNLOADS_DIR, cache_index)
@@ -386,7 +386,6 @@ def derive(save_paths, username=None, downloads_dir=None, cache_index=None,
     sources = read_sources(save_paths)
     songs = load_songs(save_paths)
     if cache_index is None:
-        from utils.DataUtils import load_video_cache_index
         cache_index = load_video_cache_index()
     # 卡片看定稿資料；素材看抓片索引（兩者是不同的檔案，見 load_match_songs 說明）
     match_songs = load_match_songs(save_paths)
@@ -676,25 +675,25 @@ def summary_line(state) -> str:
             f"｜素材 {counts['videos_ok']}/{counts['total']}")
 
 
-def save_paths_for(save_dir, username=None):
-    """從存檔目錄反推 paths（CLI 與測試用）。"""
+def save_paths_for(save_dir, username=None, root=DEFAULT_SAVE_ROOT):
+    """從存檔目錄反推 paths（CLI 與測試用）。root 顯式傳入，決定路徑是相對還是絕對。"""
     save_dir = os.path.abspath(save_dir)
     save_id = os.path.basename(save_dir)
     user = username or os.path.basename(os.path.dirname(save_dir))
-    return get_data_paths(user, save_id)
+    return get_data_paths(user, save_id, root)
 
 
-def iter_saves(root="b30_datas"):
+def iter_saves(root=DEFAULT_SAVE_ROOT):
     """列出全部存檔（CLI 用）：[(username, save_id, save_paths)]，新到舊。"""
     found = []
     if not os.path.isdir(root):
         return found
     for user in sorted(os.listdir(root)):
-        base = get_user_base_dir(user)
+        base = get_user_base_dir(user, root)
         if not os.path.isdir(base):
             continue
-        for save_id in get_user_versions(user):
-            found.append((user, save_id, get_data_paths(user, save_id)))
+        for save_id in get_user_versions(user, root):
+            found.append((user, save_id, get_data_paths(user, save_id, root)))
     found.sort(key=lambda item: item[1], reverse=True)
     return found
 
@@ -776,7 +775,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    # 直接 `python utils/SaveState.py` 執行時，utils 套件還不在 sys.path（沒有 -m）
+    # 直接 `python core/save_state.py` 執行時，core 套件還不在 sys.path（沒有 -m）
     if __package__ in (None, ""):
         sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     raise SystemExit(main())

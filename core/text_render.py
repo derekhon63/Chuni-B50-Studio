@@ -299,7 +299,7 @@ class TextStyle:
 class LayoutConfig:
     """布局配置"""
     width: int = 800
-    # 收 Optional：页 5 的『高度』是 st.number_input，用户把框清空就是 None，它会跟着
+    # 收 Optional：页 5 的『高度』是 UI 的数值输入框，用户把框清空就是 None，它会跟着
     # 样式配置一路写进来。写成 int 时静态检查在构造点就报"int|None 不给 int"，
     # 而运行时真正炸的地方是下面的 Image.new —— 所以判空放在用它的地方。
     height: Optional[int] = 600

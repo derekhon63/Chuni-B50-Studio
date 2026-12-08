@@ -1,3 +1,6 @@
+# chu-gen-v2（NiceGUI 重構版）運行時依賴
+# 2026-12-08：移除 streamlit / streamlit_sortables / streamlit_searchbox / flask（舊 UI 殼整套退役）。
+# core/ 與 cli.py 不准依賴任何 UI 框架；nicegui 只給 app_ui/ 與 app.py 用。
 httplib2>=0.22.0
 requests>=2.31.0
 pysocks>=1.7.1
@@ -20,12 +23,10 @@ yarl>=1.17,<2.0
 # 而 python-brotli 1.1.0 的 process() 只收一个参数，TypeError 被 aiohttp 改写成
 # "Can not decode content-encoding: br"，看起来像网络问题。
 Brotli>=1.2,<2
-flask>=3.1.0
-streamlit>=1.55.0
+# UI 框架（只有 app.py / app_ui/ 可以用）。底層是 FastAPI + Quasar，ui.run(native=True) 走 pywebview。
+nicegui>=2.0,<4
 pandas>=2.0,<3
 lxml>=5.3.0
-streamlit_sortables>=0.3.1
-streamlit_searchbox>=0.1.24
 httpx>=0.24,<1.0
 opencv-python>=4.8.0
 jieba>=0.42.1

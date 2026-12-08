@@ -1,6 +1,13 @@
 """
 TimelineUtils.py - Step 4-1 時間軸編輯器純資料操作輔助函式
 （片頭/片尾頁增刪改、主曲目片段增刪排序、總時長統計）
+
+v2 遷移（2026-12-08）：由舊 `utils/TimelineUtils.py` 搬入 core，只做三件事：
+1. import 改走 core.page_utils / core.paths / core.variables，不再依賴 utils。
+2. 依賴已刪除模組的函式（B30 模版卡生成、背景下載）保留函式名與簽名，改成
+   `raise NotReady(...)` 的 P2 樁（docstring 第一行標「P2 待遷移」）；純資料操作全部可跑。
+3. 新增 CLI 用的 load_video_config / save_video_config / set_clip_range。
+原本只服務背景下載的 `_BG_DL_JOBS` / 鎖 / 日誌 helper 一併移除：模組不再有可變全局狀態。
 """
 
 import copy
@@ -10,14 +17,13 @@ import re
 import shutil
 import subprocess
 import tempfile
-import threading
 import time
-from datetime import datetime
 from typing import Optional
 
-from utils.PageUtils import build_song_indexes, calculate_rating, parse_oped_text_markers, record_levels
-from utils.PathUtils import get_video_duration, is_artifact_valid, load_config, save_config
-from utils.Variables import (
+from core.contracts import CoreError, NotReady
+from core.page_utils import build_song_indexes, calculate_rating, parse_oped_text_markers, record_levels
+from core.paths import get_video_duration, is_artifact_valid, load_config, save_config
+from core.variables import (
     CHUNI_CHAIN_TYPES,
     DIFFICULTY_MAP,
     LEVEL_LABELS,
@@ -583,23 +589,6 @@ def import_transition_video(
     }
 
 
-_BG_DL_LOCK = threading.Lock()
-_BG_CONFIG_LOCK = threading.Lock()
-_BG_DL_JOBS: dict[str, dict] = {}
-_BG_DL_LOG_PATH = os.path.join("logs", "b30_card_download.log")
-
-
-def _log_bg_download(msg: str) -> None:
-    """寫入帶時間戳記的背景下載日誌。"""
-    try:
-        os.makedirs(os.path.dirname(_BG_DL_LOG_PATH), exist_ok=True)
-        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        with open(_BG_DL_LOG_PATH, "a", encoding="utf-8") as f:
-            f.write(f"[{ts}] {msg}\n")
-    except OSError:
-        pass
-
-
 def _load_song_db_context() -> dict:
     """載入三服曲庫索引與定數覆蓋表（供 B30 模版卡解析重複使用）。"""
     def _safe_load(path: str):
@@ -909,78 +898,16 @@ def create_b30_template_clip(
     region: str = "INT",
     is_other_card: bool = True,
 ) -> dict:
-    """依成績欄位用當前 B30 模版生成成績底圖，並組裝為可插入時間軸的 main 片段。"""
-    from utils.ImageUtils import generate_single_image
+    """P2 待遷移：依成績欄位用當前 B30 模版生成成績底圖，並組裝為可插入時間軸的 main 片段。
 
-    rec = _normalize_raw_score_record(record_detail, region=region)
-    existing_ids = {str(c.get("clip_id") or "") for c in (existing_clips or [])}
-    raw_cid = str(rec.get("clip_id") or "").strip()
-
-    if is_other_card and not raw_cid.lower().startswith("other"):
-        n = 1
-        while f"Other_{n}" in existing_ids:
-            n += 1
-        raw_cid = f"Other_{n}"
-    elif not raw_cid or "_" not in raw_cid:
-        n = 1
-        while f"Other_{n}" in existing_ids:
-            n += 1
-        raw_cid = f"Other_{n}"
-    elif raw_cid in existing_ids:
-        prefix, num_part = raw_cid.split("_", 1)
-        n = int(num_part) + 1 if num_part.isdigit() else 1
-        while f"{prefix}_{n}" in existing_ids:
-            n += 1
-        raw_cid = f"{prefix}_{n}"
-
-    other_flag = bool(is_other_card or raw_cid.lower().startswith("other"))
-    rec["clip_id"] = raw_cid
-    rec["is_other_card"] = other_flag
-
-    bg_dir = os.path.join(images_dir, "background")
-    os.makedirs(bg_dir, exist_ok=True)
-    generate_single_image(rec, style_cfg, bg_dir)
-
-    prefix, idx_str = raw_cid.split("_", 1)
-    card_path = os.path.normpath(os.path.join(bg_dir, f"{prefix}_{idx_str}.png"))
-
-    diff_lbl = REVERSE_LEVEL_LABELS.get(rec["level_index"], "MASTER")
-    cand_vid = (video_path or "").strip()
-    if not cand_vid:
-        auto_vid = os.path.normpath(os.path.join(videos_dir, f"{rec['id']}-{diff_lbl}.mp4"))
-        if is_artifact_valid(auto_vid):
-            cand_vid = auto_vid
-
-    dur_val = max(1, int(duration or 10))
-    return {
-        "id": rec["id"],
-        "clip_id": raw_cid,
-        "is_other_card": other_flag,
-        "song_name": rec["song_name"],
-        "artist": rec["artist"],
-        "level_cn": rec["level_cn"],
-        "level_jp": rec["level_jp"],
-        "level_int": rec["level_int"],
-        "level": rec["level"],
-        "level_next": rec["level_next"],
-        "level_index": rec["level_index"],
-        "score": rec["score"],
-        "rating": rec["rating"],
-        "full_combo": rec["full_combo"],
-        "full_chain": rec["full_chain"],
-        "play_count": rec.get("play_count"),
-        "main_image": card_path,
-        "full_image": None,
-        "video": cand_vid,
-        "duration": dur_val,
-        "start": 0,
-        "end": dur_val,
-        "text": "",
-    }
-
-
-def _bg_job_key(save_id: str, clip_id: str) -> str:
-    return f"{save_id}:{clip_id}"
+    依賴已刪除的 `utils.ImageUtils.generate_single_image`（卡片渲染整條鏈還沒搬進 core）。
+    函式名與簽名保留，P2 把卡片生成搬進 core 後接回；現在丟 NotReady，讓呼叫方顯示
+    「圖還沒生成」的提示而不是紅色錯誤。
+    """
+    raise NotReady(
+        "B30 模版卡生成還沒遷移（依賴已刪除的 utils.ImageUtils.generate_single_image）",
+        hint="P2 把卡片渲染搬進 core 後，這條路才能建片段",
+    )
 
 
 def start_background_clip_download(
@@ -991,135 +918,44 @@ def start_background_clip_download(
     videos_dir: str,
     g_config: dict,
 ) -> dict:
-    """在背景執行緒搜尋並下載插入卡片對應的譜面確認影片，失敗時記錄錯誤供前台提示。"""
-    key = _bg_job_key(save_id, clip_id)
-    diff_lbl = REVERSE_LEVEL_LABELS.get(int(song_record.get("level_index", 3)), "MASTER")
-    song_name = str(song_record.get("song_name") or clip_id)
-    song_id = song_record.get("id")
-    expected_vid = os.path.normpath(os.path.join(videos_dir, f"{song_id}-{diff_lbl}.mp4"))
+    """P2 待遷移：在背景執行緒搜尋並下載插入卡片對應的譜面確認影片。
 
-    if song_id not in (None, "") and is_artifact_valid(expected_vid):
-        job = {
-            "key": key,
-            "save_id": save_id,
-            "clip_id": clip_id,
-            "song_name": song_name,
-            "level_index": int(song_record.get("level_index", 3)),
-            "status": "done",
-            "error": "",
-            "video_path": expected_vid,
-            "synced": True,
-            "started_at": time.time(),
-        }
-        with _BG_DL_LOCK:
-            _BG_DL_JOBS[key] = job
-        return dict(job)
-
-    with _BG_DL_LOCK:
-        existing = _BG_DL_JOBS.get(key)
-        if existing and existing.get("status") == "running":
-            return dict(existing)
-        job = {
-            "key": key,
-            "save_id": save_id,
-            "clip_id": clip_id,
-            "song_name": song_name,
-            "level_index": int(song_record.get("level_index", 3)),
-            "status": "running",
-            "error": "",
-            "video_path": "",
-            "synced": False,
-            "started_at": time.time(),
-        }
-        _BG_DL_JOBS[key] = job
-
-    song_copy = dict(song_record)
-    cfg_snapshot = dict(g_config or {})
-
-    def _worker():
-        try:
-            from utils.DataUtils import download_one_video, search_one_video
-            from utils.fetch_settings import settings_from_config
-            from utils.video_crawler import create_downloader
-
-            os.makedirs(videos_dir, exist_ok=True)
-            settings = settings_from_config(cfg_snapshot)
-            dl_instance = create_downloader(settings)
-            if dl_instance is None:
-                raise RuntimeError(f"無法建立下載器：{settings.get('downloader')}")
-
-            matched_song, search_info = search_one_video(dl_instance, song_copy)
-            if not matched_song.get("video_info_match"):
-                raise RuntimeError(f"未找到可用譜面確認影片（{search_info}）")
-
-            res = download_one_video(
-                dl_instance,
-                matched_song,
-                videos_dir,
-                high_res=bool(settings.get("download_high_res", False)),
-            )
-            if res.get("status") not in ("success", "skip"):
-                raise RuntimeError(res.get("info") or "影片下載失敗")
-
-            final_vid = os.path.normpath(
-                os.path.join(videos_dir, f"{matched_song.get('id')}-{diff_lbl}.mp4")
-            )
-            if not is_artifact_valid(final_vid):
-                raise RuntimeError(f"下載完成但找不到有效影片檔案：{final_vid}")
-
-            with _BG_CONFIG_LOCK:
-                if video_config_path and os.path.exists(video_config_path):
-                    vc = load_config(video_config_path, use_cache=False)
-                    if isinstance(vc, dict):
-                        updated = False
-                        for c in vc.get("main") or []:
-                            if str(c.get("clip_id") or "") == str(clip_id):
-                                c["video"] = final_vid
-                                updated = True
-                                break
-                        if updated:
-                            save_config(video_config_path, vc)
-
-            with _BG_DL_LOCK:
-                if key in _BG_DL_JOBS:
-                    _BG_DL_JOBS[key]["status"] = "done"
-                    _BG_DL_JOBS[key]["video_path"] = final_vid
-                    _BG_DL_JOBS[key]["error"] = ""
-            _log_bg_download(f"DONE [{clip_id}] {song_name} ({diff_lbl}) -> {final_vid}")
-        except Exception as exc:
-            err_msg = str(exc) or exc.__class__.__name__
-            with _BG_DL_LOCK:
-                if key in _BG_DL_JOBS:
-                    _BG_DL_JOBS[key]["status"] = "error"
-                    _BG_DL_JOBS[key]["error"] = err_msg
-            _log_bg_download(f"ERROR [{clip_id}] {song_name} ({diff_lbl}): {err_msg}")
-
-    t = threading.Thread(target=_worker, name=f"b30_card_dl_{clip_id}", daemon=True)
-    t.start()
-    return dict(job)
+    依賴已刪除的 `utils.DataUtils` / `utils.fetch_settings` / `utils.video_crawler`
+    整套抓片鏈。函式名與簽名保留，P2 把抓片搬進 core 後接回；現在丟 NotReady。
+    """
+    raise NotReady(
+        "背景下載還沒遷移（依賴已刪除的 utils.DataUtils / fetch_settings / video_crawler）",
+        hint="P2 把抓片鏈搬進 core 後，才會有背景下載任務",
+    )
 
 
 def get_background_download_jobs(save_id: str) -> list[dict]:
-    """回傳指定存檔目前所有背景下載任務快照。"""
-    with _BG_DL_LOCK:
-        return [
-            dict(j)
-            for j in _BG_DL_JOBS.values()
-            if j.get("save_id") == save_id
-        ]
+    """P2 待遷移：回傳指定存檔目前所有背景下載任務快照。
+
+    任務表由 `start_background_clip_download` 產生，該功能依賴已刪除的抓片模組；
+    P2 遷移前沒有任何任務可讀。刻意丟 NotReady 而不是回空清單——空清單會被誤讀成
+    「下載都結束了」，與事實相反。
+    """
+    raise NotReady(
+        "背景下載還沒遷移，沒有任務表可查",
+        hint="P2 把抓片鏈搬進 core 後，這裡才有任務快照",
+    )
 
 
 def mark_background_download_synced(save_id: str, clip_id: str) -> None:
-    key = _bg_job_key(save_id, clip_id)
-    with _BG_DL_LOCK:
-        if key in _BG_DL_JOBS:
-            _BG_DL_JOBS[key]["synced"] = True
+    """P2 待遷移：標記某筆背景下載任務已同步回剪輯配置。"""
+    raise NotReady(
+        "背景下載還沒遷移，沒有任務可標記為已同步",
+        hint="P2 把抓片鏈搬進 core 後，這裡才有任務可同步",
+    )
 
 
 def dismiss_background_download_job(save_id: str, clip_id: str) -> None:
-    key = _bg_job_key(save_id, clip_id)
-    with _BG_DL_LOCK:
-        _BG_DL_JOBS.pop(key, None)
+    """P2 待遷移：關閉（移除）某筆背景下載任務。"""
+    raise NotReady(
+        "背景下載還沒遷移，沒有任務可以關閉",
+        hint="P2 把抓片鏈搬進 core 後，這裡才有任務可關閉",
+    )
 
 
 def calc_timeline_summary(video_config: dict) -> dict:
@@ -1138,3 +974,132 @@ def calc_timeline_summary(video_config: dict) -> dict:
         "ending_count": len(ending),
         "total_seconds": total_sec,
     }
+
+
+# ============================================================================
+# CLI 入口用：讀寫 video_configs.json、改單段入出點／時長
+# ============================================================================
+
+
+def load_video_config(config_path) -> dict:
+    """讀剪輯配置（video_configs.json），補齊 intro / ending / main 三個鍵後回傳。
+
+    檔案不存在或讀不出來都是真錯誤（存檔不完整），丟 CoreError 讓 cli 報紅；
+    前置資料不足（例如圖還沒生成）走的是 NotReady，不是這裡。
+    """
+    path = str(config_path or "").strip()
+    if not path or not os.path.isfile(path):
+        raise CoreError(
+            "video_config_missing",
+            f"找不到剪輯配置檔：{path or '（未給路徑）'}。請先確認存檔目錄與 --save 參數。",
+        )
+    try:
+        data = load_config(path, use_cache=False)
+    except (OSError, ValueError) as exc:
+        raise CoreError(
+            "video_config_invalid",
+            f"剪輯配置檔讀不出來（{path}）：{exc}",
+        ) from exc
+    if not isinstance(data, dict):
+        raise CoreError(
+            "video_config_invalid",
+            f"剪輯配置檔格式不對（{path}）：最外層應該是物件，讀到 {type(data).__name__}。",
+        )
+    return ensure_oped_sections(data)
+
+
+def save_video_config(config_path, video_config) -> None:
+    """原子寫回剪輯配置（走 core.paths.save_config：臨時檔 + os.replace，不自己開檔寫）。"""
+    path = str(config_path or "").strip()
+    if not path:
+        raise CoreError("video_config_missing", "沒有給剪輯配置檔路徑，無法儲存。")
+    if not isinstance(video_config, dict):
+        raise CoreError(
+            "video_config_invalid",
+            f"要寫回的剪輯配置不是物件（讀到 {type(video_config).__name__}）。",
+        )
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        save_config(path, video_config)
+    except OSError as exc:
+        raise CoreError(
+            "video_config_write_failed",
+            f"剪輯配置寫回失敗（{path}）：{exc}",
+        ) from exc
+
+
+def set_clip_range(video_config, section, idx, start=None, end=None, duration=None) -> dict:
+    """改一段的入出點／時長，回傳改後的那個 clip dict。
+
+    cli `timeline set` 的唯一入口，規則由 video_configs.json 的資料格式決定：
+    - 索引超界丟 CoreError("index_out_of_range")；索引不是整數也走同一條。
+    - start / end / duration 三個都沒給丟 CoreError("no_change")：呼叫方搞錯，不靜默通過。
+    - 只給 duration 就只改 duration；main 段的 start / end 不動。
+    - 給 start/end 時驗 0 <= start < end，否則 CoreError("invalid_range")；
+      main 段的 duration 由 end-start 推，同時給 duration 則以 duration 為準。
+      只給 start 或只給 end 時，缺的那一端沿用該段現有值。
+    - intro/ending 沒有 start/end 欄位（資料格式如此），只改 duration；
+      只給 start/end 不給 duration 等於沒有可改的欄位，丟 CoreError("no_change")。
+    - 時間軸資料格式是整數秒：浮點輸入四捨五入成 int；duration < 1 丟
+      CoreError("invalid_duration")（不接受 0 秒或負時長寫進存檔）。
+    """
+    items = video_config.get(section) if isinstance(video_config, dict) else None
+    items = items if isinstance(items, list) else []
+
+    def _as_int(value, code, label):
+        try:
+            return int(round(float(value)))
+        except (TypeError, ValueError):
+            raise CoreError(code, f"{label}不是有效數字：{value!r}") from None
+
+    idx_val = _as_int(idx, "index_out_of_range", "索引")
+    if not (0 <= idx_val < len(items)):
+        raise CoreError(
+            "index_out_of_range",
+            f"{section} 只有 {len(items)} 段，索引 {idx_val} 超界。",
+        )
+    if start is None and end is None and duration is None:
+        raise CoreError("no_change", "start／end／duration 都沒給，時間軸不會有任何改變。")
+
+    item = items[idx_val]
+    dur_val = None if duration is None else _as_int(duration, "invalid_duration", "duration")
+
+    if section in ("intro", "ending"):
+        if dur_val is None:
+            raise CoreError(
+                "no_change",
+                f"{section} 段只有 duration 欄位（沒有 start/end），請給 duration。",
+            )
+        if dur_val < 1:
+            raise CoreError("invalid_duration", f"duration 必須 >= 1 秒（收到 {dur_val}）。")
+        item["duration"] = dur_val
+        return item
+
+    if start is None and end is None:
+        if dur_val < 1:
+            raise CoreError("invalid_duration", f"duration 必須 >= 1 秒（收到 {dur_val}）。")
+        item["duration"] = dur_val
+        return item
+
+    cur_start = _as_int(item.get("start") or 0, "invalid_range", "現有 start")
+    if item.get("end") is not None:
+        cur_end = _as_int(item.get("end"), "invalid_range", "現有 end")
+    else:
+        cur_dur = _as_int(item.get("duration") or 1, "invalid_range", "現有 duration")
+        cur_end = cur_start + max(1, cur_dur)
+    new_start = cur_start if start is None else _as_int(start, "invalid_range", "start")
+    new_end = cur_end if end is None else _as_int(end, "invalid_range", "end")
+    if not (0 <= new_start < new_end):
+        raise CoreError(
+            "invalid_range",
+            f"入出點不合法：start={new_start}、end={new_end}（要求 0 <= start < end）。",
+        )
+    item["start"] = new_start
+    item["end"] = new_end
+    if dur_val is None:
+        item["duration"] = new_end - new_start
+    else:
+        if dur_val < 1:
+            raise CoreError("invalid_duration", f"duration 必須 >= 1 秒（收到 {dur_val}）。")
+        item["duration"] = dur_val
+    return item

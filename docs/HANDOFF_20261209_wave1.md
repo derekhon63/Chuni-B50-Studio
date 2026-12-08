@@ -1,0 +1,84 @@
+# 波 1 交接：③ 剪輯的 core 地基 + CLI（2026-12-09 00:0x）
+
+> 上一份：`HANDOFF_20261208_nicegui.md`（總方案）。這份只記波 1 做了什麼、怎麼驗、下一步。
+> 結論：① 環境零 streamlit、② core 地基與 ③ 時間軸資料操作可跑、③ 94 條測試全綠。
+
+## 1. 這一輪改了什麼
+
+### 環境（專案內，不碰系統 PATH／登錄檔）
+
+- `tools/uv/`（uv 0.13.13，sha256 已驗）＋ `tools/python/cpython-3.13.15-*`（`--no-bin`，不寫 `%USERPROFILE%\.local\bin`）。
+- `.venv` 由 uv 建，93 個套件；`requirements.txt` 已移除 streamlit／streamlit_sortables／streamlit_searchbox／flask，加入 `nicegui`（只有 app.py／app_ui 可以用）。
+- `requirements.lock.txt`：`uv pip freeze` 產出，交付裝這一份。
+- 驗證：`import streamlit` → `find_spec("streamlit") is None`；`quadrants 1.3.3` 在 3.13.15 可 import（LLVM 22.1.0）。
+
+### 刪除（照使用者指示：v2 不留 streamlit）
+
+- 帶 `import streamlit` 的 13 個舊模組（交接檔寫 12，實測 13，多出來的是 `PageUtils`，它寫在 `import shutil, streamlit as st`）：CommentEditorUI、DataUtils、fetch_settings、ImageUtils、NlePlayerComponent、NleTimelineComponent、PageUtils、PathUtils、ProgramMonitorComponent、RichTextEditorComponent、SaveChips、VersionPicker、video_crawler。
+- 搬進 core 後刪掉舊原檔：SaveState、Variables、TextRenderer、CardLibrary、SheetConstantSync、TimelineUtils。
+- 要對照舊寫法：凍結倉庫 `chu-gen\`（tag `frozen-streamlit-2026-12-08`），只讀。
+
+### core/（13 檔，零 UI 框架、零 utils import）
+
+| 檔 | 來源／內容 |
+|---|---|
+| `core/paths.py` | PathUtils 去 streamlit；`@st.cache_data` → `functools.lru_cache(路徑+版本)`；新增 `DATA_ROOT` 解析（env `CHUGEN_DATA_ROOT` → `global_config.yaml` 的 `DATA_ROOT` → 專案根）與 `enter_data_root()` |
+| `core/variables.py` | Variables 原封；刪掉沒人用的 `asset_paths = {}` 全局字典 |
+| `core/contracts.py` | `NotReady`（可回傳也可 raise）、`CoreError(code, message)`、`ProgressFn` |
+| `core/save_state.py` | SaveState 原封；import 改 core；`save_paths_for`／`iter_saves` 加顯式 `root`（順手修掉舊 `iter_saves` 收了 root 沒往下傳的 bug） |
+| `core/save_index.py` | SaveChips 的資料層（`list_saves`／`entry_for`／`latest_entry`／`load_last_save`／`remember_last_save`／`clear_last_save`）；UI 部分（session、activate、banner）刪掉，之後歸 `app_ui/state.py` |
+| `core/page_utils.py` | PageUtils 去 streamlit（原本 0 處真 st 呼叫）；import 改 core；0 處全局可變狀態 |
+| `core/sheet_constant_sync.py` | SheetConstantSync 原封（本來就只 import 標準庫） |
+| `core/text_render.py` | TextRenderer 原封（本來就零 utils／零 streamlit） |
+| `core/card_library.py` | CardLibrary import 改 core.paths |
+| `core/video_cache.py` | 從 DataUtils 抽出下載快取索引區塊（`video_clip_name`／`infer_video_source`／`describe_video_source`／`is_video_cached`／`mark_video_cached`…）；讀寫可傳顯式 `index_file` |
+| `core/ffmpeg.py` | 從 Quadrants/RenderIO 抽出 `get_ffmpeg_binary`（app_root 改走 `core.paths.APP_ROOT`） |
+| `core/music_meta.py` | 從 DataUtils 抽出 `cn_version_titles()`（路徑錨在 `DATA_ROOT`） |
+| `core/timeline_ops.py` | TimelineUtils 全搬，import 改 core；新增 `load_video_config`／`save_video_config`／`set_clip_range`；5 個依賴已刪模組的函式改成 `raise NotReady` 樁（後續 P2 遷移） |
+
+### cli.py（命令列入口，不 import UI 框架）
+
+`doctor`（Python 版本／streamlit 必須不存在／nicegui 存在／資料根／b30_datas／music_datasets／ffmpeg／存檔數）、
+`saves list`、`timeline summary|show|set|move|delete|resize|reorder|split-text`。
+`--save` 接受 `user/saveid`、純 saveid、`latest`；資料根只在命令執行期間 chdir，離開還原。
+
+### tests/
+
+- `tests/test_savestate.py`：52 條，import 改 `core.save_state`／`core.video_cache`。
+- `tests/test_timeline_ops.py`：38 條新契約測試（純 dict + tempfile，不碰網路／真實存檔）。
+- `tests/test_no_ui_imports.py`：4 條守門（AST 掃 import）：core 與 cli 禁 `streamlit`／`nicegui`／`utils`；全倉任何 .py 禁 import streamlit；requirements 禁 streamlit 依賴。
+- `tests/audit_real_saves.py`：手動稽核腳本，import 改 core。
+
+## 2. 怎麼驗（照抄即可）
+
+```powershell
+cd D:\chu-gen-v2
+$env:PYTHONIOENCODING='utf-8'
+.venv\Scripts\python.exe -m unittest discover tests        # Ran 94 tests … OK
+.venv\Scripts\python.exe cli.py doctor                      # exit 0，streamlit_absent=true
+.venv\Scripts\python.exe cli.py saves list
+.venv\Scripts\python.exe cli.py timeline summary --save player/20261208_193404
+# {"intro_count":1,"main_count":49,"ending_count":1,"total_seconds":510}
+```
+
+寫入類命令的驗法：把 `b30_datas/<user>/<save>/video_configs.json` 複製到
+`_tmp\cli_write_test\b30_datas\<user>\<save>\`，設 `CHUGEN_DATA_ROOT=_tmp\cli_write_test` 再跑
+`timeline resize/set/move/delete/split-text/reorder`；不要對資料根（凍結舊倉庫）做寫入。
+
+## 3. 決策與已知限制
+
+1. **過渡期的相對路徑語義不改**：`video_configs.json` 存的是 `videos\downloads\...` 相對路徑，
+   所以 cli 進場 `chdir(DATA_ROOT)`；`core.music_meta` 則錨在 `DATA_ROOT`。兩者並存是刻意的，
+   P2 統一成顯式 resolver 時一起改。後果：在專案根直接呼叫 `page_utils` 讀曲庫會找不到檔。
+2. **`set_clip_range` 只給 duration 時不重推 end**：main 段可能出現 `start/end` 與 `duration` 不一致，
+   這是規格選擇（CLI 分開給）。UI 接線時要決定「拖時間軸」以哪一組為準。
+3. **5 個 NotReady 樁**：`create_b30_template_clip`、`start_background_clip_download`、`get_background_download_jobs`、`mark_background_download_synced`、`dismiss_background_download_job`（等 P2 把 DataUtils／ImageUtils／video_crawler 的功能搬進來）。
+4. **utils/ 剩下 8 個無 streamlit 的模組**（CardJobs、FilterUtils、IntroBackground、OAuthUtils、PrepareJobs、PreviewMedia、SegmentUtils、ThemeJobs）目前沒有入口引用；P2／P4 要用時從凍結倉庫對照搬到 core。
+5. `app.py`／`app_ui/`／`web/` 都還沒建；首跑 `start.bat` 還沒寫（P6）。
+
+## 4. 下一步（波 2：預覽）
+
+- `core/preview.py`：把 ProgramMonitor 的 `compose_program_frame`／`bg_frame_rgba` 與 NlePlayer 的 payload 純資料段搬成 core，加 `cli.py timeline preview` 出一張 PNG。
+- `core/media.py`＋`app_ui/media_route.py`：FastAPI Range 路由取代 PreviewMedia 的第二端口。
+- 測試：`tests/test_preview.py`、`tests/test_media_range.py`。
+- 之後才是波 3（NiceGUI 頁面與四個元件）。

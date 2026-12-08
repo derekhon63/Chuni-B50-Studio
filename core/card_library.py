@@ -16,7 +16,13 @@ import json
 import os
 from datetime import datetime
 
-from utils.PathUtils import load_config, save_config
+from core.paths import (
+    DEFAULT_SAVE_ROOT,
+    get_user_base_dir,
+    is_save_id,
+    load_config,
+    save_config,
+)
 
 CARD_FILE = "card_library.json"
 SNAPSHOT_V1 = "b30_config_v1.json"
@@ -123,9 +129,9 @@ def cards_from_main(main_clips: list, origin_save: str) -> list:
 
 
 def list_saves(username: str) -> list:
-    from utils.PathUtils import get_user_base_dir, is_save_id
-
-    base = get_user_base_dir(username)
+    # root 顯式傳入 core.paths 的預設存檔根（b30_datas）；相對語義沿用舊版存檔格式，
+    # 由 cli 進場時 enter_data_root() 對齊資料根（core/paths.py 的既定過渡策略）。
+    base = get_user_base_dir(username, root=DEFAULT_SAVE_ROOT)
     if not os.path.isdir(base):
         return []
     found = []

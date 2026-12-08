@@ -1,11 +1,13 @@
+"""常量與枚舉的唯一來源。刻意只放不可變資料，不准保存可變的模組級狀態。
+
+舊版有一個 `asset_paths = {}` 的空字典，全倉沒有任何讀寫（2026-12-08 刪除）。
+新程式碼需要可變狀態時，走顯式參數或 core.save_state，不要往這裡塞。
 """
-常量定义模块
-"""
+
+from __future__ import annotations
 
 import os
 
-# 全局配置变量
-asset_paths = {}
 root_path = "./assets"
 font_path = f"{root_path}/fonts"
 bgclips_path = f"{root_path}/BgClips"

@@ -1,4 +1,4 @@
-"""utils/SaveState.py 的離線單元測試（標準庫 unittest，不需 pytest）。
+"""core/save_state.py 的離線單元測試（標準庫 unittest，不需 pytest）。
 
 原則：
 - 一律用 tempfile 造假存檔；不讀、不寫真實 b30_datas/ 與 videos/downloads。
@@ -6,9 +6,9 @@
   避免讀到本機 cache/video_cache_index.json。
 - global_config.yaml 用 mock 固定 DOWNLOADER，測試不隨本機設定漂移。
 
-跑法（在應用根 D:\\chu-gen）：
+跑法（在應用根，用專案自己的 .venv，環境裡沒有 streamlit）：
     $env:PYTHONIOENCODING='utf-8'
-    venv\\Scripts\\python.exe -m unittest discover tests -v
+    .venv\\Scripts\\python.exe -m unittest discover tests -v
 """
 from __future__ import annotations
 
@@ -28,8 +28,8 @@ APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
-from utils import SaveState as SS  # noqa: E402
-from utils.DataUtils import video_clip_name  # noqa: E402
+from core import save_state as SS  # noqa: E402
+from core.video_cache import video_clip_name  # noqa: E402
 
 # 固定基準時間（2026-09 左右）。全部用 os.utime 指定，不依賴執行時刻。
 BASE = 1790000000.0

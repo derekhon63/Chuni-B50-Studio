@@ -1,6 +1,15 @@
 """
 从官方主页检测日服 / 国际服当前版本，拉取 db.chunirec.net 日服全曲库，
 并结合 Google 定数表同步日服 / 国际服定数与新曲补充。
+
+core 模块（2026-12-08 由旧 `utils/SheetConstantSync.py` 搬入）：只用标准库
+（csv/io/json/os/re/unicodedata/urllib.request/datetime），不 import streamlit、
+nicegui 或 utils，因此 core 与 cli 都能直接 import 它。
+
+数据文件路径常量（SHEET_META_PATH 等）都是「相对数据根」的路径，函数也保留
+base_dir="." 参数按原样拼接；旧版靠「进场先 chdir 到数据根」成立，cli 的
+_DataRoot 会做这一步，单独调用时由调用方自己 enter_data_root。函数签名与原注释
+未改，方便和旧档对照。
 """
 
 import csv
