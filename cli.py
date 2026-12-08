@@ -357,6 +357,106 @@ def cmd_prepare_run(args) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- save
+
+
+def _read_text_arg(path: str) -> str:
+    if path == "-":
+        return sys.stdin.read()
+    with open(path, "r", encoding="utf-8") as handle:
+        return handle.read()
+
+
+def cmd_save_sources(args) -> int:
+    from core import save_ops
+
+    _emit(save_ops.list_sources())
+    return 0
+
+
+def cmd_save_parse(args) -> int:
+    from core import save_ops
+
+    records = save_ops.parse_records(args.source, _read_text_arg(args.file))
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as handle:
+            json.dump(records, handle, ensure_ascii=False, indent=2)
+    _emit({"count": len(records), "out": args.out, "records": records if not args.out else []})
+    return 0
+
+
+def cmd_save_create(args) -> int:
+    from core import save_ops
+
+    text = _read_text_arg(args.file)
+    root = os.path.abspath(args.root) if args.root else None
+    kwargs = dict(save_id=args.save_id, region=args.region, server=args.server,
+                  theme=args.theme, make_config=not args.no_config, root=root)
+    if root is None:
+        with _DataRoot():
+            result = save_ops.save_from_text(args.user, args.source, text, **kwargs)
+    else:
+        result = save_ops.save_from_text(args.user, args.source, text, **kwargs)
+    saved = f"{result.get('username')}/{result.get('save_id')}"
+    _emit({"save": saved, **{k: v for k, v in result.items() if k not in ("username", "save_id")}})
+    return 0
+
+
+def cmd_save_config(args) -> int:
+    from core import save_ops
+
+    interval = None
+    if args.start_min is not None or args.start_max is not None:
+        interval = [args.start_min if args.start_min is not None else args.start_max,
+                    args.start_max if args.start_max is not None else args.start_min]
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        result = save_ops.build_video_config(
+            entry["paths"], clip_start_interval=interval, clip_play_time=args.play_time)
+    _emit({"save": f"{entry['username']}/{entry['save_id']}", **result})
+    return 0
+
+
+# ---------------------------------------------------------------- export
+
+
+def _export_progress(*args) -> None:
+    print("[export]", *args, file=sys.stderr, flush=True)
+
+
+def cmd_export_plan(args) -> int:
+    from core import export_ops
+
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        result = export_ops.plan(entry["paths"], force=args.force)
+    _emit({"save": f"{entry['username']}/{entry['save_id']}", "plan": result})
+    return 0
+
+
+def cmd_export_run(args) -> int:
+    from core import export_ops
+
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        paths = entry["paths"]
+        what = args.export_command
+        if what == "bake":
+            result = export_ops.bake_backgrounds(
+                paths, force=args.force, on_progress=_export_progress)
+        elif what == "render":
+            result = export_ops.render_clips(
+                paths, force=args.force, limit=args.limit, threads=args.threads,
+                on_progress=_export_progress)
+        elif what == "combine":
+            result = export_ops.combine(paths, on_progress=_export_progress)
+        else:
+            result = export_ops.export_all(
+                paths, force=args.force, on_progress=_export_progress)
+    _emit({"save": f"{entry['username']}/{entry['save_id']}", "result": result})
+    return 0
+
+
 # ---------------------------------------------------------------- settings
 
 
@@ -501,6 +601,52 @@ def build_parser() -> argparse.ArgumentParser:
     saves_sub = saves.add_subparsers(dest="saves_command", required=True)
     p = saves_sub.add_parser("list", help="列出全部存檔")
     p.set_defaults(func=cmd_saves_list)
+
+    save = sub.add_parser("save", help="① 存檔：從成績資料建一份新存檔")
+    ssub2 = save.add_subparsers(dest="save_command", required=True)
+    p = ssub2.add_parser("sources", help="支援的來源格式")
+    p.set_defaults(func=cmd_save_sources)
+    p = ssub2.add_parser("parse", help="只解析成績文字，不建檔")
+    p.add_argument("--source", choices=("csv", "monkey"), required=True)
+    p.add_argument("--file", required=True, help="輸入檔；- 代表 stdin")
+    p.add_argument("--out", default=None, help="把解析結果寫成 JSON 檔")
+    p.set_defaults(func=cmd_save_parse)
+    p = ssub2.add_parser("create", help="建立存檔（可同時產剪輯配置）")
+    p.add_argument("--user", required=True, help="使用者名（存檔目錄名）")
+    p.add_argument("--source", choices=("csv", "monkey"), required=True)
+    p.add_argument("--file", required=True, help="輸入檔；- 代表 stdin")
+    p.add_argument("--save-id", default=None, help="指定存檔時間戳（預設現在）")
+    p.add_argument("--region", default="CN", choices=("CN", "INT", "JP"))
+    p.add_argument("--server", default="lxns", choices=("fish", "lxns", "intr", "csv"))
+    p.add_argument("--theme", default="default")
+    p.add_argument("--root", default=None, help="存檔根目錄（預設 DATA_ROOT/b30_datas）")
+    p.add_argument("--no-config", action="store_true", help="只建存檔，不產 video_configs.json")
+    p.set_defaults(func=cmd_save_create)
+    p = ssub2.add_parser("config", help="對既有存檔重產剪輯配置")
+    p.add_argument("--save", required=True, help="存檔：user/saveid 或 latest")
+    p.add_argument("--start-min", type=int, default=None)
+    p.add_argument("--start-max", type=int, default=None)
+    p.add_argument("--play-time", type=int, default=None)
+    p.set_defaults(func=cmd_save_config)
+
+    export = sub.add_parser("export", help="④ 匯出：烘焙／渲染／拼接")
+    esub = export.add_subparsers(dest="export_command", required=True)
+    for name, help_text in (("plan", "渲染待辦與目前階段（唯讀）"),
+                            ("bake", "烘焙底圖／卡片"),
+                            ("render", "逐段渲染"),
+                            ("combine", "拼接成片"),
+                            ("all", "烘焙→渲染→拼接")):
+        p = esub.add_parser(name, help=help_text)
+        p.add_argument("--save", required=True, help="存檔：user/saveid 或 latest")
+        if name in ("plan", "bake", "render", "all"):
+            p.add_argument("--force", action="store_true", help="忽略快取重做")
+        if name in ("render", "all"):
+            p.add_argument("--limit", type=int, default=None, help="只做前 N 段")
+            p.add_argument("--threads", type=int, default=4)
+        if name == "plan":
+            p.set_defaults(func=cmd_export_plan)
+        else:
+            p.set_defaults(func=cmd_export_run)
 
     timeline = sub.add_parser("timeline", help="③ 剪輯：時間軸資料操作")
     tsub = timeline.add_subparsers(dest="timeline_command", required=True)
