@@ -133,6 +133,41 @@ resize 後檔案真的落盤。
 4. 存檔切換靠頁面 select（`EditSession.select_save`），沒有獨立 HTTP 端點。
 5. `core.media.prune_cache()` 目前沒有定期呼叫（生成物只增不減，功能不受影響）。
 
+## 7. 波次① 收口 ＋ 階段② 接入 CLI（2026-12-09 01:3x）
+
+### 清理（使用者四條審計漏洞）
+
+- `utils/` 目錄已整個消失（最後的 `SegmentUtils.py` 搬成 `core/render_cpu.py`，26 處 import 改 core.*）。
+- `_tmp/legacy_src/` 已刪；`tests/test_no_ui_imports.py` 的 `SKIP_DIRS` 取消 `_tmp` 豁免。
+- C2／C3 各自單獨 commit（`4d1c524`／`37cb49c`），沒有混波。
+- `core/render_gpu/` 收口：`QuadRenderer` 等對 `core.render_cpu` 的延遲 import 已可解析；
+  `tests/test_render_package.py` 用「乾淨子進程逐一 import」釘住，不留導入必崩的碼。
+- 重複小函式合併到 `core/image_common.py`：`save_png_atomic`、`file_stamp_ns`／`file_stamp_unix`
+  （兩種格式刻意分開，避免快取／render_manifest 失效）、`board_has_transparency`、`rgb_to_hex`。
+- 順手修：`core/crawler.load_credential` 損壞憑證刪不掉（Windows 檔案鎖）；`core/oauth_utils` 令牌目錄
+  從 cwd 相對改成 `APP_ROOT/cred_datas`；OAuth 登入流程（瀏覽器跳轉／callback server）移出 core。
+- 全量測試：330 條綠。
+
+### 階段②（② 準備）接入 CLI
+
+- `core/prepare_ops.py`：`load_songs`／`plan`／`run_cards`／`run_videos`／`prepare_all`；
+  進度寫 `save_manifest.run`，`end_run` 後摘要進 `last_run`；失敗先收尾再拋。
+- `cli.py prepare plan|cards|videos|all`：`--save`／`--limit`／`--force`／`--dry-run`；
+  進度印 stderr、結果 JSON 印 stdout。
+- 實測（`CHUGEN_DATA_ROOT=_data` 的真實存檔副本）：
+  `prepare plan --save latest` → 49 首、stage=edited、cards to_generate=49；
+  `prepare cards --limit 2 --force` → 真的出圖（`Best_1.png`/`Best_2.png` 500KB+），
+  manifest `last_run={kind:cards,total:2,ok:2}`；凍結舊倉庫的檔案 mtime 未變。
+- 全量測試：339 條綠。
+
+### 還沒做
+
+1. ④ 匯出：`core/export_ops.py`（render_cpu／render_gpu 編排）＋ `cli.py export`。
+2. ① 存檔：`core/save_ops.py`（建存檔／讀 CSV／寫 b30_config）＋ `cli.py save`。
+3. ⑤ 設定：`core/settings_ops.py`（抓取設定、版本選擇、主題）＋ `cli.py settings`。
+4. NiceGUI 前端皮：導覽、①存檔頁、②準備頁、④匯出頁、⑤設定頁（等 core 全接完才動）。
+5. `app_ui/` 結構紅線（禁檔案 I/O／業務迴圈、回呼 ≤30 行）尚未加守門測試。
+
 ## 6. 下一步
 
 - `core/preview.py`：把 ProgramMonitor 的 `compose_program_frame`／`bg_frame_rgba` 與 NlePlayer 的 payload 純資料段搬成 core，加 `cli.py timeline preview` 出一張 PNG。
