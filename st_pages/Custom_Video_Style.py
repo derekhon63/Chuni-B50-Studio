@@ -3,6 +3,7 @@ import os, shutil, time
 from utils.PathUtils import *
 from utils.ImageUtils import generate_single_image
 from utils.Variables import root_path, bgclips_path, audios_path, image_root_path, thumbnails_dir
+from utils import IntroBackground
 
 # 页面标题
 st.set_page_config(
@@ -341,7 +342,7 @@ if _caps:
             f"- **成绩图会画**：{_caps_text(_caps, 'draw')}\n"
             f"- **本页可改**：{_caps_text(_caps, 'edit')}\n"
             f"- **不支援**：{_caps_text(_caps, 'no')}\n"
-            f"- **背景视频 / 背景音乐**：所有模板共用的全域素材，右栏随时能改"
+            f"- **背景素材 / 背景音乐**：背景（底图）与 bg.mp4 是同一层，可上传图片或视频，右栏随时能改"
         )
 else:
     st.caption(f"{_caps_theme or '这个'} 模板没有在 assets/themes/ 里宣告能力，暂无说明。")
@@ -651,162 +652,112 @@ if os.path.exists(custom_dir):
             tab_video, tab_audio = st.tabs(["背景视频", "背景音乐"])
             # 添加悬停效果CSS（和上面共用）
             with tab_video:
-                # mmj 的片头背景是「背景图片」（Base/intro/mmj/Background.png），不是默认的 bg.mp4。
-                # 先显示/允许替换这张图，再往下才是全片共用的背景视频。
-                if themes in ("mmj", "custom_mmj"):
-                    _mmj_bg_dir = os.path.join(image_root_path, "Base/intro", "mmj")
-                    _mmj_bg_path = os.path.join(_mmj_bg_dir, "Background.png")
-                    _mmj_bg_bak = os.path.join(_mmj_bg_dir, "Background_bak.png")
-                    st.info("mmj 的**底图**是这张舞台图（不是默认的 bg.mp4）；成绩板透明处透出的就是它。", icon="ℹ️")
-                    if os.path.exists(_mmj_bg_path):
-                        st.image(_mmj_bg_path, caption="底图预览窗（mmj）", width=520)
-                        st.caption(f"当前底图：Background.png ({os.path.getsize(_mmj_bg_path) / 1024 / 1024:.2f} MB)")
-                    else:
-                        st.warning("未找到 Background.png（mmj 片头背景图）。", icon="⚠️")
-                    _mmj_bg_new = st.file_uploader(
-                        "上传新的底图（.png，替换 mmj 舞台底图）",
-                        type=["png"], key="mmj_bg_img_upload",
-                        help="替换 assets/images/Base/intro/mmj/Background.png；原图会备份成 Background_bak.png",
-                    )
-                    if _mmj_bg_new is not None:
-                        if st.button("确认替换底图", type="primary", key="mmj_bg_img_confirm", width="stretch"):
-                            try:
-                                if os.path.exists(_mmj_bg_path) and not os.path.exists(_mmj_bg_bak):
-                                    shutil.copy2(_mmj_bg_path, _mmj_bg_bak)
-                                with open(_mmj_bg_path, "wb") as _mmj_f:
-                                    _mmj_f.write(_mmj_bg_new.getbuffer())
-                                # 背景影片是從這張圖快取出來的，換圖就清掉讓它重生
-                                _cached_intro_bg = os.path.join(bgclips_path, "bg_intro_mmj.mp4")
-                                if os.path.exists(_cached_intro_bg):
-                                    os.remove(_cached_intro_bg)
-                                st.success("已更新 mmj 底图；底图影片快取已清除，出片时会依新图重生。", icon="✅")
-                                st.rerun()
-                            except Exception as _mmj_exc:
-                                st.error(f"替换失败：{_mmj_exc}", icon="❌")
-                    st.divider()
-                    st.caption("以下是全片共用的背景视频 bg.mp4（没有专属底图的模板用）：")
+                # 底圖與 bg.mp4 在出片時是同一層（都鋪在成績板下方），差別只在優先序：
+                # 模板有自己的背景就用它，沒有才退回全片共用的 bg.mp4。
+                # 所以這裡只留一個「背景素材」區，上傳同時收圖片與影片。
+                _bg_kind = IntroBackground.theme_bg_kind(themes)
+                _own_vid = IntroBackground.intro_bg_video(themes)
+                _own_img = IntroBackground.intro_bg_still(themes)
+                _shared_vid_path = os.path.join(bgclips_path, "bg.mp4") if bgclips_path else ""
+                _has_shared = bool(_shared_vid_path) and os.path.exists(_shared_vid_path)
+                _bg_paths = IntroBackground._bg_paths(themes)
+                _has_vid_bak = bool(_bg_paths.get("vid_bak")) and os.path.exists(_bg_paths["vid_bak"])
+                _has_img_bak = bool(_bg_paths.get("img_bak")) and os.path.exists(_bg_paths["img_bak"])
 
-                st.info("上传视频背景素材（.mp4，分辨率推荐 1080p）", icon="ℹ️")
+                st.info("上传背景素材（图片 .png / .jpg 或视频 .mp4，分辨率推荐 1920 × 1080）", icon="ℹ️")
                 st.warning("请不要上传过长过大的文件（> 1min | > 10MB），否则会导致生成时因内存不足直接失败", icon="⚠️")
-                
+
                 # 初始化状态
-                if "video_upload_info" not in st.session_state:
-                    st.session_state.video_upload_info = None
-                
-                # 检查备份文件是否存在
-                # 取不到目录时给空串而不是 None：下游一律是 `if x and os.path.exists(x)`
-                # 这种真值判断，"" 与 None 同为假值，行为不变，但类型收成 str
-                # （实测这一处消掉 10 条静态报错）。
-                video_bak_path = os.path.join(bgclips_path, "bg_bak.mp4") if bgclips_path else ""
-                has_video_backup = os.path.exists(video_bak_path) if video_bak_path else False
-                
+                if "bg_asset_upload_info" not in st.session_state:
+                    st.session_state.bg_asset_upload_info = None
 
-                
-                # 显示当前视频信息（始终显示）
-                current_video_path = os.path.join(bgclips_path, "bg.mp4") if bgclips_path else ""
-
-                # 显示背景视频的预览窗口：优先播当前使用的 bg.mp4（含替换后的版本），
-                # 文件缺失时回退原始备份，两者都没有则提示而不是渲染空播放器
-                if current_video_path and os.path.exists(current_video_path):
-                    st.video(current_video_path, format="video/mp4", start_time=0, width=520)
-                    st.caption("背景视频预览窗", text_alignment="center")
-                elif has_video_backup:
-                    st.video(video_bak_path, format="video/mp4", start_time=0, width=520)
-                    st.caption("背景视频预览窗（当前 bg.mp4 缺失，预览的是原始备份）", text_alignment="center")
+                # 預覽：本模板背景影片 → 本模板背景圖 → 全片共用 bg.mp4
+                if _bg_kind == "video":
+                    st.video(_own_vid, format="video/mp4", start_time=0, width=520)
+                    st.caption("背景预览窗（本模板背景视频）", text_alignment="center")
+                    st.caption(f"当前背景：Background.mp4 ({os.path.getsize(_own_vid) / 1024 / 1024:.2f} MB)")
+                elif _bg_kind == "image":
+                    st.image(_own_img, width=520, caption="背景预览窗（本模板背景图）")
+                    st.caption(f"当前背景：Background.png ({os.path.getsize(_own_img) / 1024 / 1024:.2f} MB)")
+                elif _has_shared:
+                    st.video(_shared_vid_path, format="video/mp4", start_time=0, width=520)
+                    st.caption("背景预览窗（本模板未设背景，当前用全片共用 bg.mp4）", text_alignment="center")
+                    st.caption(f"当前背景：bg.mp4 ({os.path.getsize(_shared_vid_path) / 1024 / 1024:.2f} MB)")
                 else:
-                    st.warning("未找到背景视频素材（bg.mp4 与备份均不存在），已跳过预览。", icon="⚠️")
-                if current_video_path and os.path.exists(current_video_path):
-                    bginfo_col1, bginfo_col2 = st.columns(2)
-                    with bginfo_col1:
-                        file_size = os.path.getsize(current_video_path) / (1024 * 1024)  # MB
-                        st.caption(f"当前视频：bg.mp4 ({file_size:.2f} MB)")
-                    
-                    with bginfo_col2:
-                        # 显示备份文件信息（如果有）
-                        if has_video_backup:
-                            bak_size = os.path.getsize(video_bak_path) / (1024 * 1024)  # MB
-                            st.caption(f"原始备份：bg_bak.mp4 ({bak_size:.2f} MB)", help="如果自动还原失败，请手动复制 bg_bak.mp4 修改为 bg.mp4 还原")
-                
+                    st.warning("未找到背景素材（本模板与全片共用背景都不存在），已跳过预览。", icon="⚠️")
+
+                if _has_vid_bak:
+                    st.caption(f"原始备份：Background_bak.mp4 ({os.path.getsize(_bg_paths['vid_bak']) / 1024 / 1024:.2f} MB)",
+                               help="还原失败时手动把 Background_bak.mp4 改回 Background.mp4 即可")
+                elif _has_img_bak:
+                    st.caption(f"原始备份：Background_bak.png ({os.path.getsize(_bg_paths['img_bak']) / 1024 / 1024:.2f} MB)",
+                               help="还原失败时手动把 Background_bak.png 改回 Background.png 即可")
+
                 # 如果已经有上传信息，显示上传状态
-                if st.session_state.video_upload_info:
+                if st.session_state.bg_asset_upload_info:
                     bg_col1, bg_col2, bg_col3 = st.columns([1, .5, .5], vertical_alignment="center")
                     with bg_col1:
-                        st.success(f"✅ 视频已更新为：{st.session_state.video_upload_info['name']}")
+                        st.success(f"✅ 背景已更新为：{st.session_state.bg_asset_upload_info['name']}")
                     with bg_col2:
-                        if st.button("上传新视频", key="upload_new_video", width='stretch'):
-                            st.session_state.video_upload_info = None
+                        if st.button("上传新素材", key="upload_new_bg_asset", width='stretch'):
+                            st.session_state.bg_asset_upload_info = None
                             # 清掉上传控件残留的旧文件，避免弹回旧确认卡
-                            st.session_state.pop("bg_video_uploader", None)
+                            st.session_state.pop("bg_asset_uploader", None)
                             st.rerun()
                     with bg_col3:
-                        # 只有存在备份文件时才显示还原按钮
-                        if has_video_backup:
-                            if st.button("还原背景素材", key="restore_video", width='stretch'):
-                                try:
-                                    # 还原操作：用备份文件替换当前文件
-                                    if current_video_path:
-                                        # 删除当前文件
-                                        if os.path.exists(current_video_path):
-                                            os.remove(current_video_path)
-                                        # 复制备份文件
-                                        shutil.copy2(video_bak_path, current_video_path)
-                                        st.toast("✅ 视频已还原为原始素材！", icon="✅")
-                                        st.session_state.video_upload_info = None
-                                        st.session_state.pop("bg_video_uploader", None)
-                                        st.rerun()
-                                except Exception as e:
-                                    st.error(f"还原失败：{str(e)}", icon="❌")
+                        if _has_vid_bak or _has_img_bak:
+                            if st.button("还原背景素材", key="restore_bg_asset", width='stretch'):
+                                _res = IntroBackground.restore_theme_background(themes)
+                                if _res.get("ok"):
+                                    st.toast(f"✅ {_res.get('message')}", icon="✅")
+                                    st.session_state.bg_asset_upload_info = None
+                                    st.session_state.pop("bg_asset_uploader", None)
+                                    st.rerun()
+                                else:
+                                    st.error(_res.get("message") or "还原失败", icon="❌")
                         else:
-                            st.button("还原背景素材", key="restore_video_disabled",
-                                    width='stretch', disabled=True, 
+                            st.button("还原背景素材", key="restore_bg_asset_disabled",
+                                    width='stretch', disabled=True,
                                     help="没有找到原始备份文件")
                 else:
-                    # 显示文件上传器（背景視頻是所有模板共用的全域素材，不再限制「自定义」模式）
-                    video_file = st.file_uploader(
-                        "选择视频文件",
-                        type="mp4",
-                        key="bg_video_uploader",
-                        help="替换 assets/BgClips/bg.mp4，所有模板共用；ra16 这类全屏底图会把它盖住，但文件仍然生效"
+                    # 背景素材是所有模板共用的概念（模板別只決定放哪個檔），不限「自定义」模式
+                    _bg_asset_file = st.file_uploader(
+                        "选择背景文件（图片或视频）",
+                        type=["png", "jpg", "jpeg", "mp4"],
+                        key="bg_asset_uploader",
+                        help="图片会存成该模板的背景图（出片时自动转成背景视频循环播放）；视频直接当背景播放。"
+                             "同一个模板只保留一种，换素材会先备份成 Background_bak.*"
                     )
-                    
+
                     # 如果选择了文件，显示文件信息和确认按钮
-                    if video_file is not None:
+                    if _bg_asset_file is not None:
                         with st.container(border=True):
                             st.write("**上传文件信息**")
                             col1, col2 = st.columns(2)
                             with col1:
-                                st.write(f"文件名：{video_file.name}")
-                                st.write(f"大小：{video_file.size / (1024 * 1024):.2f} MB")
-                            
+                                st.write(f"文件名：{_bg_asset_file.name}")
+                                st.write(f"大小：{_bg_asset_file.size / (1024 * 1024):.2f} MB")
+
                             with col2:
                                 confirm_col1, confirm_col2 = st.columns(2)
                                 with confirm_col1:
-                                    if st.button("确认替换", type="primary", key="confirm_video", width='stretch'):
-                                        if bgclips_path and current_video_path:
-                                            try:
-                                                # 备份当前文件（如果存在且没有备份）
-                                                if os.path.exists(current_video_path) and not has_video_backup:
-                                                    shutil.copy2(current_video_path, video_bak_path)
-                                                
-                                                # 保存新文件
-                                                with open(current_video_path, "wb") as f:
-                                                    f.write(video_file.getbuffer())
-                                                
-                                                # 存储上传信息
-                                                st.session_state.video_upload_info = {
-                                                    "name": video_file.name,
-                                                    "size": video_file.size
-                                                }
-                                                st.rerun()
-                                            except Exception as e:
-                                                st.error(f"替换失败：{str(e)}", icon="❌")
+                                    if st.button("确认替换", type="primary", key="confirm_bg_asset", width='stretch'):
+                                        _applied = IntroBackground.apply_theme_background(
+                                            themes, _bg_asset_file.name, _bg_asset_file.getbuffer().tobytes()
+                                        )
+                                        if _applied.get("ok"):
+                                            st.session_state.bg_asset_upload_info = {
+                                                "name": _bg_asset_file.name,
+                                                "size": _bg_asset_file.size,
+                                            }
+                                            st.rerun()
                                         else:
-                                            st.error("无法保存：未找到有效的存档路径", icon="❌")
-                                
+                                            st.error(_applied.get("message") or "替换失败", icon="❌")
+
                                 with confirm_col2:
-                                    if st.button("取消", key="cancel_video", width='stretch'):
+                                    if st.button("取消", key="cancel_bg_asset", width='stretch'):
                                         # 清除上传的文件状态
-                                        st.session_state.pop("bg_video_uploader", None)
+                                        st.session_state.pop("bg_asset_uploader", None)
                                         st.rerun()
 
             with tab_audio:
