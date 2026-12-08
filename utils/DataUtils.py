@@ -787,7 +787,14 @@ def rank_video_candidates(song, videos):
     return [(item[2], item[3], item[4]) for item in scored]
 
 def video_match_warning(flags):
-    """把命中信号翻译成需要人工确认的原因，无告警时返回 None"""
+    """把命中信号翻译成需要人工确认的原因，无告警时返回 None
+
+    曲名＋難度標籤（BASIC/ADVANCED/EXPERT/MASTER/ULTIMA）就足以認定是同一個譜面：
+    一首歌每個難度只有一張譜，標題裡的數值定數只是它當時的定數版本。定數改版後
+    影片標題往往沒跟著改（例：這首 ULTIMA 由 14 改為 14.5，標題仍寫 14），
+    所以數值不符不再當成攔阻理由，只在排序上少給分——否則每次定數調整，
+    整批舊影片都會被判成待確認。批量配源（apply_playlist_matches）本來就只認標籤。
+    """
     if 'multi_part' in flags:
         return '疑似分P合集/多曲连播，需在视频 ID 模式指定分P'
     if 'other_game' in flags:
@@ -798,8 +805,6 @@ def video_match_warning(flags):
         return '标题未出现曲名'
     if 'level_label' not in flags:
         return '标题未出现该难度标签'
-    if 'level_number' not in flags:
-        return '标题数值难度与本谱面不一致'
     return None
 
 def search_one_video(downloader, song_data):
