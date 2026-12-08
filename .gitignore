@@ -195,8 +195,6 @@ tests/**/__pycache__/
 tests/tmp/
 ffmpeg.exe
 ffprobe.exe
-start.bat
-global_config.yaml
 assets/thumbnails/
 COMMITMSG.txt
 experiments/
@@ -224,3 +222,7 @@ _tmp/
 _install.log
 *.bak
 *.tmp
+
+# 新工作區：uv 與專案內 Python（首跑自動安裝，不入庫）
+tools/
+
