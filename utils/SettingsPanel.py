@@ -1,12 +1,17 @@
 """設定面板：左側分類導覽 ＋ 右側內容（DSH 設定那種兩欄樣子）。
 
-使用者回饋（2026-12-08 晚，第二版）：
-- 「設定」不要佔流程編號；放在側欄最左下，按了就彈窗（modal）。
-- 彈窗裡像 DSH 設定：左邊一列分類、右邊是選中那類的內容。
-- 進階工具維持「一項一頁」：清單每個入口各自開一頁，不把舊頁內容塞進設定頁。
+使用者回饋（2026-12-08 晚，第三版）：
+- 「設定」不佔流程編號；放側欄最左下，按了開彈窗。
+- 彈窗左邊一列分類、右邊是選中那類的內容。
+- **進階工具要「一個工具一個頁面」**：不要在一頁裡列四個工具的清單；
+  左邊導覽直接列四個工具，各自一項、按了就進那一頁。
+
+所以左側導覽分兩組：
+  設定組（存檔／曲庫與資料／下載與來源／外觀與模板／關於）＝右側換內容；
+  進階工具組（生成成績圖／逐首搜片與校對／樣式編輯器／編輯 B50）＝各自一頁，按了直接跳。
 
 這個模組同時被兩處呼叫：
-- `st_app.py` 側欄底部的「⚙ 設定」按鈕 → `settings_dialog()`（彈窗）
+- `st_app.py` 側欄左下「⚙ 設定」按鈕 → `settings_dialog()`（彈窗）
 - `st_pages/0_homepage.py` → `render_settings_panel()`（直接開頁面的備援／深連結）
 
 只組裝現成模組，不重寫業務邏輯：抓取設定用 utils/fetch_settings.py、模板能力用
@@ -25,51 +30,90 @@ from utils.SheetConstantSync import read_sheet_sync_meta, sync_constants_from_sh
 
 APP_VERSION = "v1.2.6b"
 
-# 左側分類清單。順序＝顯示順序；每一項對應下面一個 render_*。
-SECTIONS = [
-    "📦　存檔",
-    "🗂️　曲庫與資料",
-    "⬇️　下載與來源",
-    "🎨　外觀與模板",
-    "🧰　進階工具",
-    "ℹ️　關於",
+# 設定組：選了 → 右側換內容（不換頁）
+CATEGORIES = [
+    ("save", "📦　存檔"),
+    ("library", "🗂️　曲庫與資料"),
+    ("download", "⬇️　下載與來源"),
+    ("theme", "🎨　外觀與模板"),
+    ("about", "ℹ️　關於"),
 ]
 
-# 把 Streamlit 的 radio 改造成左側導覽列：整列可點、選中那列淡底＋粗體、不顯示圓圈。
-# 只作用在 key="settings_nav" 這個容器內（Streamlit 會給容器加 .st-key-settings_nav），
-# 不會影響頁面其他地方的 radio。
+# 進階工具組：一個工具一個頁面，選了 → 直接進那一頁（不在設定頁裡展開）
+TOOLS = [
+    ("🧰　生成成績圖",
+     "st_pages/Generate_Pic_Resources.py",
+     "單獨重畫某一版成績板、看逐首原始資料表、改定數版本對比"),
+    ("🎞️　逐首搜片與校對",
+     "st_pages/3_Confirm_Videos.py",
+     "自動搜片沒對上時，逐首手動換來源、貼影片連結、指定分 P"),
+    ("🎨　樣式編輯器",
+     "st_pages/Custom_Video_Style.py",
+     "改模板座標、顏色、字級，或把目前樣式套用到全部曲目"),
+    ("📊　編輯 B50 數據",
+     "st_pages/Make_Custom_Save.py",
+     "手動修正 Best 50 分數、補加 PickUp 曲目後重建卡片"),
+]
+
+# 左側導覽：把 Streamlit 的按鈕與 page_link 都改成「一整列可點」的選單樣式。
+# 只作用在 key="settings_nav" 這個容器內（Streamlit 會給容器加 .st-key-settings_nav）。
 NAV_CSS = """
 <style>
-.st-key-settings_nav div[data-testid="stRadioGroup"] { gap: 2px; }
-.st-key-settings_nav label[data-testid="stRadioOption"] {
-    width: 100%;
+.st-key-settings_nav .nav-group {
+    font-size: 0.76rem;
+    color: #6b7280;
+    letter-spacing: 0.06em;
+    margin: 10px 0 4px 10px;
+}
+.st-key-settings_nav .nav-group:first-child { margin-top: 0; }
+/* 分類按鈕：看起來像清單的一列，不像按鈕 */
+.st-key-settings_nav div[data-testid="stButton"] { margin: 0 0 2px 0; }
+.st-key-settings_nav button {
+    justify-content: flex-start !important;
+    text-align: left;
+    background: transparent;
+    border: none;
+    box-shadow: none;
     padding: 9px 12px;
     border-radius: 8px;
-    transition: background 120ms ease-in-out;
+    color: inherit;
+    font-weight: 400;
+    min-height: 0;
 }
-.st-key-settings_nav label[data-testid="stRadioOption"] p {
-    font-size: 0.95rem;
-    line-height: 1.35;
+/* 按鈕內層（圖示＋文字）也要靠左，否則 Streamlit 會把整組置中 */
+.st-key-settings_nav button > div,
+.st-key-settings_nav button div[data-testid="stMarkdownContainer"] {
+    justify-content: flex-start !important;
+    text-align: left;
 }
-/* 隱藏原本的圓圈（只留文字，像 App 的設定選單） */
-.st-key-settings_nav label[data-testid="stRadioOption"] > div > div:first-child {
-    display: none;
-}
-.st-key-settings_nav label[data-testid="stRadioOption"]:hover {
+.st-key-settings_nav button:hover {
     background: rgba(49, 51, 63, 0.06);
+    border: none;
+    color: inherit;
 }
-.st-key-settings_nav label[data-testid="stRadioOption"][data-selected="true"] {
+.st-key-settings_nav button[kind="primary"] {
     background: rgba(49, 51, 63, 0.09);
-}
-.st-key-settings_nav label[data-testid="stRadioOption"][data-selected="true"] p {
+    color: inherit;
     font-weight: 600;
 }
-.st-key-settings_nav div[data-testid="stWidgetLabel"] { display: none; }
-/* 彈窗裡空間有限：卡片標題縮一级、減少垂直留白 */
-[data-testid="stDialog"] .settings-body h4 { margin-top: 0; font-size: 1.05rem; }
-[data-testid="stDialog"] .settings-body div[data-testid="stVerticalBlockBorderWrapper"] {
-    padding: 0.35rem 0.15rem;
+.st-key-settings_nav button p { font-size: 0.95rem; line-height: 1.35; }
+/* 進階工具：page_link 也長成同一種列，按了直接進那一頁 */
+.st-key-settings_nav div[data-testid="stPageLink"] { margin: 0 0 2px 0; }
+.st-key-settings_nav div[data-testid="stPageLink"] a {
+    display: flex;
+    justify-content: flex-start;
+    padding: 9px 12px;
+    border-radius: 8px;
+    width: 100%;
+    color: inherit;
+    text-decoration: none;
 }
+.st-key-settings_nav div[data-testid="stPageLink"] a:hover {
+    background: rgba(49, 51, 63, 0.06);
+}
+.st-key-settings_nav div[data-testid="stPageLink"] a p { font-size: 0.95rem; }
+/* 彈窗裡空間有限：卡片標題縮一級 */
+[data-testid="stDialog"] .settings-body h4 { margin-top: 0; font-size: 1.05rem; }
 </style>
 """
 
@@ -84,19 +128,6 @@ def _card(title: str, desc: str = ""):
         if desc:
             st.caption(desc)
     return box
-
-
-def _tool_row(title: str, desc: str, page: str, label: str):
-    """進階工具的一列：左邊標題＋說明，右邊一個入口（各自一頁）。
-
-    label 一列一個：四個入口若都叫「打開」，螢幕閱讀器與自動化都分不出誰是誰。
-    """
-    col_text, col_open = st.columns([1, 0.26], vertical_alignment="center")
-    with col_text:
-        st.markdown(f"**{title}**")
-        st.caption(desc)
-    with col_open:
-        st.page_link(page, label=label, icon=":material/arrow_forward:", help=desc)
 
 
 def _entry_state():
@@ -233,7 +264,7 @@ def render_theme():
 
     box = _card("外觀與模板",
                 "成績板模板（mmj／ra16／default／init／自訂）決定畫面配色與版位。"
-                "換模板在「② 準備」頁做；要調座標、顏色、字級才進樣式編輯器。")
+                "換模板在「② 準備」頁做；要調座標、顏色、字級用左側「進階工具 → 樣式編輯器」。")
     with box:
         if not entry:
             st.caption("先選一份存檔，這裡才會顯示目前的模板與可改範圍。")
@@ -246,31 +277,6 @@ def render_theme():
                     st.markdown("- " + line)
             else:
                 st.caption("這個模板沒有宣告能力表（舊模板或自訂模板），能力以樣式編輯器實際畫面為準。")
-        if entry:
-            st.page_link("st_pages/Custom_Video_Style.py", label="打開樣式編輯器",
-                         icon=":material/palette:")
-
-
-def render_tools():
-    box = _card("進階工具",
-                "從前掛在側欄「進階（舊頁仍可用）」的四個舊頁，現在收在這裡；"
-                "每一項各自一頁，按右邊進去。日常出片不需要它們，只在要人工介入時用。")
-    with box:
-        _tool_row("生成成績圖 / 查看數據（舊 Step 2）",
-                  "單獨重畫某一版成績板、看逐首原始資料表、改定數版本對比。",
-                  "st_pages/Generate_Pic_Resources.py", label="生成成績圖")
-        st.divider()
-        _tool_row("逐首搜片與校對（舊 Step 3）",
-                  "自動搜片沒對上時，逐首手動換來源、貼影片連結、指定分 P。",
-                  "st_pages/3_Confirm_Videos.py", label="逐首校對")
-        st.divider()
-        _tool_row("樣式編輯器",
-                  "改模板座標、顏色、字級，或把目前樣式套用到全部曲目。",
-                  "st_pages/Custom_Video_Style.py", label="樣式編輯器")
-        st.divider()
-        _tool_row("編輯 B50 數據",
-                  "手動修正 Best 50 分數、補加 PickUp 曲目後重建卡片。",
-                  "st_pages/Make_Custom_Save.py", label="編輯 B50")
 
 
 def render_about():
@@ -294,6 +300,24 @@ def render_about():
 
 
 # ---------------------------------------------------------------- 面板本體
+
+def _render_nav():
+    """左側導覽：設定組（換右側內容）＋進階工具組（各自一頁）。回傳選中的分類 key。"""
+    with st.container(key="settings_nav"):
+        st.markdown('<div class="nav-group">設定</div>', unsafe_allow_html=True)
+        for key, label in CATEGORIES:
+            active = st.session_state.get("settings_section", "save") == key
+            if st.button(label, key=f"settings_nav_{key}", width="stretch",
+                         type="primary" if active else "secondary"):
+                st.session_state.settings_section = key
+
+        st.markdown('<div class="nav-group">進階工具</div>', unsafe_allow_html=True)
+        for label, page, help_text in TOOLS:
+            # page_link 在彈窗（fragment）裡可直接導航；switch_page 在 fragment 內有限制，不用它
+            st.page_link(page, label=label, help=help_text, width="stretch")
+
+    return st.session_state.get("settings_section", "save")
+
 
 def render_settings_panel(*, in_dialog: bool = False):
     """畫出整塊設定面板。頁面與彈窗共用同一份，避免兩邊長歪。"""
@@ -321,24 +345,20 @@ def render_settings_panel(*, in_dialog: bool = False):
 
     nav_col, body_col = st.columns([1, 2.9], gap="large")
     with nav_col:
-        with st.container(key="settings_nav"):
-            section = st.radio("分類", SECTIONS, label_visibility="collapsed",
-                               key="settings_section")
+        section = _render_nav()
 
     with body_col:
         st.markdown('<div class="settings-body"></div>', unsafe_allow_html=True)
-        if section == SECTIONS[0]:
-            render_save()
-        elif section == SECTIONS[1]:
+        if section == "library":
             render_library(music_state, library)
-        elif section == SECTIONS[2]:
+        elif section == "download":
             render_download()
-        elif section == SECTIONS[3]:
+        elif section == "theme":
             render_theme()
-        elif section == SECTIONS[4]:
-            render_tools()
-        else:
+        elif section == "about":
             render_about()
+        else:
+            render_save()
 
     if music_state["running"]:
         # 曲庫更新是背景執行緒：用 fragment 定期重跑一次，完成後換成正常狀態

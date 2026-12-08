@@ -103,46 +103,36 @@ class PageRegistryTest(unittest.TestCase):
 
 
 class SettingsEntriesTest(unittest.TestCase):
-    """設定面板：四個進階工具入口都要指到那四個隱藏頁，且各有不同 label。"""
+    """設定面板：進階工具是「一個工具一個頁面」——左側導覽各自一項、直接連到那一頁，
+    不在設定頁裡展開成一張清單。"""
 
     @classmethod
     def setUpClass(cls):
         cls.tree = _tree(SETTINGS)
-        cls.links = []
-        for node in ast.walk(cls.tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            attr = func.attr if isinstance(func, ast.Attribute) else (
-                func.id if isinstance(func, ast.Name) else None)
-            if attr == "page_link":
-                path = _first_string_arg(node)
-            elif attr == "_tool_row":
-                # 進階工具那四列是 _tool_row(title, desc, page, label=...)：page 是第 3 個位置參數
-                path = None
-                if len(node.args) >= 3 and isinstance(node.args[2], ast.Constant):
-                    path = node.args[2].value
-            else:
-                continue
-            label = _keyword(node, "label")
-            label = label.value if isinstance(label, ast.Constant) else None
-            cls.links.append((path, label))
+        cls.consts = [node.value for node in ast.walk(cls.tree)
+                      if isinstance(node, ast.Constant) and isinstance(node.value, str)]
+        cls.source = SETTINGS.read_text(encoding="utf-8")
 
-    def test_hidden_pages_linked_from_settings(self):
-        linked = {path for path, _ in self.links if path}
-        expected = {
-            "st_pages/Generate_Pic_Resources.py",
-            "st_pages/3_Confirm_Videos.py",
-            "st_pages/Custom_Video_Style.py",
-            "st_pages/Make_Custom_Save.py",
-        }
-        self.assertTrue(expected.issubset(linked),
-                        f"設定頁少了入口：{sorted(expected - linked)}")
+    def test_hidden_pages_linked_from_panel(self):
+        for path in ("st_pages/Generate_Pic_Resources.py",
+                     "st_pages/3_Confirm_Videos.py",
+                     "st_pages/Custom_Video_Style.py",
+                     "st_pages/Make_Custom_Save.py"):
+            self.assertIn(path, self.consts, f"設定面板少了這個工具頁：{path}")
 
-    def test_tool_labels_are_unique(self):
-        labels = [label for _, label in self.links if label]
-        dup = sorted({lab for lab in labels if labels.count(lab) > 1})
-        self.assertEqual(dup, [], f"入口 label 重複，使用者分不出誰是誰：{dup}")
+    def test_tools_are_one_per_page_not_one_list(self):
+        # 「一個工具一個頁面」：不再是 render_tools() 把四個工具列在同一頁
+        self.assertNotIn("def render_tools", self.source,
+                         "又回到「一頁列四個工具」了；使用者要求一個工具一個頁面")
+
+    def test_tool_entries_are_page_links(self):
+        # 工具要能直接導航（page_link），而且每個工具各自一個選單項
+        self.assertIn("st.page_link(page", self.source,
+                      "進階工具沒有用 page_link 直連各自頁面")
+        for label in ("🧰　生成成績圖", "🎞️　逐首搜片與校對",
+                      "🎨　樣式編輯器", "📊　編輯 B50 數據"):
+            self.assertEqual(self.consts.count(label), 1,
+                             f"工具選單項重複或缺失：{label}")
 
 
 class SettingsEntryWiringTest(unittest.TestCase):
