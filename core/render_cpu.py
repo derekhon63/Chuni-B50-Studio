@@ -268,7 +268,7 @@ def measure_audio_gain_db(audio_path: Optional[str], start: float = 0,
     """
     if not audio_path or not os.path.exists(audio_path):
         return None
-    from core.render_gpu.RenderIO import _measure_audio_rms
+    from core.ffmpeg import _measure_audio_rms
     rms_db = _measure_audio_rms(audio_path, start, duration)
     if rms_db == -20.0:            # 探测失败的兜底值：宁可不均衡也别把整段推爆
         return None
@@ -288,7 +288,7 @@ def get_bg_duration(bg_video_path: str) -> float:
         return cached
     duration = 0.0
     try:
-        from core.render_gpu.RenderIO import get_ffmpeg_binary
+        from core.ffmpeg import get_ffmpeg_binary
         result = subprocess.run(
             [get_ffmpeg_binary('ffprobe'), '-v', 'error', '-show_entries',
              'format=duration', '-of', 'csv=p=0', bg_video_path],
@@ -448,13 +448,13 @@ class VideoGenerator:
     def _build_encoding_args(self) -> List[str]:
         """构建编码参数。
 
-        判据只有 RenderIO.resolve_encoder 一份：用户点名了就以他选的品牌为准
+        判据只有 core.ffmpeg.resolve_encoder 一份：用户点名了就以他选的品牌为准
         （显卡型号只有用户自己清楚，自动探测在同机多卡时可能挑错），没点名才逐一实探
         （N/A/I），全不通才 libx264——不勾选不该等于自废加速。
         探测针对本路径实际调用的 ffmpeg 二进制，结果进程级缓存只探一次；解析结果同时
         写回 encoder_param['codec']，指纹与拼接读的就是这一个值。
         """
-        from core.render_gpu.RenderIO import resolve_encoder, encoder_tuning
+        from core.ffmpeg import resolve_encoder, encoder_tuning
         codec = resolve_encoder(self.encoder_param)
         self.encoder_name = codec
         args = ['-vcodec', codec]
@@ -562,7 +562,7 @@ class InfoSegmentGenerator(VideoGenerator):
         
         # 与编码器探测使用同一个 ffmpeg 二进制（bundled 优先）——
         # 探测结论只对执行编码的那个二进制有效
-        from core.render_gpu.RenderIO import get_ffmpeg_binary
+        from core.ffmpeg import get_ffmpeg_binary
         ffmpeg_exe = get_ffmpeg_binary('ffmpeg')
 
         # 先写 .part 再原子改名：中途被杀留下的半截文件不会被当成"已渲染"跳过
@@ -876,7 +876,7 @@ class VideoSegmentGenerator(VideoGenerator):
         base_args = self._build_base_ffmpeg_args()
         
         # 与编码器探测使用同一个 ffmpeg 二进制（bundled 优先）
-        from core.render_gpu.RenderIO import get_ffmpeg_binary
+        from core.ffmpeg import get_ffmpeg_binary
         ffmpeg_exe = get_ffmpeg_binary('ffmpeg')
 
         # 先写 .part 再原子改名：中途被杀留下的半截文件不会被当成"已渲染"跳过
@@ -1293,10 +1293,10 @@ def _run_encode(cmd: List[str]):
 
     原来这里是 `subprocess.run(check=True, capture_output=True)`——Popen 由 run() 内部私有，
     cancel_render 拿不到进程对象，**点「取消」只能等这条 ffmpeg 自己编完**（1080p 一段几十秒）。
-    改走 RenderIO 的登记通道后，取消会真的终止本次编码；被终止的片段按失败记账，
+    改走 core.ffmpeg 的登记通道后，取消会真的终止本次编码；被终止的片段按失败记账，
     下一段开头的检查点随即结束整场。
     """
-    from core.render_gpu.RenderIO import run_owned_complete
+    from core.ffmpeg import run_owned_complete
     rc, out, err = run_owned_complete(cmd)
     if rc != 0:
         raise subprocess.CalledProcessError(rc, cmd, output=out, stderr=err)
@@ -1304,11 +1304,8 @@ def _run_encode(cmd: List[str]):
 
 def _render_checkpoint():
     """渲染循环里的取消检查点；没有活动任务时什么都不做（页 6 之外调用也安全）。"""
-    try:
-        from core.render_gpu.RenderIO import render_checkpoint
-        render_checkpoint()
-    except ImportError:
-        pass
+    from core.ffmpeg import render_checkpoint
+    render_checkpoint()
 
 
 def gen_black_video(duration: float, resolution: tuple[int, int]):
@@ -1497,7 +1494,7 @@ def render_all_video_clips(
     # 编码器与帧率都在算指纹之前定下来并写回：指纹、每段的 -vcodec、拼接阶段读的是
     # 同一个 encoder_param，谁都不许再各自挑一次（以前页面写 libx264、渲染器却自己探测，
     # 账面值从来没进过 ffmpeg 命令行）。
-    from core.render_gpu.RenderIO import resolve_encoder
+    from core.ffmpeg import resolve_encoder
     resolve_encoder(encoder_param)
     global_sig = global_render_signature(encoder_param, style_config, trans_param, bake_fades)
     # 指纹与下面的 render_selected_clips 用同一个 bg 累计口径（intro→main→ending）：
@@ -1636,7 +1633,7 @@ def _probe_duration(path: str) -> Optional[float]:
     读不出既包括文件损坏，也包括"根本不是一个容器"——正是 -f concat 会静默跳过的那类输入。
     """
     try:
-        from core.render_gpu.RenderIO import get_ffmpeg_binary
+        from core.ffmpeg import get_ffmpeg_binary
         r = subprocess.run(
             [get_ffmpeg_binary('ffprobe'), '-v', 'error', '-show_entries',
              'format=duration', '-of', 'csv=p=0', path],
@@ -1650,7 +1647,7 @@ def _probe_duration(path: str) -> Optional[float]:
 def _audio_signature(path: str) -> Optional[Tuple[str, int, int]]:
     """取音频流的 (codec, 采样率, 声道数)；取不到返回 None。"""
     try:
-        from core.render_gpu.RenderIO import get_ffmpeg_binary
+        from core.ffmpeg import get_ffmpeg_binary
         r = subprocess.run(
             [get_ffmpeg_binary('ffprobe'), '-v', 'error', '-select_streams', 'a:0',
              '-show_entries', 'stream=codec_name,sample_rate,channels',
@@ -1672,7 +1669,7 @@ def _unify_audio(sorted_files: List[str], final_clips_dir: str,
     渲染收尾时会被一并清掉。必须在 concat 之前做：`-c copy` 拼接对采样率/声道数
     不一致的输入只会按第一段建轨，后续段的时间基全错（见 _build_base_ffmpeg_args）。
     """
-    from core.render_gpu.RenderIO import get_ffmpeg_binary
+    from core.ffmpeg import get_ffmpeg_binary
     tmp_dir = os.path.join(TEMP_GENERATED_DIR, 'audio_unify')
     os.makedirs(tmp_dir, exist_ok=True)
     replaced = {}
@@ -1809,7 +1806,7 @@ def combine_full_video_direct(final_clips_dir: str, username: str) -> str:
         if os.path.exists(output_path):
             print(f"[信息] 输出目录里已有 {os.path.basename(output_path)}，"
                   f"本次拼接成功后才会替换它")
-        from core.render_gpu.RenderIO import get_ffmpeg_binary
+        from core.ffmpeg import get_ffmpeg_binary
         cmd = [
             get_ffmpeg_binary('ffmpeg'), '-y',
             '-hide_banner',

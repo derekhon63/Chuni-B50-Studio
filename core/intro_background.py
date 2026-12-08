@@ -7,10 +7,10 @@
   - Background.png  靜態圖（例如 mmj 的舞台圖），出片時快取成一支可 loop 的背景影片
   - Background.mp4  直接給影片，不必轉檔，且可以動
 
-這裡是唯一入口：CPU（SegmentUtils）、GPU（QuadRenderer）、頁面預覽都經過它。
+這裡是唯一入口：CPU（render_cpu）、頁面預覽都經過它。
 
-依賴 `core.render_gpu`（QuadRenderer 的 RenderIO）：`get_ffmpeg_binary` 在函式內延遲
-import，套件尚未落地或 import 失敗時回退到 PATH 上的 ffmpeg/ffprobe，不影響本模組 import。
+依賴 `core.ffmpeg`：`get_ffmpeg_binary` 在函式內延遲 import，解析失敗時回退到 PATH 上的
+ffmpeg/ffprobe，不影響本模組 import。
 """
 
 import os
@@ -62,7 +62,7 @@ def is_video_usable(path: str) -> bool:
     if not is_artifact_valid(path):
         return False
     try:
-        from core.render_gpu.RenderIO import get_ffmpeg_binary
+        from core.ffmpeg import get_ffmpeg_binary
         probe = get_ffmpeg_binary("ffprobe")
     except Exception:
         probe = "ffprobe"
@@ -80,7 +80,7 @@ def is_video_usable(path: str) -> bool:
 
 def _ffmpeg_binary() -> str:
     try:
-        from core.render_gpu.RenderIO import get_ffmpeg_binary
+        from core.ffmpeg import get_ffmpeg_binary
         return get_ffmpeg_binary("ffmpeg")
     except Exception:
         return "ffmpeg"

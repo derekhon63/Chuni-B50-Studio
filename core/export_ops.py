@@ -4,8 +4,8 @@
 
 1. 烘焙：`core.image_utils.render_all_images`（按內容指紋跳過沒變的圖，並把 `full_image`
    路徑寫回 `video_configs.json`）。
-2. 逐段渲染：GPU 優先（`core.render_gpu.SafeRender.render_full_video_safe`，clips_only），
-   不可用或失敗自動退回 CPU（`core.render_cpu.render_all_video_clips`）。
+2. 逐段渲染：`core.render_cpu.render_all_video_clips`（淡變烘在片段內，`mode="bake"`）。
+   2026-12-09 起 `core/render_gpu/` 整包移除，GPU 合成路徑不存在了，這裡只剩這一條。
 3. 拼接成片：`core.render_cpu.combine_full_video_direct`（渲染指紋清單 → concat 流拷貝）。
 
 進度一律寫 `save_manifest.json` 的 `run` 欄位（`begin_run`／`update_run`／`end_run`），UI 只讀檔；
@@ -27,9 +27,10 @@ from core.contracts import CoreError, NotReady
 # derive／UI 看到 run.kind 就知道現在在哪一頁跑。
 RENDER_KIND = "export"
 
-# GPU 合成真正跑在顯示卡上的後端；`quadrants_cpu`／`cpu` 不算（那是 Quadrants 自己的
-# x64 後端，本機獨顯休眠時實測就是這個狀態，速度不比經典路快）。
-_GPU_BACKENDS = ("cuda", "metal", "vulkan", "amdgpu")
+# GPU 渲染路徑已於 2026-12-09 隨 `core/render_gpu/` 整包移除。`plan()` 仍回
+# `gpu_available`／`gpu_reason`／`gpu_backend` 三個欄位（cli 與 UI 清單的既有形狀），
+# 但值固定是「不可用 + 這句原因」，不再有任何探測。
+_GPU_REMOVED_REASON = "GPU 渲染路徑已移除（2026-12-09），一律走 CPU 的 FFmpeg 管線"
 
 # save_paths 裡「是路徑」的鍵（core.paths.get_data_paths 的完整回傳，+ schema.SavePaths）。
 # 只解析這幾個，避免把以後新增的非路徑欄位（例如 username）誤當路徑。
@@ -178,39 +179,13 @@ def _render_params() -> tuple[dict, dict]:
 
 
 def _gpu_state() -> dict:
-    """GPU 合成路能不能走 + 原因。**只做便宜判斷，不在呼叫執行緒初始化 GPU。**
+    """固定回「GPU 不可用」。真正的合成路徑已隨 `core/render_gpu/` 刪除。
 
-    `gpu_preflight()` 看的是「發行包裝沒裝齊」與「上一次渲染的探針結果／真實後端」；
-    `QuadAccel.is_available()` 只看同一進程裡 init 過沒有。CLI 進程初次呼叫時後者必然
-    False，所以兩者是「或」：preflight 說不行、但本進程的運行時已經活著，仍可嘗試。
-    Quadrants 有線程親和性，這裡絕不 init（真正的 init 在 SafeRender 的渲染路徑裡）。
+    保留這個形狀是為了不改 `plan()` 與 cli 的輸出契約：呼叫方讀的是
+    `{"available", "reason", "backend", "initialized"}`，這裡只是把 available 釘成 False。
     """
-    state = {"available": False, "reason": "", "backend": "", "initialized": False}
-    try:
-        from core.render_gpu import QuadAccel
-        from core.render_gpu.SafeRender import gpu_preflight
-
-        available_flag, reason = gpu_preflight()
-        initialized = bool(QuadAccel.is_available())
-        backend = str(QuadAccel.quad_backend() or "") if initialized else ""
-        available = bool(available_flag) or initialized
-        if not available and backend not in _GPU_BACKENDS:
-            backend = ""
-        if available_flag:
-            note = ""
-        elif available:
-            note = "本進程的 GPU 運行時已初始化（preflight 的探針紀錄較舊）"
-        else:
-            note = str(reason or "")
-        state.update({
-            "available": available,
-            "reason": note,
-            "backend": backend,
-            "initialized": initialized,
-        })
-    except Exception as exc:  # noqa: BLE001 - GPU 判斷壞掉一律當「不可用」，回退 CPU
-        state["reason"] = f"GPU 狀態探測失敗（按不可用處理）：{exc}"
-    return state
+    return {"available": False, "reason": _GPU_REMOVED_REASON,
+            "backend": "", "initialized": False}
 
 
 # ============================================================================
@@ -281,12 +256,11 @@ def _positions_for(configs, ordered: list) -> list:
     return sorted(positions)
 
 
-def _inspect(save_paths: dict, *, force: bool = False, threads: int = 4,
-             force_cpu: bool = False) -> dict:
+def _inspect(save_paths: dict, *, force: bool = False, threads: int = 4) -> dict:
     """唯讀：這批要渲哪些段、能不能沿用，以及渲染／拼接要用的參數。
 
-    `force_cpu=True` 表示「本次確定走 CPU 經典路」（例如 `--limit` 試渲）：
-    這時指紋要用 bake 口徑，否則會把「片段內烘淡變」的產物記成 xfade 那套簽章。
+    片段口徑固定是 `bake`（淡變烘在片段內）：GPU 的 xfade 口徑已隨渲染器一起移除，
+    舊 GPU 產物因為簽章對不上會被判 stale 而重渲一次。
     """
     from core import render_cpu
 
@@ -300,17 +274,14 @@ def _inspect(save_paths: dict, *, force: bool = False, threads: int = 4,
                        hint="回 ①② 重新生成或修好樣式配置再匯出")
     encoder_param, trans_param = _render_params()
     try:
-        from core.render_gpu.RenderIO import resolve_encoder
+        from core.ffmpeg import resolve_encoder
 
         resolve_encoder(encoder_param)
     except Exception as exc:  # noqa: BLE001 - 探測壞掉只影響指紋，不該擋住「有沒有得渲」
         print(f"[export_ops] 編碼器探測失敗，本次按現有值算指紋：{exc}")
 
     gpu = _gpu_state()
-    # 兩條路對「有沒有烘淡變」的約定不同，指紋也必須跟著分岔：
-    # CPU 經典路把淡變烘進片段內（bake），GPU 路留給拼接階段做 xfade。
-    # 用與實際會走的那條路一致的約定算指紋，plan 的 fresh/stale 才不會說謊。
-    mode = "bake" if (force_cpu or not gpu["available"]) else "xfade"
+    mode = "bake"
     global_sig = render_cpu.global_render_signature(
         encoder_param, style, trans_param, bake_fades=(mode == "bake"))
 
@@ -501,52 +472,6 @@ def _render_progress(paths: dict, total_targets: int, on_progress: Optional[Prog
     return cb
 
 
-def _render_gpu_clips(info: dict, *, on_progress: Optional[ProgressCb]):
-    """走 GPU 路（`render_full_video_safe`，clips_only）。回 `(後端名或 None, failed)`。
-
-    回 None 代表「GPU 不可用或失敗」→ 呼叫端回退 CPU。只有「已有渲染在跑」、
-    缺素材這類**回退也只會撞同一面牆**的錯誤才直接上拋。
-    """
-    from core.render_gpu.SafeRender import render_full_video_safe
-
-    paths = info["paths"]
-    total_targets = len(info["pending"])
-
-    def _cb(clip_idx, total_clips, frame, total_frames, clip_name):
-        # GPU 路的回呼是逐幀的（frame/total_frames）；這裡只在意段級進度，
-        # 逐幀的那一份留給 UI 的 RENDER_STATUS 顯示。
-        _update_run(paths, done=int(clip_idx or 0),
-                    total=int(total_clips or total_targets),
-                    message=f"渲染 {clip_name}")
-        _notify(on_progress, "render", int(clip_idx or 0),
-                int(total_clips or total_targets), f"渲染 {clip_name}")
-
-    result = render_full_video_safe(
-        info["video_config"], info["clips_dir"], info["trans_param"],
-        info["encoder_param"], info["style"], info["username"],
-        force_render=info["force"], clips_only=True,
-        progress_callback=_cb, prefer="quadrants",
-    )
-    result = result if isinstance(result, dict) else {}
-    status = str(result.get("status") or "error")
-    info_text = str(result.get("info") or "未知原因")
-    if status != "success":
-        if "已有渲染" in info_text:
-            # 併發保護：SafeRender 的渲染鎖被別人占著。此時回退 CPU 只會兩個任務
-            # 同時寫同一個片段目錄，寧可報可操作的錯誤。
-            raise CoreError("render_busy", info_text)
-        print(f"[export_ops] GPU 路徑失敗，回退 CPU：{info_text}")
-        return None, []
-    backend = str(result.get("backend") or "quadrants")
-    if backend == "segmentutils":
-        # render_full_video_safe 內部已經自己回退過一次（GPU 探針／上下文失敗）：片段是
-        # 用「不烘淡變、留給拼接階段 xfade」的口徑渲的。本機實測 gpu_preflight() 在新進程
-        # 只看得到「套件裝了」，第一次渲染就是走這條，所以這句話必須說出來、不能靜默。
-        print("[export_ops] GPU 路徑內部已回退 SegmentUtils：片段按 xfade 口徑渲染，"
-              "轉場需由拼接階段處理（本模組的 combine 是 CPU concat，不會補轉場）")
-    return backend, []
-
-
 def _render_cpu_clips(info: dict, targets: list, *, limit: Optional[int],
                       on_progress: Optional[ProgressCb]):
     """走 CPU 路（`render_all_video_clips`）。回 `(後端名, failed)`。
@@ -569,9 +494,7 @@ def _render_cpu_clips(info: dict, targets: list, *, limit: Optional[int],
     if limit is not None:
         from uuid import uuid4
 
-        from core.render_gpu.RenderIO import (clear_active_render_job,
-                                              set_active_render_job)
-        from core.render_gpu.SafeRender import RenderJob
+        from core.ffmpeg import RenderJob, clear_active_render_job, set_active_render_job
 
         job = RenderJob(uuid4().hex)
         set_active_render_job(job)
@@ -597,8 +520,8 @@ def _render_cpu_clips(info: dict, targets: list, *, limit: Optional[int],
 def _verify_targets(clips_dir: str, targets: list, failures: list) -> tuple[int, list]:
     """以磁碟事實核對本次目標：有非零位元組檔案才算成功。
 
-    渲染器的失敗清單只給「它有嘗試的段」；GPU 路根本回不了逐段失敗。所以兩條路都以
-    磁碟上的檔案為準，再把渲染器給的失敗原因（若有）接上去。
+    渲染器的失敗清單只給「它有嘗試的段」，不保證覆蓋全部目標。所以一律以磁碟上的檔案
+    為準，再把渲染器給的失敗原因（若有）接上去。
     """
     reasons = {}
     for label in failures or []:
@@ -620,17 +543,18 @@ def _verify_targets(clips_dir: str, targets: list, failures: list) -> tuple[int,
 
 def render_clips(save_paths: dict, *, force: bool = False, limit: Optional[int] = None,
                  threads: int = 4, on_progress: Optional[ProgressCb] = None) -> dict:
-    """逐段渲染：GPU 優先、不可用或失敗自動退回 CPU；進度寫 manifest 的 run。
+    """逐段渲染（CPU，`render_all_video_clips`）；進度寫 manifest 的 run。
 
     - `force`：忽略既有片段，全部重渲（`render_all_video_clips` 的 force_render）
-    - `limit`：只渲「前 N 個待渲片段」（順序 intro → main → ending）。給 `limit` 時
-      強制走 CPU 路：GPU 路沒有「渲到一半停」的機制，硬切只會留下半套產物。
+    - `limit`：只渲「前 N 個待渲片段」（順序 intro → main → ending）。用渲染器自己的
+      取消檢查點實現：第 N 段「該渲的時候」cancel，最後那段不產出、下一圈收尾整場。
       `--limit` 是冒煙／試渲用途：這次不渲的那些段不會進指紋清單，正式出片要再跑一次全量。
     - `threads`：只影響「片段新鮮度檢查」的並行度；逐段編碼本身是序列的
       （`render_all_video_clips` 內部固定 max_workers=4）。
 
     回 `{"total","ok","failed","failed_items","backend","clips_dir","mode"}`，
-    失敗一律回在 `failed_items`，不吞掉。
+    失敗一律回在 `failed_items`，不吞掉。`backend` 固定是 `cpu`：GPU 路徑已於
+    2026-12-09 移除，欄位留著是為了不改呼叫方的輸出契約。
     """
     if limit is not None:
         try:
@@ -642,7 +566,7 @@ def render_clips(save_paths: dict, *, force: bool = False, limit: Optional[int] 
 
     paths = _resolved(save_paths)
     _require_idle(paths)
-    info = _inspect(paths, force=force, threads=threads, force_cpu=(limit is not None))
+    info = _inspect(paths, force=force, threads=threads)
     clips_dir = info["clips_dir"]
     os.makedirs(clips_dir, exist_ok=True)
     pending = info["pending"]
@@ -651,27 +575,16 @@ def render_clips(save_paths: dict, *, force: bool = False, limit: Optional[int] 
         _notify(on_progress, "render", 0, 0, "沒有片段需要渲染")
         return {"total": 0, "ok": 0, "failed": 0, "failed_items": [],
                 "backend": "none", "clips_dir": clips_dir, "mode": info["mode"]}
-    if limit is not None and info["gpu"]["available"]:
-        print("[export_ops] 指定了 --limit：本次走 CPU 路徑（GPU 路沒有中途停止機制）")
+    if limit is not None:
+        print(f"[export_ops] 指定了 --limit {limit}：本場只渲前 {limit} 個待渲片段")
 
-    from core.render_gpu.SafeRender import RenderCancelled
+    from core.ffmpeg import RenderCancelled
 
     save_state.begin_run(paths, RENDER_KIND, total=len(targets))
     backend, failures = "cpu", []
     try:
-        if info["gpu"]["available"] and limit is None:
-            backend_name, failures = _render_gpu_clips(info, on_progress=on_progress)
-            if backend_name:
-                backend = backend_name
-            else:
-                # 回退沿用本次規劃的口徑（info["mode"]）：GPU 可用時規劃的是 xfade，
-                # 補渲也不烘淡變——否則同一份片段清單裡會有兩種約定互相作廢。
-                print("[export_ops] GPU 路徑不可用，回退 CPU 逐段渲染")
-                backend, failures = _render_cpu_clips(info, targets, limit=None,
-                                                      on_progress=on_progress)
-        else:
-            backend, failures = _render_cpu_clips(info, targets, limit=limit,
-                                                  on_progress=on_progress)
+        backend, failures = _render_cpu_clips(info, targets, limit=limit,
+                                              on_progress=on_progress)
     except RenderCancelled as exc:
         if limit is None:
             save_state.end_run(paths, summary={"kind": RENDER_KIND, "step": "render",
@@ -720,7 +633,7 @@ def _clip_convention(paths: dict, clips_dir: str) -> str:
         if not recorded:
             return "unknown"
         encoder_param, trans_param = _render_params()
-        from core.render_gpu.RenderIO import resolve_encoder
+        from core.ffmpeg import resolve_encoder
 
         resolve_encoder(encoder_param)
         style = preview.load_style_config(paths.get("custom_style") or "")

@@ -1,8 +1,9 @@
-"""core/export_ops.py 的契約測試：計畫計數、run 生命週期、失敗清單、GPU／CPU 分岔、limit。
+"""core/export_ops.py 的契約測試：計畫計數、run 生命週期、失敗清單、limit、拼接。
 
 不跑真的 ffmpeg／PIL：用 unittest.mock 換掉 `render_cpu.render_all_video_clips`、
-`render_cpu.combine_full_video_direct`、`SafeRender.render_full_video_safe`、
-`image_utils.render_all_images` 與 GPU 探測，只驗編排層對外承諾的東西。
+`render_cpu.combine_full_video_direct`、`image_utils.render_all_images` 與編碼器探測，
+只驗編排層對外承諾的東西。GPU 路徑已於 2026-12-09 隨 `core/render_gpu/` 刪除，
+原本那幾條「GPU 可用／失敗回退」的測試也一併下架。
 """
 from __future__ import annotations
 
@@ -120,32 +121,12 @@ def _fake_cpu_renderer(record=None, paths=None, fail_ids=()):
     return fake
 
 
-def _fake_gpu_renderer(record=None, fail=False):
-    """假的 render_full_video_safe：成功時自己把片段寫到 clips 目錄。"""
-
-    def fake(video_configs, video_output_path, trans_param, encoder_param, style_config,
-             username, force_render=False, clips_only=False, progress_callback=None,
-             prefer="quadrants"):
-        if record is not None:
-            record.append({"clips_only": clips_only, "prefer": prefer,
-                           "username": username, "force": force_render})
-        if fail:
-            return {"status": "error", "info": "GPU 探針失敗", "backend": "none"}
-        for index, (name, _config) in enumerate(_clip_pairs(video_configs)):
-            if progress_callback is not None:
-                progress_callback(index, 4, 0, 0, name)
-            _write_clip(video_output_path, name)
-        return {"status": "success", "info": "ok", "backend": "quadrants"}
-
-    return fake
-
-
 def _fake_limit_renderer(record=None):
     """模擬 render_all_video_clips 的取消語義：迴圈頂檢查取消點，被取消就整場收尾。"""
 
     def fake(resources, final_clips_dir, trans_param, encoder_param, style_config,
              force_render=False, bake_fades=True, progress=None):
-        from core.render_gpu.RenderIO import render_checkpoint
+        from core.ffmpeg import render_checkpoint
 
         if record is not None:
             record.append({"force": force_render, "bake_fades": bake_fades})
@@ -165,17 +146,16 @@ def _fake_limit_renderer(record=None):
 
 
 class _EnvMixin:
-    """把 GPU 探測與編碼器探測釘死，測試結果不受本機硬體影響。"""
+    """把編碼器探測釘死，測試結果不受本機硬體影響。
 
-    def env(self, *, gpu=False, gpu_reason="測試環境無可用 GPU", gpu_initialized=None):
+    `plan()`／`render_clips()` 會走 `core.ffmpeg.resolve_encoder` 實探（沒有顯示卡也能跑，
+    但會真的 spawn ffmpeg）。釘成 libx264 讓指紋穩定、也不拖慢測試。
+    """
+
+    def env(self):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        stack.enter_context(mock.patch("core.render_gpu.SafeRender.gpu_preflight",
-                                       return_value=(gpu, gpu_reason)))
-        stack.enter_context(mock.patch(
-            "core.render_gpu.QuadAccel.is_available",
-            return_value=gpu if gpu_initialized is None else gpu_initialized))
-        stack.enter_context(mock.patch("core.render_gpu.RenderIO.resolve_encoder",
+        stack.enter_context(mock.patch("core.ffmpeg.resolve_encoder",
                                        return_value="libx264"))
         return stack
 
@@ -189,7 +169,7 @@ class PlanTest(_EnvMixin, unittest.TestCase):
     def test_counts_theme_and_estimate(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         result = export_ops.plan(paths)
         self.assertEqual(result["clips_total"], 4)
         self.assertEqual(result["fresh"], 0)
@@ -208,7 +188,7 @@ class PlanTest(_EnvMixin, unittest.TestCase):
     def test_fresh_counts_with_shared_freshness_judgement(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         # 直接用渲染器共用的判據決定「新鮮」，避免測試重算指紋（那是 render_cpu 的契約）。
         with mock.patch("core.render_cpu.clip_is_fresh",
                         side_effect=lambda *a, **kw: not kw.get("force_render")):
@@ -254,7 +234,7 @@ class BakeTest(_EnvMixin, unittest.TestCase):
     def test_ok_counts_and_warnings(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
 
         def fake_render(video_config_file, style_path, save_paths, force_regen=False,
                         on_warning=None):
@@ -276,7 +256,7 @@ class BakeTest(_EnvMixin, unittest.TestCase):
     def test_error_messages_become_failed_list(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
 
         def fake_render(video_config_file, style_path, save_paths, force_regen=False,
                         on_warning=None):
@@ -293,7 +273,7 @@ class BakeTest(_EnvMixin, unittest.TestCase):
     def test_exception_is_wrapped_and_run_closed(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
 
         def boom(*a, **kw):
             raise RuntimeError("PIL 爆炸")
@@ -315,7 +295,7 @@ class RenderClipsTest(_EnvMixin, unittest.TestCase):
     def test_run_lifecycle_counts_and_failed_items(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         record = []
         fake = _fake_cpu_renderer(record=record, paths=paths, fail_ids={101})
         with mock.patch("core.render_cpu.render_all_video_clips", fake):
@@ -339,7 +319,7 @@ class RenderClipsTest(_EnvMixin, unittest.TestCase):
     def test_progress_callback_per_segment(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         seen = []
         with mock.patch("core.render_cpu.render_all_video_clips",
                         _fake_cpu_renderer()):
@@ -352,7 +332,7 @@ class RenderClipsTest(_EnvMixin, unittest.TestCase):
     def test_force_flag_is_passed_to_renderer(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         record = []
         with mock.patch("core.render_cpu.render_all_video_clips",
                         _fake_cpu_renderer(record=record)):
@@ -362,7 +342,7 @@ class RenderClipsTest(_EnvMixin, unittest.TestCase):
     def test_limit_renders_only_first_pending_segments(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         clips_dir = paths["output_video_dir"]
         record = []
         with mock.patch("core.render_cpu.render_all_video_clips",
@@ -377,27 +357,10 @@ class RenderClipsTest(_EnvMixin, unittest.TestCase):
         self.assertFalse(os.path.isfile(os.path.join(clips_dir, "1_101.mp4")))
         self.assertFalse(save_state.is_running(paths))
 
-    def test_limit_forces_cpu_even_when_gpu_available(self):
-        """--limit 是試渲：GPU 路沒有中途停止機制，所以一律走 CPU 且在片段內烘淡變。"""
-        paths, _config, root = _fake_save()
-        self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=True)
-        record = []
-        with mock.patch("core.render_gpu.SafeRender.render_full_video_safe",
-                        side_effect=AssertionError("--limit 時不該嘗試 GPU 路")), \
-                mock.patch("core.render_cpu.render_all_video_clips",
-                           _fake_limit_renderer(record=record)):
-            result = export_ops.render_clips(paths, limit=1)
-        self.assertEqual(result["total"], 1)
-        self.assertEqual(result["ok"], 1)
-        self.assertEqual(result["mode"], "bake")
-        self.assertEqual(result["backend"], "cpu")
-        self.assertTrue(record[0]["bake_fades"])
-
     def test_limit_larger_than_pending_renders_everything(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         with mock.patch("core.render_cpu.render_all_video_clips", _fake_limit_renderer()):
             result = export_ops.render_clips(paths, limit=9)
         self.assertEqual(result["total"], 4)
@@ -406,7 +369,7 @@ class RenderClipsTest(_EnvMixin, unittest.TestCase):
     def test_invalid_limit_is_core_error(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         with self.assertRaises(CoreError):
             export_ops.render_clips(paths, limit=0)
         with self.assertRaises(CoreError):
@@ -415,53 +378,12 @@ class RenderClipsTest(_EnvMixin, unittest.TestCase):
     def test_nothing_to_render_returns_empty_result(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         with mock.patch("core.render_cpu.clip_is_fresh", return_value=True):
             result = export_ops.render_clips(paths)
         self.assertEqual(result["total"], 0)
         self.assertEqual(result["backend"], "none")
         self.assertFalse(save_state.is_running(paths))
-
-    def test_gpu_available_takes_gpu_path(self):
-        paths, _config, root = _fake_save()
-        self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=True)
-        record = []
-        with mock.patch("core.render_gpu.SafeRender.render_full_video_safe",
-                        _fake_gpu_renderer(record=record)), \
-                mock.patch("core.render_cpu.render_all_video_clips",
-                           side_effect=AssertionError("GPU 可用時不該走 CPU 路")):
-            result = export_ops.render_clips(paths)
-        self.assertEqual(result["backend"], "quadrants")
-        self.assertEqual(result["ok"], 4)
-        self.assertEqual(result["mode"], "xfade")
-        self.assertTrue(record)
-        self.assertTrue(record[0]["clips_only"])       # 只渲片段，拼接交給 combine()
-        self.assertEqual(record[0]["prefer"], "quadrants")
-
-    def test_gpu_unavailable_falls_back_to_cpu(self):
-        paths, _config, root = _fake_save()
-        self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False, gpu_reason="沒有可用 GPU 後端")
-        with mock.patch("core.render_gpu.SafeRender.render_full_video_safe",
-                        side_effect=AssertionError("GPU 不可用時不該呼叫")), \
-                mock.patch("core.render_cpu.render_all_video_clips",
-                           _fake_cpu_renderer()):
-            result = export_ops.render_clips(paths)
-        self.assertEqual(result["backend"], "cpu")
-        self.assertEqual(result["ok"], 4)
-
-    def test_gpu_failure_falls_back_to_cpu(self):
-        paths, _config, root = _fake_save()
-        self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=True)
-        with mock.patch("core.render_gpu.SafeRender.render_full_video_safe",
-                        _fake_gpu_renderer(fail=True)), \
-                mock.patch("core.render_cpu.render_all_video_clips",
-                           _fake_cpu_renderer()):
-            result = export_ops.render_clips(paths)
-        self.assertEqual(result["backend"], "cpu")
-        self.assertEqual(result["ok"], 4)
 
 
 # ---------------------------------------------------------------------------
@@ -473,7 +395,7 @@ class CombineTest(_EnvMixin, unittest.TestCase):
     def test_output_duration_and_segments(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         clips_dir = paths["output_video_dir"]
         output = os.path.join(clips_dir, "tester_Best50.mp4")
 
@@ -495,7 +417,7 @@ class CombineTest(_EnvMixin, unittest.TestCase):
     def test_failure_becomes_core_error_and_run_closed(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         with mock.patch("core.render_cpu.combine_full_video_direct",
                         side_effect=ValueError("Error: 沒有有效的視頻片段文件！")):
             with self.assertRaises(CoreError):
@@ -507,7 +429,7 @@ class CombineTest(_EnvMixin, unittest.TestCase):
     def test_missing_clips_dir_is_not_ready(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         shutil.rmtree(paths["output_video_dir"])
         with self.assertRaises(NotReady):
             export_ops.combine(paths)
@@ -516,7 +438,7 @@ class CombineTest(_EnvMixin, unittest.TestCase):
         """GPU／SafeRender 回退路徑渲的片段（不烘淡變）用 CPU concat 拼會沒有轉場，必須講出來。"""
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         clips_dir = paths["output_video_dir"]
         output = os.path.join(clips_dir, "tester_Best50.mp4")
 
@@ -574,7 +496,7 @@ class ExportAllTest(_EnvMixin, unittest.TestCase):
     def test_steps_structure_on_success(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         self._patch_pipeline()
         result = export_ops.export_all(paths, force=True)
         self.assertTrue(result["ok"])
@@ -592,7 +514,7 @@ class ExportAllTest(_EnvMixin, unittest.TestCase):
     def test_render_failure_is_reported_and_combine_skipped(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         self._patch_pipeline(fail_ids={101})
         combine_calls = []
 
@@ -613,7 +535,7 @@ class ExportAllTest(_EnvMixin, unittest.TestCase):
     def test_bake_failure_is_recorded_but_pipeline_continues(self):
         paths, _config, root = _fake_save()
         self.addCleanup(shutil.rmtree, root, True)
-        self.env(gpu=False)
+        self.env()
         self._patch_pipeline()
 
         def failing_bake(video_config_file, style_path, save_paths, force_regen=False,
