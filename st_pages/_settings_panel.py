@@ -101,20 +101,11 @@ NAV_CSS = """
 [data-testid="stDialog"] .embedded-tool h1,
 [data-testid="stDialog"] .embedded-tool h2 { font-size: 1.15rem; margin: 0.2rem 0 0.4rem; }
 [data-testid="stDialog"] .settings-body h4 { margin-top: 0; font-size: 1.05rem; }
-/* 彈窗固定大小（使用者要求）：高度不隨內容長短／折疊狀態變，內容多就在裡面捲。
-   Streamlit 的 st.dialog 沒有 height 參數，只能對它產生的 DOM 下 CSS：
-   section[role="dialog"] 直向 flex，最後一個子節點（內容區）吃滿剩餘高度並自己滾。 */
-[data-testid="stDialog"] section[role="dialog"] {
-    height: 86vh !important;
-    max-height: 86vh !important;
-    overflow: hidden;
-}
-[data-testid="stDialog"] section[role="dialog"] > div:last-child {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
-    padding-right: 2px;
-}
+/* 兩邊各一個框（使用者要求）：左邊選單框、右邊內容框，各自固定高度、各自捲動。
+   Streamlit 的 st.container(height=..., border=True) 本身就提供固定高度＋框內捲動，
+   所以這裡不需要再對 dialog 內部 DOM 下手；只微調框內留白。 */
+.st-key-settings_nav_frame { padding-right: 2px; }
+.st-key-settings_body_frame { padding-right: 6px; }
 </style>
 """
 
@@ -138,13 +129,12 @@ def _entry_state():
 def _embedded_tool_block(label: str, page_path: str, help_text: str) -> None:
     """把一個進階工具用「正常的框」內嵌渲染（使用者要求：設定裡不要折疊）。
 
-    不再用 expander：一進來就看得到，內容放在固定高度的框內自己捲。
+    不再用 expander：一進來就看得到。內容本身不限高，交給右側內容框的捲軸（避免多層捲軸）。
     """
     box = _card(f"進階：{label}", help_text)
     with box:
         st.markdown('<div class="embedded-tool"></div>', unsafe_allow_html=True)
-        with st.container(height=520, border=False):
-            _render_embedded_page(page_path)
+        _render_embedded_page(page_path)
 
 
 # ---------------------------------------------------------------- 內嵌舊頁
@@ -456,22 +446,25 @@ def render_settings_panel(*, in_dialog: bool = False):
         st.caption("設定＝詳細版的步驟。日常出片只需要左側四個流程頁。")
     _render_top_info(entry, in_dialog)
 
+    # 兩邊各一個固定高度的框：左邊選單、右邊內容，各自在框內捲動（左邊不會跟著內容跑掉）
     nav_col, body_col = st.columns([1, 2.9], gap="large")
     with nav_col:
-        view = _render_nav()
+        with st.container(height=620, border=True, key="settings_nav_frame"):
+            view = _render_nav()
 
     with body_col:
-        st.markdown('<div class="settings-body"></div>', unsafe_allow_html=True)
-        if view == "step:setup":
-            render_step_setup(music_state, library)
-        elif view == "step:prepare":
-            render_step_prepare()
-        elif view == "step:edit":
-            render_step_edit()
-        elif view == "step:export":
-            render_step_export(entry)
-        else:
-            render_about()
+        with st.container(height=620, border=True, key="settings_body_frame"):
+            st.markdown('<div class="settings-body"></div>', unsafe_allow_html=True)
+            if view == "step:setup":
+                render_step_setup(music_state, library)
+            elif view == "step:prepare":
+                render_step_prepare()
+            elif view == "step:edit":
+                render_step_edit()
+            elif view == "step:export":
+                render_step_export(entry)
+            else:
+                render_about()
 
     if music_state["running"]:
         @st.fragment(run_every=1.5)
@@ -488,3 +481,4 @@ def render_settings_panel(*, in_dialog: bool = False):
 def settings_dialog():
     """側欄左下「⚙ 設定」按鈕開的彈窗。"""
     render_settings_panel(in_dialog=True)
+

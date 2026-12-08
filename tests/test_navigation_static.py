@@ -161,13 +161,14 @@ class SettingsEntriesTest(unittest.TestCase):
         self.assertIn("_plain_expander", self.source,
                       "內嵌舊頁的 expander 沒有被換成正常框")
 
-    def test_dialog_has_fixed_size_with_scroll(self):
-        # 使用者要求：彈窗固定大小，內容多就在裡面捲（不隨內容長短變化）
-        self.assertIn('section[role="dialog"]', self.source,
-                      "缺少固定彈窗大小的 CSS")
-        self.assertIn("86vh", self.source, "彈窗高度沒有固定")
-        self.assertIn("overflow-y: auto", self.source,
-                      "內容區沒有設定可捲動")
+    def test_two_fixed_frames_with_scroll(self):
+        # 使用者要求：左右各一個框（選單一個框、內容一個框），固定大小，內容多就自己捲
+        self.assertIn('key="settings_nav_frame"', self.source,
+                      "左側選單沒有獨立固定框")
+        self.assertIn('key="settings_body_frame"', self.source,
+                      "右側內容沒有獨立固定框")
+        self.assertGreaterEqual(self.source.count("st.container(height="), 2,
+                                "兩個框都要固定高度（內容多時框內捲動）")
 
     def test_embedded_page_title_is_hidden(self):
         self.assertIn("_skip_first_heading", self.source,
