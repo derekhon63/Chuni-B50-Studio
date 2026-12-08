@@ -11,7 +11,7 @@ import streamlit as st
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 from utils import DataUtils as DU
-from utils import SaveChips
+from utils import SaveChips, SettingsPanel
 
 
 # 控制台默认代码页不是 UTF-8 时（手工 `streamlit run st_app.py`，未走 start.bat 的
@@ -68,6 +68,22 @@ st.markdown(
         margin-left: auto;
         margin-right: auto;
     }
+    /* 側欄：把「⚙ 設定」入口壓在最左下（使用者要求，像 DSH 設定那樣）。
+       st.navigation 的項目只能照流程順序排，壓不到底部；這裡用絕對定位把它固定在
+       側欄左下角，並在側欄內容底部留出同等空間，避免蓋住最後一個流程項目。 */
+    [data-testid="stSidebar"] {
+        position: relative;
+    }
+    [data-testid="stSidebarUserContent"] {
+        padding-bottom: 3.8rem;
+    }
+    .st-key-settings_entry {
+        position: absolute;
+        left: 0.9rem;
+        right: 0.9rem;
+        bottom: 0.9rem;
+        z-index: 2;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -104,9 +120,13 @@ if 'username' not in st.session_state:
 # 做法：四个旧页改成 visibility="hidden"（注册进 st.navigation、不给侧栏入口），
 # 設定頁用 st.page_link 连过去 —— st.page_link 只要求目标出现在 st.navigation 里，
 # 不要求它 visible，所以隐藏页仍可正常跳转、也不会再自己出现在侧栏。
+# 使用者回饋（2026-12-08 晚第二版）：設定不佔流程編號，改放側欄最左下，
+# 按了就開彈窗（DSH 設定那種「左邊分類、右邊內容」的面板）。所以「⑤」拿掉，
+# 這個 Page 保留成隱藏頁，只為相容直接開 /homepage 的連結；內容在 utils/SettingsPanel.py。
 homepage = st.Page("st_pages/0_homepage.py",
-                   title="⑤ 設定",
-                   icon=":material/settings:")
+                   title="設定",
+                   icon=":material/settings:",
+                   visibility="hidden")
 
 setup = st.Page("st_pages/1_Setup_Achivments.py",
                 title="① 存檔",
@@ -155,7 +175,8 @@ custom_save = st.Page("st_pages/Make_Custom_Save.py",
 # 隱藏頁也必須「一併傳給 st.navigation」才會被註冊：visibility="hidden" 只負責不畫在
 # 側欄，不負責註冊。漏傳的症狀是 st.page_link 丟 StreamlitPageNotFoundError（實際踩過）。
 # 全部塞在「流程」這一個 section 裡，是為了避免出現「只有隱藏頁的空分組標題」。
-_flow_pages = [setup, prepare, edit_comment, composite, homepage]
+_flow_pages = [setup, prepare, edit_comment, composite]
+_flow_pages += [homepage]
 _flow_pages += ([gen_pic] if _HAVE_PREPARE else []) + [confirm_videos, custom_style, custom_save]
 
 nav_dict = {
@@ -168,6 +189,15 @@ nav_dict = {
 SaveChips.restore_session()
 
 pg = st.navigation(nav_dict, expanded=True)
+
+# 側欄最左下：設定入口。按了開彈窗（st.dialog），不佔流程編號、也不換頁。
+# 放在這裡而不是 st.navigation 的清單裡，是因為 st.navigation 的項目會依流程順序排，
+# 沒辦法單獨把某一項壓到側欄底部；設定屬於「全域」而非流程，位置也該在最後。
+with st.sidebar:
+    with st.container(key="settings_entry"):
+        if st.button("⚙　設定", key="open_settings", width="stretch",
+                     help="全域設定與進階工具：下載器、曲庫、模板、舊頁入口"):
+            SettingsPanel.settings_dialog()
 
 # ========== 运行页面 ==========
 pg.run()

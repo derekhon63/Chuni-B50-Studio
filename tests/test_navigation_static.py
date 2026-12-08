@@ -13,7 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "st_app.py"
-SETTINGS = ROOT / "st_pages" / "0_homepage.py"
+SETTINGS = ROOT / "utils" / "SettingsPanel.py"
+SETTINGS_PAGE = ROOT / "st_pages" / "0_homepage.py"
 SETUP = ROOT / "st_pages" / "1_Setup_Achivments.py"
 
 
@@ -71,13 +72,22 @@ class PageRegistryTest(unittest.TestCase):
         self.assertGreaterEqual(len(self.page_vars), 9,
                                 f"st.Page 物件數量不對：{sorted(self.page_vars)}")
 
+    def test_flow_has_four_visible_pages(self):
+        """流程只留 ① 存檔 ② 準備 ③ 剪輯 ④ 匯出；「設定」改放側欄左下開彈窗，不佔編號。"""
+        visible = [name for name, call in self.page_vars.items()
+                   if not (isinstance(_keyword(call, "visibility"), ast.Constant)
+                           and _keyword(call, "visibility").value == "hidden")]
+        self.assertEqual(sorted(visible),
+                         ["composite", "edit_comment", "prepare", "setup"],
+                         "可見流程頁不是四頁；若刻意增減，請同步更新本測試")
+
     def test_four_hidden_pages(self):
         hidden = [name for name, call in self.page_vars.items()
                   if isinstance(_keyword(call, "visibility"), ast.Constant)
                   and _keyword(call, "visibility").value == "hidden"]
         self.assertEqual(sorted(hidden),
-                         ["confirm_videos", "custom_save", "custom_style", "gen_pic"],
-                         "隱藏頁清單變了；若刻意增減，請同步更新本測試與設定頁入口")
+                         ["confirm_videos", "custom_save", "custom_style", "gen_pic", "homepage"],
+                         "隱藏頁清單變了；若刻意增減，請同步更新本測試與設定面板入口")
 
     def test_every_page_is_registered_in_navigation(self):
         missing = sorted(set(self.page_vars) - self.registered)
@@ -93,7 +103,7 @@ class PageRegistryTest(unittest.TestCase):
 
 
 class SettingsEntriesTest(unittest.TestCase):
-    """設定頁：四個進階工具入口都要指到那四個隱藏頁，且各有不同 label。"""
+    """設定面板：四個進階工具入口都要指到那四個隱藏頁，且各有不同 label。"""
 
     @classmethod
     def setUpClass(cls):
@@ -133,6 +143,23 @@ class SettingsEntriesTest(unittest.TestCase):
         labels = [label for _, label in self.links if label]
         dup = sorted({lab for lab in labels if labels.count(lab) > 1})
         self.assertEqual(dup, [], f"入口 label 重複，使用者分不出誰是誰：{dup}")
+
+
+class SettingsEntryWiringTest(unittest.TestCase):
+    """設定入口在側欄左下、按了開彈窗；頁面與彈窗共用同一份面板。"""
+
+    def test_sidebar_button_opens_dialog(self):
+        src = APP.read_text(encoding="utf-8")
+        self.assertIn("SettingsPanel.settings_dialog()", src,
+                      "側欄按鈕沒有接上設定彈窗")
+        self.assertIn('key="open_settings"', src)
+
+    def test_dialog_and_page_share_one_panel(self):
+        self.assertIn("@st.dialog", SETTINGS.read_text(encoding="utf-8"),
+                      "設定面板缺少 st.dialog 入口")
+        self.assertIn("def settings_dialog", SETTINGS.read_text(encoding="utf-8"))
+        self.assertIn("render_settings_panel()", SETTINGS_PAGE.read_text(encoding="utf-8"),
+                      "0_homepage.py 沒有沿用同一份面板（會兩邊長歪）")
 
 
 class NewSaveRoutingTest(unittest.TestCase):
