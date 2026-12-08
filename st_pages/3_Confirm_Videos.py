@@ -748,21 +748,29 @@ def update_editor(placeholder, config, current_index, dl_instance, record_ids):
                     st.error(f"搜索失败: {e}", icon="❌")
 
 ### 抓取设置（原 Step 2 并入）###
-st.divider()
-fetch_settings = render_fetch_settings(G_config)
-saved_settings = settings_from_config(G_config)
+# 2026-12-08 晚：頁面改成內嵌在「⚙ 設定」彈窗裡（使用者要求），同一份抓取設定在
+# 「設定 → 下載與來源」已經有一份，這裡就不再畫第二次，只沿用已保存的設定初始化下載器。
+_embedded_in_settings = bool(st.session_state.get("_embedded_tool"))
+if _embedded_in_settings:
+    fetch_settings = settings_from_config(G_config)
+    saved_settings = fetch_settings
+    st.caption("下載器與搜尋參數在「設定 → 下載與來源」裡改；這裡沿用已保存的設定。")
+else:
+    st.divider()
+    fetch_settings = render_fetch_settings(G_config)
+    saved_settings = settings_from_config(G_config)
 
-if st.button("保存配置", key="save_fetch_settings", width='stretch'):
-    try:
-        apply_fetch_settings(G_config, fetch_settings)
-        st.session_state.downloader = init_downloader(fetch_settings)
-        st.session_state.downloader_type = fetch_settings['downloader']
-        st.session_state.downloader_settings = fetch_settings
-        st.session_state.downloader_cred = credential_state()
-        st.toast("配置已保存！", icon="✅")
-        st.rerun()
-    except Exception as e:
-        st.error(f"下载器初始化失败：{e}", icon="❌")
+    if st.button("保存配置", key="save_fetch_settings", width='stretch'):
+        try:
+            apply_fetch_settings(G_config, fetch_settings)
+            st.session_state.downloader = init_downloader(fetch_settings)
+            st.session_state.downloader_type = fetch_settings['downloader']
+            st.session_state.downloader_settings = fetch_settings
+            st.session_state.downloader_cred = credential_state()
+            st.toast("配置已保存！", icon="✅")
+            st.rerun()
+        except Exception as e:
+            st.error(f"下载器初始化失败：{e}", icon="❌")
 
 # 控件值随时在变，只以「已保存的配置」为准重建实例，避免每次交互都重建下载器（含登录查询）；
 # 但凭证文件变化（扫码登录写入 / 登出删除）必须重建，否则实例仍持有构造时的游客凭证

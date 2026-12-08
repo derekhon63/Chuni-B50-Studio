@@ -1582,22 +1582,19 @@ if st.session_state.get('config_saved', False) or st.session_state.get('username
             )
 
         if st.session_state.get('data_updated_step1', False):
-            # 只有「新建存檔」成功才導向新的 ② 準備；載入既有存檔維持原本去向。
+            # 使用者要求（2026-12-08 晚）：不論「新建存檔」或「載入既有存檔」，下一步都去 ② 準備。
             # _HAVE_PREPARE 為假時（2_Prepare.py 不存在）一律退回舊的生成成績圖頁。
-            _go_prepare = bool(st.session_state.get('_save_just_created')) and _HAVE_PREPARE
+            _go_prepare = _HAVE_PREPARE
             _next_step_page = _NEXT_STEP_PAGE if _go_prepare else "st_pages/Generate_Pic_Resources.py"
             st.divider()
             col1, col2 = st.columns(2, gap="small", vertical_alignment="center")
             with col1:
-                if _go_prepare:
-                    st.write("存档已建立。确认数据无误后，前往「② 準備」一键产出卡片与素材。")
-                else:
-                    st.write("确认数据无误后，前往下一步准备生成底图。")
+                st.write("确认数据无误后，前往「② 準備」一键产出卡片与素材。")
         
             with col2:
                 _next_help = ("您需要获取谱面数据后才能继续，因为您的存档依靠此数据生成"
                               if not metadata_status else
-                              ("建档已完成，在这里进入「② 準備」：一键产出卡片与素材。" if _go_prepare else ""))
+                              "在这里进入「② 準備」：一键产出卡片与素材。")
                 _next_label = "前往② 準備：一键产出卡片与素材" if _go_prepare else "下一步"
                 if st.button(_next_label, help=_next_help, width='stretch', disabled=not metadata_status):
                     # 用後即清：否則去過 ②／③ 再回本頁，「建檔已完成」的文案會一直黏著，

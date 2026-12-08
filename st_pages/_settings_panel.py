@@ -27,7 +27,7 @@ from pathlib import Path
 import streamlit as st
 
 from utils import DataUtils as DU
-from utils import SaveChips, ThemeJobs
+from utils import SaveChips
 from utils import fetch_settings as FS
 from utils.PathUtils import load_config, open_file_explorer, read_global_config
 from utils.SheetConstantSync import read_sheet_sync_meta, sync_constants_from_sheet
@@ -139,6 +139,11 @@ def _render_embedded_page(page_path: str) -> None:
     real_set_page_config = st.set_page_config
     real_switch_page = st.switch_page
     real_dialog = st.dialog
+    real_title = st.title
+    real_header = st.header
+    # 舊頁自己的大標題（例如「Step 1: 生成 Best50 成績底圖」）在設定頁裡是多餘的：
+    # 左邊選單已經寫了工具名稱。只吞掉「第一個」標題呼叫，後面的區塊標題照常。
+    _heading_state = {"skipped": False}
 
     def _skip_set_page_config(*args, **kwargs):
         return None
@@ -151,9 +156,21 @@ def _render_embedded_page(page_path: str) -> None:
             return func  # 直接把函式原樣還回去：之後被呼叫就是原地渲染
         return decorator
 
+    def _skip_first_heading(renderer):
+        def wrapper(*args, **kwargs):
+            if not _heading_state["skipped"]:
+                _heading_state["skipped"] = True
+                return None
+            return renderer(*args, **kwargs)
+        return wrapper
+
     st.set_page_config = _skip_set_page_config
     st.switch_page = _blocked_switch_page
     st.dialog = _inline_dialog
+    st.title = _skip_first_heading(real_title)
+    st.header = _skip_first_heading(real_header)
+    # 讓內嵌的舊頁知道自己正在設定頁裡（例如 3_Confirm 用這個旗標不重畫抓取設定）
+    st.session_state["_embedded_tool"] = os.path.basename(page_path)
     try:
         source = Path(page_path).read_text(encoding="utf-8")
         code = compile(source, page_path, "exec")
@@ -171,6 +188,9 @@ def _render_embedded_page(page_path: str) -> None:
         st.set_page_config = real_set_page_config
         st.switch_page = real_switch_page
         st.dialog = real_dialog
+        st.title = real_title
+        st.header = real_header
+        st.session_state.pop("_embedded_tool", None)
 
 
 # ---------------------------------------------------------------- 各分類內容
@@ -291,31 +311,25 @@ def render_download():
 def render_theme():
     entry = _entry_state()
     theme_name = None
-    caps_lines = None
     style_path = (entry.get("paths") or {}).get("custom_style", "") if entry else ""
     if style_path and os.path.exists(style_path):
         try:
             theme_name = str((load_config(style_path, use_cache=False) or {}).get("themes") or "")
         except Exception:  # noqa: BLE001 - 壞檔不該讓設定頁整頁炸
             theme_name = None
-    if theme_name:
-        caps_lines = ThemeJobs.capabilities_lines(theme_name)
 
     box = _card("外觀與模板",
                 "成績板模板（mmj／ra16／default／init／自訂）決定畫面配色與版位。"
-                "換模板在「② 準備」頁做；要調座標、顏色、字級用左側「進階工具 → 樣式編輯器」。")
+                "換模板在「② 準備」頁做。")
     with box:
         if not entry:
-            st.caption("先選一份存檔，這裡才會顯示目前的模板與可改範圍。")
+            st.caption("先選一份存檔，這裡才會顯示目前的模板。")
         elif not theme_name:
             st.caption("這份存檔還沒有樣式檔（尚未套用模板）。到「② 準備」頁套用一個模板後再回來看。")
         else:
             st.markdown(f"**目前模板**　`{theme_name}`")
-            if caps_lines:
-                for line in caps_lines:
-                    st.markdown("- " + line)
-            else:
-                st.caption("這個模板沒有宣告能力表（舊模板或自訂模板），能力以樣式編輯器實際畫面為準。")
+        # 模板能力表只在「進階工具 → 樣式編輯器」顯示一份，這裡不重複列（使用者要求合併重複功能）
+        st.caption("這個模板會畫什麼、能改什麼、不支援什麼 →「進階工具 → 樣式編輯器」裡有完整能力表。")
 
 
 def render_about():

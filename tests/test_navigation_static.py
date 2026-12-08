@@ -150,6 +150,18 @@ class SettingsEntriesTest(unittest.TestCase):
         for needle in ("set_page_config", "switch_page", "st.dialog", "StopException"):
             self.assertIn(needle, self.source, f"內嵌渲染器沒處理 {needle}")
 
+    def test_embedded_page_title_is_hidden(self):
+        # 使用者要求：內嵌頁自己的大標題不要（左邊選單已經有工具名）
+        self.assertIn("_skip_first_heading", self.source,
+                      "內嵌頁的大標題沒有被吞掉；會和設定頁標題打架")
+
+    def test_embedded_flag_for_legacy_pages(self):
+        # 讓內嵌的舊頁知道自己身在設定頁（用來避免重畫抓取設定等重複功能）
+        self.assertIn('st.session_state["_embedded_tool"]', self.source)
+        confirm = (ROOT / "st_pages" / "3_Confirm_Videos.py").read_text(encoding="utf-8")
+        self.assertIn("_embedded_tool", confirm,
+                      "3_Confirm 沒判斷內嵌旗標，抓取設定會重複出現兩份")
+
 
 class SettingsEntryWiringTest(unittest.TestCase):
     """設定入口在側欄左下、按了開彈窗；頁面與彈窗共用同一份面板，而且面板走熱載入。"""
@@ -177,7 +189,7 @@ class SettingsEntryWiringTest(unittest.TestCase):
 
 
 class NewSaveRoutingTest(unittest.TestCase):
-    """① 存檔頁：新建存檔的下一步目標是 ② 準備，且用後即清旗標。"""
+    """① 存檔頁：不論新建或載入，下一步都去 ② 準備；旗標用後即清。"""
 
     @classmethod
     def setUpClass(cls):
@@ -188,6 +200,12 @@ class NewSaveRoutingTest(unittest.TestCase):
                       "找不到 ② 準備的目標路徑")
         self.assertIn('"st_pages/2_Prepare.py" if _HAVE_PREPARE', self.source,
                       "缺少 2_Prepare.py 不存在時的降級")
+
+    def test_loaded_save_also_goes_to_prepare(self):
+        # 使用者要求：載入既有存檔後「下一步」也改去 ② 準備，不再看是不是新建
+        self.assertIn("_go_prepare = _HAVE_PREPARE", self.source,
+                      "下一步還在依「新建／載入」分岔；載入存檔也該去 ② 準備")
+        self.assertNotIn("_save_just_created') and _HAVE_PREPARE", self.source)
 
     def test_flag_cleared_when_leaving(self):
         # 旗標是黏著的 session 值：不清掉的話，回存檔頁還顯示「建檔已完成」
