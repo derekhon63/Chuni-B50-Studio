@@ -416,22 +416,16 @@ def _run_queue(save_paths, songs, version_columns, area, *, username,
 # ---------- 頁面 ----------
 
 
-def _page_link(page, **kwargs):
-    """st.page_link 要求目標頁已在 st.navigation 註冊；AppTest 直接單跑本頁時沒有註冊表，
-    呼叫會拋 StreamlitPageNotFoundError 把整頁打掛（驗收要用 AppTest 單跑本頁）。
-    取不到就退回一句說明，真實應用裡（有導航）照常是連結。"""
-    try:
-        st.page_link(page, **kwargs)
-    except Exception:  # noqa: BLE001
-        st.caption(f"{kwargs.get('label') or page}（目前导航未注册该入口，可从侧边栏进入）")
+def _open_settings(view: str) -> None:
+    """開「⚙ 設定」彈窗並指定左側選中項目。
 
-
-def _switch_page(page, label):
-    """同 `_page_link` 的理由：導航沒註冊這一頁時給人話，不要整頁 traceback。"""
-    try:
-        st.switch_page(page)
-    except Exception:  # noqa: BLE001
-        st.warning(f"找不到「{label}」页面（当前导航未注册该入口）。", icon="⚠️")
+    使用者要求（2026-12-08）：舊的進階頁不要獨立頁面，全部內嵌進設定。
+    設定彈窗由 st_app 的側欄按鈕繪製，所以頁面只能先寫 session 再 rerun，
+    由 st_app 在下一輪把它消費掉、打開彈窗。
+    """
+    st.session_state["settings_view"] = view
+    st.session_state["open_settings_requested"] = True
+    st.rerun()
 
 
 st.title("准备：成绩板与素材")
@@ -545,12 +539,12 @@ state = SS.derive(save_paths, username=entry.get("username"),
 style_cols = st.columns(2)
 with style_cols[0]:
     if st.button("進階樣式編輯（座標／顏色）", key="prepare_edit_style", width="stretch",
-                 help="換模板用上面的 chips 就好；要調座標、顏色、字號才進樣式編輯器"):
-        _switch_page("st_pages/Custom_Video_Style.py", "视频样式编辑器")
+                 help="換模板用上面的 chips 就好；要調座標、顏色、字號才進樣式編輯器（在設定彈窗內開啟）"):
+        _open_settings("tool:style")
 with style_cols[1]:
     if st.button("改 B50 分数", key="prepare_edit_scores", width="stretch",
-                 help="到 Best50 数据编辑器改分數／曲目；改完回来重画即可套用"):
-        _switch_page("st_pages/Make_Custom_Save.py", "编辑 Best50 数据")
+                 help="到 Best50 数据编辑器改分數／曲目（在設定彈窗內開啟）；改完回来重画即可套用"):
+        _open_settings("tool:b50")
 
 
 # ===== 區塊②：一鍵產出佇列 =====
@@ -665,16 +659,18 @@ with st.container(border=True):
             st.write("、".join(str(key) for key in state["lists"]["no_source"][:30]))
 
 
-# ===== 底部：進階入口（人工校對用，舊頁保留） =====
+# ===== 底部：進階入口（人工校對用；已內嵌進設定彈窗，不再是獨立頁面） =====
 st.divider()
-st.caption("进阶：人工校对入口（旧页面仍可用）")
+st.caption("进阶：人工校对入口（已内嵌进「⚙ 设定 → 进阶工具」，不再另开页面）")
 link_cols = st.columns(2)
 with link_cols[0]:
-    _page_link("st_pages/Generate_Pic_Resources.py",
-               label="生成 Best50 图 / 查看数据", icon=":material/photo_library:")
+    if st.button("生成 Best50 图 / 查看数据", key="prepare_open_gen_pic",
+                 icon=":material/photo_library:", width="stretch"):
+        _open_settings("tool:gen_pic")
 with link_cols[1]:
-    _page_link("st_pages/3_Confirm_Videos.py",
-               label="搜索、检查和下载视频", icon=":material/video_settings:")
+    if st.button("搜索、检查和下载视频", key="prepare_open_confirm",
+                 icon=":material/video_settings:", width="stretch"):
+        _open_settings("tool:confirm")
 
 
 # ===== 按鈕處理放最後：先把整頁 UI 長出來，執行中的進度才不會蓋掉下面的清單 =====

@@ -69,7 +69,7 @@ class PageRegistryTest(unittest.TestCase):
                         cls.registered.add(elt.id)
 
     def test_page_objects_are_created(self):
-        self.assertGreaterEqual(len(self.page_vars), 9,
+        self.assertGreaterEqual(len(self.page_vars), 5,
                                 f"st.Page 物件數量不對：{sorted(self.page_vars)}")
 
     def test_flow_has_four_visible_pages(self):
@@ -81,13 +81,30 @@ class PageRegistryTest(unittest.TestCase):
                          ["composite", "edit_comment", "prepare", "setup"],
                          "可見流程頁不是四頁；若刻意增減，請同步更新本測試")
 
-    def test_four_hidden_pages(self):
+    def test_only_settings_page_is_hidden(self):
         hidden = [name for name, call in self.page_vars.items()
                   if isinstance(_keyword(call, "visibility"), ast.Constant)
                   and _keyword(call, "visibility").value == "hidden"]
-        self.assertEqual(sorted(hidden),
-                         ["confirm_videos", "custom_save", "custom_style", "gen_pic", "homepage"],
-                         "隱藏頁清單變了；若刻意增減，請同步更新本測試與設定面板入口")
+        self.assertEqual(sorted(hidden), ["homepage"],
+                         "只剩「設定」頁需要隱藏（/homepage 深連結）；其他舊頁不該再註冊成頁面")
+
+    def test_legacy_tools_are_not_pages(self):
+        """四個進階工具已內嵌進設定，不可再註冊成獨立頁面。
+
+        唯一例外：2_Prepare.py 不存在時，② 準備 會退回舊的 Generate_Pic_Resources 頁
+        （降級分支，正常檢出不會跑到），所以它允許出現一次。
+        """
+        source = APP.read_text(encoding="utf-8")
+        for path in ("st_pages/3_Confirm_Videos.py",
+                     "st_pages/Custom_Video_Style.py",
+                     "st_pages/Make_Custom_Save.py"):
+            self.assertNotIn(f'st.Page("{path}"', source,
+                             f"{path} 又被註冊成頁面了；使用者要求內嵌進設定")
+        self.assertLessEqual(
+            source.count('st.Page("st_pages/Generate_Pic_Resources.py"'), 1,
+            "Generate_Pic_Resources 只允許留 ② 準備的降級分支一處註冊")
+        self.assertIn('st.Page("st_pages/0_homepage.py"', source,
+                      "設定頁（/homepage 深連結）必須保留註冊")
 
     def test_every_page_is_registered_in_navigation(self):
         missing = sorted(set(self.page_vars) - self.registered)
@@ -96,15 +113,13 @@ class PageRegistryTest(unittest.TestCase):
                          f"st.page_link 會找不到（實際踩過）：{missing}")
 
     def test_hidden_page_files_exist(self):
-        for name in ("gen_pic", "confirm_videos", "custom_style", "custom_save"):
-            rel = _first_string_arg(self.page_vars[name])
-            self.assertIsNotNone(rel, f"{name} 的路徑不是字面字串")
-            self.assertTrue((ROOT / rel).is_file(), f"{name} 指到不存在的檔案：{rel}")
+        rel = _first_string_arg(self.page_vars["homepage"])
+        self.assertIsNotNone(rel, "homepage 的路徑不是字面字串")
+        self.assertTrue((ROOT / rel).is_file(), f"homepage 指到不存在的檔案：{rel}")
 
 
 class SettingsEntriesTest(unittest.TestCase):
-    """設定面板：進階工具是「一個工具一個頁面」——左側導覽各自一項、直接連到那一頁，
-    不在設定頁裡展開成一張清單。"""
+    """設定面板：四個進階工具內嵌在設定頁裡（不是獨立頁面、也不是連出去）。"""
 
     @classmethod
     def setUpClass(cls):
@@ -113,26 +128,27 @@ class SettingsEntriesTest(unittest.TestCase):
                       if isinstance(node, ast.Constant) and isinstance(node.value, str)]
         cls.source = SETTINGS.read_text(encoding="utf-8")
 
-    def test_hidden_pages_linked_from_panel(self):
+    def test_embedded_page_paths_present(self):
         for path in ("st_pages/Generate_Pic_Resources.py",
                      "st_pages/3_Confirm_Videos.py",
                      "st_pages/Custom_Video_Style.py",
                      "st_pages/Make_Custom_Save.py"):
-            self.assertIn(path, self.consts, f"設定面板少了這個工具頁：{path}")
+            self.assertIn(path, self.consts, f"設定面板少了這個內嵌工具：{path}")
 
-    def test_tools_are_one_per_page_not_one_list(self):
-        # 「一個工具一個頁面」：不再是 render_tools() 把四個工具列在同一頁
+    def test_tools_are_embedded_not_linked(self):
+        # 內嵌＝直接執行頁面原始碼；不可以用 page_link 連出去、也不可以有「一頁列四工具」
+        self.assertIn("def _render_embedded_page", self.source,
+                      "缺少內嵌渲染器")
+        self.assertIn("exec(code", self.source, "內嵌渲染器沒有實際執行頁面原始碼")
         self.assertNotIn("def render_tools", self.source,
-                         "又回到「一頁列四個工具」了；使用者要求一個工具一個頁面")
+                         "又回到「一頁列四個工具」了")
+        self.assertNotIn("st.page_link(page", self.source,
+                         "設定面板還在用 page_link 連到獨立頁面")
 
-    def test_tool_entries_are_page_links(self):
-        # 工具要能直接導航（page_link），而且每個工具各自一個選單項
-        self.assertIn("st.page_link(page", self.source,
-                      "進階工具沒有用 page_link 直連各自頁面")
-        for label in ("🧰　生成成績圖", "🎞️　逐首搜片與校對",
-                      "🎨　樣式編輯器", "📊　編輯 B50 數據"):
-            self.assertEqual(self.consts.count(label), 1,
-                             f"工具選單項重複或缺失：{label}")
+    def test_embedded_apis_are_neutralised(self):
+        # 內嵌時必須換掉會跳出去／不能巢狀的 API，否則舊頁一呼叫就整塊爆
+        for needle in ("set_page_config", "switch_page", "st.dialog", "StopException"):
+            self.assertIn(needle, self.source, f"內嵌渲染器沒處理 {needle}")
 
 
 class SettingsEntryWiringTest(unittest.TestCase):

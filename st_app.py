@@ -153,32 +153,12 @@ composite = st.Page("st_pages/6_Compostie_Videos.py",
                     title="④ 匯出",
                     icon=":material/animated_images:")
 
-# 舊流程頁面保留可用（報告 §7：只從導航降級，不刪檔案）。人工校對素材、
-# 單獨重畫某一版、改樣式都還在這幾頁裡。
-# 2026-12-08 晚起改成隱藏頁：側欄不再顯示，改由「⑤ 設定 → 進階工具」進入。
-gen_pic = st.Page("st_pages/Generate_Pic_Resources.py",
-                  title="生成成績圖 / 查看數據（舊 Step 2）",
-                  icon=":material/photo_library:",
-                  visibility="hidden")
-confirm_videos = st.Page("st_pages/3_Confirm_Videos.py",
-                         title="逐首搜片與校對（舊 Step 3）",
-                         icon=":material/video_settings:",
-                         visibility="hidden")
-custom_style = st.Page("st_pages/Custom_Video_Style.py",
-                       title="樣式編輯器",
-                       icon=":material/palette:",
-                       visibility="hidden")
-custom_save = st.Page("st_pages/Make_Custom_Save.py",
-                      title="編輯 B50 數據",
-                      icon=":material/leaderboard:",
-                      visibility="hidden")
+# 舊流程頁（生成成績圖／逐首搜片／樣式編輯器／編輯 B50）不再註冊成頁面：
+# 使用者要求「不要單獨頁面，全部內嵌進設定」。內容由 st_pages/_settings_panel.py 直接
+# 執行原頁面原始碼渲染；檔案本身保留（設定面板讀它），只是不能再用 URL／page_link 進入。
+# 從其他頁面要開設定，設 st.session_state["open_settings_requested"]=True 後 rerun 即可。
 
-# 隱藏頁也必須「一併傳給 st.navigation」才會被註冊：visibility="hidden" 只負責不畫在
-# 側欄，不負責註冊。漏傳的症狀是 st.page_link 丟 StreamlitPageNotFoundError（實際踩過）。
-# 全部塞在「流程」這一個 section 裡，是為了避免出現「只有隱藏頁的空分組標題」。
-_flow_pages = [setup, prepare, edit_comment, composite]
-_flow_pages += [homepage]
-_flow_pages += ([gen_pic] if _HAVE_PREPARE else []) + [confirm_videos, custom_style, custom_save]
+_flow_pages = [setup, prepare, edit_comment, composite, homepage]
 
 nav_dict = {
     "流程": _flow_pages,
@@ -198,8 +178,11 @@ pg = st.navigation(nav_dict, expanded=True)
 # 改完存檔、刷新頁面就是新的，不必重啟程式（2026-12-08 使用者要求）。
 with st.sidebar:
     with st.container(key="settings_entry"):
+        # 其他頁面要開設定時，設 st.session_state["open_settings_requested"]=True 再 rerun；
+        # 這裡把它消費掉並開彈窗（頁面自己不能直接畫彈窗，因為導航先跑、頁面後跑）。
+        _open_requested = st.session_state.pop("open_settings_requested", False)
         if st.button("⚙　設定", key="open_settings", width="stretch",
-                     help="全域設定與進階工具：下載器、曲庫、模板、舊頁入口"):
+                     help="全域設定與進階工具：下載器、曲庫、模板、舊頁入口") or _open_requested:
             load_fresh("st_pages/_settings_panel.py").settings_dialog()
 
 # ========== 运行页面 ==========

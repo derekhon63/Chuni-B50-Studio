@@ -1,25 +1,28 @@
 """設定面板：左側分類導覽 ＋ 右側內容（DSH 設定那種兩欄樣子）。
 
-使用者回饋（2026-12-08 晚，第三版）：
-- 「設定」不佔流程編號；放側欄最左下，按了開彈窗。
+使用者回饋（2026-12-08 晚，最終版）：
+- 「設定」放側欄最左下，按了開彈窗；不要佔流程編號。
 - 彈窗左邊一列分類、右邊是選中那類的內容。
-- **進階工具要「一個工具一個頁面」**：不要在一頁裡列四個工具的清單；
-  左邊導覽直接列四個工具，各自一項、按了就進那一頁。
+- **四個進階工具不要獨立頁面**：內容直接內嵌在設定頁裡，選了就顯示在右側。
 
 所以左側導覽分兩組：
-  設定組（存檔／曲庫與資料／下載與來源／外觀與模板／關於）＝右側換內容；
-  進階工具組（生成成績圖／逐首搜片與校對／樣式編輯器／編輯 B50）＝各自一頁，按了直接跳。
+  「設定」＝存檔／曲庫與資料／下載與來源／外觀與模板／關於（右側換內容）；
+  「進階工具」＝生成成績圖／逐首搜片與校對／樣式編輯器／編輯 B50（右側內嵌該頁內容，不另開頁）。
 
-這個模組同時被兩處呼叫：
-- `st_app.py` 側欄左下「⚙ 設定」按鈕 → `settings_dialog()`（彈窗）
-- `st_pages/0_homepage.py` → `render_settings_panel()`（直接開頁面的備援／深連結）
+內嵌做法（`_render_embedded_page`）：把舊頁原始碼重新執行在設定頁的容器裡，並在執行期間
+暫時換掉幾個會「跳出去」的 API：
+- `st.set_page_config` → 略過（一頁只能呼叫一次，舊頁當年是頁面腳本）；
+- `st.switch_page` → 改成一句提示（不再跳頁，避免彈窗內容跑到別的頁面）；
+- `st.dialog` → 改成「原地渲染」（彈窗裡不能再開彈窗）；
+- `st.stop` → 只停止這段內嵌內容（不讓舊頁的守衛把整個設定彈窗打斷）。
+舊頁檔案本身不動，所以其他入口（如果還有）行為不變。
 
-**放在 st_pages/（頁面腳本層）而不是 utils/**：兩邊都用 utils.hotload.load_fresh 每次
-重新執行本檔，所以改完存檔、刷新頁面就生效，不必重啟程式（Streamlit 只熱載入頁面腳本，
-import 過的 utils 模組會卡在模組快取裡——2026-12-08 就因此讓使用者看到舊的設定頁）。
-這裡只 import 穩定的 utils 函式庫；本檔自身的內容屬於可熱改的 UI。
+這個模組位於頁面腳本層（st_pages/），由 utils.hotload.load_fresh 每次重新執行：
+改完存檔、刷新頁面就生效，不必重啟程式。
 """
 import os
+import types
+from pathlib import Path
 
 import streamlit as st
 
@@ -31,32 +34,27 @@ from utils.SheetConstantSync import read_sheet_sync_meta, sync_constants_from_sh
 
 APP_VERSION = "v1.2.6b"
 
-# 設定組：選了 → 右側換內容（不換頁）
+# 設定組：選了 → 右側換內容
 CATEGORIES = [
-    ("save", "📦　存檔"),
-    ("library", "🗂️　曲庫與資料"),
-    ("download", "⬇️　下載與來源"),
-    ("theme", "🎨　外觀與模板"),
-    ("about", "ℹ️　關於"),
+    ("cat:save", "📦　存檔"),
+    ("cat:library", "🗂️　曲庫與資料"),
+    ("cat:download", "⬇️　下載與來源"),
+    ("cat:theme", "🎨　外觀與模板"),
+    ("cat:about", "ℹ️　關於"),
 ]
 
-# 進階工具組：一個工具一個頁面，選了 → 直接進那一頁（不在設定頁裡展開）
+# 進階工具組：選了 → 右側內嵌該頁內容（不再是獨立頁面）
 TOOLS = [
-    ("🧰　生成成績圖",
-     "st_pages/Generate_Pic_Resources.py",
-     "單獨重畫某一版成績板、看逐首原始資料表、改定數版本對比"),
-    ("🎞️　逐首搜片與校對",
-     "st_pages/3_Confirm_Videos.py",
-     "自動搜片沒對上時，逐首手動換來源、貼影片連結、指定分 P"),
-    ("🎨　樣式編輯器",
-     "st_pages/Custom_Video_Style.py",
-     "改模板座標、顏色、字級，或把目前樣式套用到全部曲目"),
-    ("📊　編輯 B50 數據",
-     "st_pages/Make_Custom_Save.py",
-     "手動修正 Best 50 分數、補加 PickUp 曲目後重建卡片"),
+    ("tool:gen_pic", "🧰　生成成績圖", "st_pages/Generate_Pic_Resources.py"),
+    ("tool:confirm", "🎞️　逐首搜片與校對", "st_pages/3_Confirm_Videos.py"),
+    ("tool:style", "🎨　樣式編輯器", "st_pages/Custom_Video_Style.py"),
+    ("tool:b50", "📊　編輯 B50 數據", "st_pages/Make_Custom_Save.py"),
 ]
+TOOL_BY_KEY = {key: (label, page) for key, label, page in TOOLS}
 
-# 左側導覽：把 Streamlit 的按鈕與 page_link 都改成「一整列可點」的選單樣式。
+DEFAULT_VIEW = "cat:save"
+
+# 左側導覽：按鈕統一改成「一整列可點」的選單樣式。
 # 只作用在 key="settings_nav" 這個容器內（Streamlit 會給容器加 .st-key-settings_nav）。
 NAV_CSS = """
 <style>
@@ -67,7 +65,6 @@ NAV_CSS = """
     margin: 10px 0 4px 10px;
 }
 .st-key-settings_nav .nav-group:first-child { margin-top: 0; }
-/* 分類按鈕：看起來像清單的一列，不像按鈕 */
 .st-key-settings_nav div[data-testid="stButton"] { margin: 0 0 2px 0; }
 .st-key-settings_nav button {
     justify-content: flex-start !important;
@@ -81,7 +78,6 @@ NAV_CSS = """
     font-weight: 400;
     min-height: 0;
 }
-/* 按鈕內層（圖示＋文字）也要靠左，否則 Streamlit 會把整組置中 */
 .st-key-settings_nav button > div,
 .st-key-settings_nav button div[data-testid="stMarkdownContainer"] {
     justify-content: flex-start !important;
@@ -98,22 +94,9 @@ NAV_CSS = """
     font-weight: 600;
 }
 .st-key-settings_nav button p { font-size: 0.95rem; line-height: 1.35; }
-/* 進階工具：page_link 也長成同一種列，按了直接進那一頁 */
-.st-key-settings_nav div[data-testid="stPageLink"] { margin: 0 0 2px 0; }
-.st-key-settings_nav div[data-testid="stPageLink"] a {
-    display: flex;
-    justify-content: flex-start;
-    padding: 9px 12px;
-    border-radius: 8px;
-    width: 100%;
-    color: inherit;
-    text-decoration: none;
-}
-.st-key-settings_nav div[data-testid="stPageLink"] a:hover {
-    background: rgba(49, 51, 63, 0.06);
-}
-.st-key-settings_nav div[data-testid="stPageLink"] a p { font-size: 0.95rem; }
-/* 彈窗裡空間有限：卡片標題縮一級 */
+/* 內嵌進來的舊頁：標題縮一級，避免和設定彈窗的標題打架 */
+[data-testid="stDialog"] .embedded-tool h1,
+[data-testid="stDialog"] .embedded-tool h2 { font-size: 1.15rem; margin: 0.2rem 0 0.4rem; }
 [data-testid="stDialog"] .settings-body h4 { margin-top: 0; font-size: 1.05rem; }
 </style>
 """
@@ -133,6 +116,61 @@ def _card(title: str, desc: str = ""):
 
 def _entry_state():
     return SaveChips.current_save(require=False, with_state=True)
+
+
+# ---------------------------------------------------------------- 內嵌舊頁
+
+def _render_embedded_page(page_path: str) -> None:
+    """把舊頁（原本是獨立 Streamlit 頁面）的內容內嵌渲染在設定頁裡。
+
+    舊頁是「頁面腳本」：頂層直接呼叫 st.*，還會 st.stop() 當守衛、偶爾 st.switch_page() 跳頁、
+    甚至 st.set_page_config()。直接 exec 進目前的容器就能顯示，但上面幾個 API 一定要換掉：
+
+    - set_page_config：整份 app 只能呼叫一次，內嵌時略過；
+    - switch_page：不讓內嵌內容把人帶離設定頁，改成一句提示；
+    - dialog：彈窗裡不能再開彈窗，改成原地渲染（把裝飾器換成 identity）；
+    - stop：舊頁的「不滿足前置就停住」改成只停這段內嵌內容，不要整個彈窗消失。
+    """
+    try:
+        from streamlit.runtime.scriptrunner_utils.exceptions import StopException
+    except Exception:  # noqa: BLE001 - 版本差異時退化：沒有 StopException 就不特別處理
+        StopException = ()  # type: ignore[assignment]
+
+    real_set_page_config = st.set_page_config
+    real_switch_page = st.switch_page
+    real_dialog = st.dialog
+
+    def _skip_set_page_config(*args, **kwargs):
+        return None
+
+    def _blocked_switch_page(page, *args, **kwargs):
+        st.caption("（這個工具本來會跳到另一個流程頁；在設定頁內不跳頁，請從左側流程頁前往。）")
+
+    def _inline_dialog(title=None, *args, **kwargs):
+        def decorator(func):
+            return func  # 直接把函式原樣還回去：之後被呼叫就是原地渲染
+        return decorator
+
+    st.set_page_config = _skip_set_page_config
+    st.switch_page = _blocked_switch_page
+    st.dialog = _inline_dialog
+    try:
+        source = Path(page_path).read_text(encoding="utf-8")
+        code = compile(source, page_path, "exec")
+        module = types.ModuleType("__embedded_tool__")
+        module.__file__ = os.path.abspath(page_path)
+        try:
+            exec(code, module.__dict__)  # noqa: S102 - 只執行本專案自己的頁面檔
+        except StopException:  # type: ignore[misc] - 舊頁的前置守衛：只停這段內嵌內容
+            st.caption("（這個工具目前的前置條件未滿足，內容已暫停。）")
+        except Exception as exc:  # noqa: BLE001 - 內嵌失敗要給人話，不要整頁紅字
+            st.error(f"這個工具在設定頁內載入失敗：{type(exc).__name__}: {exc}", icon="❌")
+    except FileNotFoundError:
+        st.error(f"找不到工具頁面：{page_path}", icon="❌")
+    finally:
+        st.set_page_config = real_set_page_config
+        st.switch_page = real_switch_page
+        st.dialog = real_dialog
 
 
 # ---------------------------------------------------------------- 各分類內容
@@ -302,22 +340,24 @@ def render_about():
 
 # ---------------------------------------------------------------- 面板本體
 
-def _render_nav():
-    """左側導覽：設定組（換右側內容）＋進階工具組（各自一頁）。回傳選中的分類 key。"""
+def _render_nav() -> str:
+    """左側導覽：設定組＋進階工具組（工具是內嵌，不換頁）。回傳目前選擇。"""
+    view = st.session_state.get("settings_view", DEFAULT_VIEW)
     with st.container(key="settings_nav"):
         st.markdown('<div class="nav-group">設定</div>', unsafe_allow_html=True)
         for key, label in CATEGORIES:
-            active = st.session_state.get("settings_section", "save") == key
-            if st.button(label, key=f"settings_nav_{key}", width="stretch",
-                         type="primary" if active else "secondary"):
-                st.session_state.settings_section = key
+            if st.button(label, key=f"settings_nav_{key.replace(':', '_')}", width="stretch",
+                         type="primary" if view == key else "secondary"):
+                st.session_state.settings_view = key
+                view = key
 
         st.markdown('<div class="nav-group">進階工具</div>', unsafe_allow_html=True)
-        for label, page, help_text in TOOLS:
-            # page_link 在彈窗（fragment）裡可直接導航；switch_page 在 fragment 內有限制，不用它
-            st.page_link(page, label=label, help=help_text, width="stretch")
-
-    return st.session_state.get("settings_section", "save")
+        for key, label, _page in TOOLS:
+            if st.button(label, key=f"settings_nav_{key.replace(':', '_')}", width="stretch",
+                         type="primary" if view == key else "secondary"):
+                st.session_state.settings_view = key
+                view = key
+    return view
 
 
 def render_settings_panel(*, in_dialog: bool = False):
@@ -346,17 +386,25 @@ def render_settings_panel(*, in_dialog: bool = False):
 
     nav_col, body_col = st.columns([1, 2.9], gap="large")
     with nav_col:
-        section = _render_nav()
+        view = _render_nav()
 
     with body_col:
         st.markdown('<div class="settings-body"></div>', unsafe_allow_html=True)
-        if section == "library":
+        if view in TOOL_BY_KEY:
+            tool_label, tool_page = TOOL_BY_KEY[view]
+            st.caption(f"進階工具 · {tool_label.split('　')[-1]}　（內嵌在設定頁內，不是另一個頁面）")
+            st.markdown('<div class="embedded-tool"></div>', unsafe_allow_html=True)
+            # 固定高度＋內部捲動：舊頁有些很長（逐首搜片 1000 行），不設高度的話彈窗會被撐到
+            # 比螢幕還高、按鈕跑到畫面外。這裡讓它自己在框內滾。
+            with st.container(height=520, border=False):
+                _render_embedded_page(tool_page)
+        elif view == "cat:library":
             render_library(music_state, library)
-        elif section == "download":
+        elif view == "cat:download":
             render_download()
-        elif section == "theme":
+        elif view == "cat:theme":
             render_theme()
-        elif section == "about":
+        elif view == "cat:about":
             render_about()
         else:
             render_save()
