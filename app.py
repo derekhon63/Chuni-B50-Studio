@@ -70,7 +70,7 @@ if __name__ in {"__main__", "__mp_main__"}:
         title="chu-gen-v2",
         host=os.environ.get("CHUGEN_HOST", "127.0.0.1"),
         port=int(os.environ.get("CHUGEN_PORT", "8080")),
-        show=False,
+        show=os.environ.get("CHUGEN_SHOW", "0") == "1",
         reload=False,
         native=False,
     )

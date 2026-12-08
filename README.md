@@ -19,6 +19,9 @@
 
 ## 快速開始
 
+最省事：雙擊專案根目錄的 `start.bat`。它會用 `.venv` 的 Python 起服務、自動開瀏覽器到
+`/save`、優先用 `_data` 開發副本；關掉那個黑窗就等於關掉程式。下面 1–3 是它背後做的事。
+
 ### 1. 環境（已建好可跳過）
 
 專案內的 `tools/uv`、`tools/python`、`.venv` 都不入版控。重建方式：
@@ -109,6 +112,7 @@ $env:PYTHONIOENCODING='utf-8'
 
 ```
 app.py              NiceGUI 入口（首頁導向 /save，五頁＋媒體／時間軸 API）
+start.bat           雙擊啟動（用 .venv、優先 _data、自動開瀏覽器）
 cli.py              功能入口：doctor/saves/save/prepare/timeline/preview/export/settings
 core/               純 Python 功能層（資料、取數、圖像、時間軸、渲染、各階段編排）
 app_ui/             NiceGUI 版面（nav／widgets／pages）與 HTTP 轉接（media/edit/preview API）
