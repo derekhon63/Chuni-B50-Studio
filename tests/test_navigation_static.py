@@ -13,7 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "st_app.py"
-SETTINGS = ROOT / "utils" / "SettingsPanel.py"
+SETTINGS = ROOT / "st_pages" / "_settings_panel.py"
 SETTINGS_PAGE = ROOT / "st_pages" / "0_homepage.py"
 SETUP = ROOT / "st_pages" / "1_Setup_Achivments.py"
 
@@ -136,20 +136,28 @@ class SettingsEntriesTest(unittest.TestCase):
 
 
 class SettingsEntryWiringTest(unittest.TestCase):
-    """設定入口在側欄左下、按了開彈窗；頁面與彈窗共用同一份面板。"""
+    """設定入口在側欄左下、按了開彈窗；頁面與彈窗共用同一份面板，而且面板走熱載入。"""
 
     def test_sidebar_button_opens_dialog(self):
         src = APP.read_text(encoding="utf-8")
-        self.assertIn("SettingsPanel.settings_dialog()", src,
-                      "側欄按鈕沒有接上設定彈窗")
+        self.assertIn('load_fresh("st_pages/_settings_panel.py").settings_dialog()', src,
+                      "側欄按鈕沒有接上設定彈窗（或改回了會被快取的 import）")
         self.assertIn('key="open_settings"', src)
 
     def test_dialog_and_page_share_one_panel(self):
-        self.assertIn("@st.dialog", SETTINGS.read_text(encoding="utf-8"),
-                      "設定面板缺少 st.dialog 入口")
-        self.assertIn("def settings_dialog", SETTINGS.read_text(encoding="utf-8"))
-        self.assertIn("render_settings_panel()", SETTINGS_PAGE.read_text(encoding="utf-8"),
-                      "0_homepage.py 沒有沿用同一份面板（會兩邊長歪）")
+        panel = SETTINGS.read_text(encoding="utf-8")
+        self.assertIn("@st.dialog", panel, "設定面板缺少 st.dialog 入口")
+        self.assertIn("def settings_dialog", panel)
+        page = SETTINGS_PAGE.read_text(encoding="utf-8")
+        self.assertIn('load_fresh("st_pages/_settings_panel.py")', page,
+                      "0_homepage.py 沒有走熱載入（改完會看到舊畫面）")
+        self.assertIn("render_settings_panel()", page)
+
+    def test_panel_lives_in_page_layer_not_utils(self):
+        # 使用者要求：改完存檔就生效。放 utils/ 會被模組快取住，必須重啟。
+        self.assertFalse((ROOT / "utils" / "SettingsPanel.py").exists(),
+                         "設定面板又搬回 utils/ 了；那樣改完要重啟程式才看得到")
+        self.assertTrue(SETTINGS.exists())
 
 
 class NewSaveRoutingTest(unittest.TestCase):

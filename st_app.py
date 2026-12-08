@@ -11,7 +11,8 @@ import streamlit as st
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
 from utils import DataUtils as DU
-from utils import SaveChips, SettingsPanel
+from utils import SaveChips
+from utils.hotload import load_fresh
 
 
 # 控制台默认代码页不是 UTF-8 时（手工 `streamlit run st_app.py`，未走 start.bat 的
@@ -193,11 +194,13 @@ pg = st.navigation(nav_dict, expanded=True)
 # 側欄最左下：設定入口。按了開彈窗（st.dialog），不佔流程編號、也不換頁。
 # 放在這裡而不是 st.navigation 的清單裡，是因為 st.navigation 的項目會依流程順序排，
 # 沒辦法單獨把某一項壓到側欄底部；設定屬於「全域」而非流程，位置也該在最後。
+# 設定面板本體在 st_pages/_settings_panel.py（頁面腳本層）：每次用 load_fresh 重新執行，
+# 改完存檔、刷新頁面就是新的，不必重啟程式（2026-12-08 使用者要求）。
 with st.sidebar:
     with st.container(key="settings_entry"):
         if st.button("⚙　設定", key="open_settings", width="stretch",
                      help="全域設定與進階工具：下載器、曲庫、模板、舊頁入口"):
-            SettingsPanel.settings_dialog()
+            load_fresh("st_pages/_settings_panel.py").settings_dialog()
 
 # ========== 运行页面 ==========
 pg.run()

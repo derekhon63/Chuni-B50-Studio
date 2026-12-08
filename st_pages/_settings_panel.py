@@ -14,9 +14,10 @@
 - `st_app.py` 側欄左下「⚙ 設定」按鈕 → `settings_dialog()`（彈窗）
 - `st_pages/0_homepage.py` → `render_settings_panel()`（直接開頁面的備援／深連結）
 
-只組裝現成模組，不重寫業務邏輯：抓取設定用 utils/fetch_settings.py、模板能力用
-utils/ThemeJobs.py、曲庫用 utils/DataUtils.py／SheetConstantSync.py、存檔資訊用
-utils/SaveChips.py（只讀）。
+**放在 st_pages/（頁面腳本層）而不是 utils/**：兩邊都用 utils.hotload.load_fresh 每次
+重新執行本檔，所以改完存檔、刷新頁面就生效，不必重啟程式（Streamlit 只熱載入頁面腳本，
+import 過的 utils 模組會卡在模組快取裡——2026-12-08 就因此讓使用者看到舊的設定頁）。
+這裡只 import 穩定的 utils 函式庫；本檔自身的內容屬於可熱改的 UI。
 """
 import os
 
