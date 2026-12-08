@@ -75,6 +75,24 @@ def data_root() -> str:
     return DATA_ROOT
 
 
+def resolve_data_path(path) -> str:
+    """資料路徑解析：絕對路徑原樣回；相對路徑一律錨在 DATA_ROOT 下。
+
+    存檔裡存的 `b30_datas\\...`、`videos\\downloads\\...` 都是相對路徑，舊版靠「啟動時
+    chdir 到資料根」成立。這裡改成顯式解析，呼叫端不必先 chdir。
+    """
+    if not path:
+        return ""
+    return path if os.path.isabs(path) else os.path.normpath(os.path.join(DATA_ROOT, path))
+
+
+def resolve_app_path(path) -> str:
+    """隨程式分發的資產路徑（assets/ 底下的字體、底圖、BgClips）：錨在 APP_ROOT 下。"""
+    if not path:
+        return ""
+    return path if os.path.isabs(path) else os.path.normpath(os.path.join(APP_ROOT, path))
+
+
 def enter_data_root():
     """chdir 到資料根，回傳舊的 cwd（給 cli 進場／離開用）。
 

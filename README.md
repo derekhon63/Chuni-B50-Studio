@@ -13,9 +13,9 @@
 | 引擎 `core/` | 13 個模組已就位：`paths` `variables` `contracts` `save_state` `save_index` `page_utils` `sheet_constant_sync` `text_render` `card_library` `video_cache` `ffmpeg` `music_meta` `timeline_ops`；零 UI 框架、零 `utils` import |
 | 舊引擎 `utils/` | 帶 streamlit 的 13 個模組與已搬進 `core/` 的原檔全部刪除；剩 8 個尚未搬、目前無入口引用 |
 | `cli.py` | 已建立：`doctor`、`saves list`、`timeline summary/show/set/move/delete/resize/reorder/split-text` |
-| 新外殼 `app_ui/`、`app.py` | 尚未建立 |
-| 測試 | 94 條：SaveState 52、時間軸契約 38、切分守門 4。全部在**沒有 streamlit** 的 `.venv` 上綠 |
-| 可執行 | CLI 的 ③ 剪輯資料操作；出片仍不可 |
+| 新外殼 `app_ui/`、`app.py` | 施工中：`app_ui/media_route.py`（FastAPI Range 路由）已就位，頁面與 `app.py` 未建立 |
+| 測試 | 122 條：SaveState 52、時間軸契約 38、切分守門 4、預覽 16、媒體 12。全部在**沒有 streamlit** 的 `.venv` 上綠 |
+| 可執行 | CLI 的 ③ 剪輯資料操作與 `preview` 單幀合成；出片仍不可 |
 
 ## 動手前
 

@@ -76,7 +76,16 @@ $env:PYTHONIOENCODING='utf-8'
 4. **utils/ 剩下 8 個無 streamlit 的模組**（CardJobs、FilterUtils、IntroBackground、OAuthUtils、PrepareJobs、PreviewMedia、SegmentUtils、ThemeJobs）目前沒有入口引用；P2／P4 要用時從凍結倉庫對照搬到 core。
 5. `app.py`／`app_ui/`／`web/` 都還沒建；首跑 `start.bat` 還沒寫（P6）。
 
-## 4. 下一步（波 2：預覽）
+## 4. 波 2 進度（2026-12-09 00:1x）
+
+- `core/preview.py`：`board_has_transparency`、`bg_frame_rgba`、`extract_video_frame_bytes`、`encode_overlay_layer_data_url`、`base_render_config`、`compose_program_frame`、`load_style_config`；`@st.cache_data` → `lru_cache`（mtime 進鍵）。路徑分流：存檔內路徑走 `core.paths.resolve_data_path`、assets／字體走 `resolve_app_path`。
+- `core/media.py`：純邏輯（路徑白名單、Range 解析、1MB 分塊、內容定址快取、token 比對）。
+- `app_ui/media_route.py`：`build_media_router(token, data_root, app_root)`，GET/HEAD `/media?t=&p=`，支援 206／416／HEAD，不 import nicegui（可用 TestClient 測）。
+- `cli.py preview`：`--save --section --index [--at] [--max-w] [--out]`，實測真實存檔 main[0] 出 960×540 JPEG（107,239 bytes）。
+- 測試：122 條全綠（新增 preview 16、media 12）。
+- 踩坑：`cli` 進場會 chdir 到資料根，`--out` 的相對路徑若在進場後才算 `abspath` 會寫進資料根（實測一度寫進凍結舊倉庫的 `_tmp`，已清掉並改成「以呼叫者 cwd 為準」）。寫入類命令一律先確認輸出路徑絕對值。
+
+## 5. 下一步（波 3：NiceGUI 外殼與元件）
 
 - `core/preview.py`：把 ProgramMonitor 的 `compose_program_frame`／`bg_frame_rgba` 與 NlePlayer 的 payload 純資料段搬成 core，加 `cli.py timeline preview` 出一張 PNG。
 - `core/media.py`＋`app_ui/media_route.py`：FastAPI Range 路由取代 PreviewMedia 的第二端口。

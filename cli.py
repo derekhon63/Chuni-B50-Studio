@@ -278,6 +278,44 @@ def cmd_timeline_split_text(args) -> int:
     return 0
 
 
+def cmd_preview(args) -> int:
+    """合成監視器的單幀預覽圖（與出片同樣的圖層座標，證明預覽邏輯不黏 UI）。"""
+    from core import preview
+
+    # 相對的輸出路徑要以「使用者執行 cli 的目錄」為準；進場後 cwd 會切到資料根，
+    # 那時再 abspath 會把圖寫進資料根（實測踩過：一度寫進凍結舊倉庫的 _tmp）。
+    caller_cwd = os.getcwd()
+
+    with _DataRoot():
+        entry = _resolve_save(args.save)
+        _, video_config = _load_timeline(entry)
+        items = video_config.get(args.section) or []
+        if not (0 <= args.index < len(items)):
+            raise CoreError("index_out_of_range",
+                            f"{args.section} 只有 {len(items)} 段，索引 {args.index} 超界")
+        item = items[args.index]
+        style_path = entry["paths"].get("custom_style") or ""
+        style_cfg = preview.load_style_config(style_path)
+        text_val = str(item.get("text") or "")
+        jpeg, width, height = preview.compose_program_frame(
+            item, args.section, style_cfg, text_val,
+            preview_sec=args.at, max_w=args.max_w,
+        )
+        if args.out:
+            out_path = args.out if os.path.isabs(args.out) else os.path.join(caller_cwd, args.out)
+        else:
+            out_path = os.path.join(
+                core_paths.APP_ROOT, "_tmp",
+                f"preview_{entry['username']}_{entry['save_id']}_{args.section}_{args.index}.jpg")
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        with open(out_path, "wb") as f:
+            f.write(jpeg)
+    _emit({"save": f"{entry['username']}/{entry['save_id']}", "section": args.section,
+           "index": args.index, "out": out_path, "width": width, "height": height,
+           "bytes": len(jpeg)})
+    return 0
+
+
 # ---------------------------------------------------------------- parser
 
 
@@ -354,6 +392,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--index", type=int, required=True)
     p.add_argument("--seg", type=int, default=0)
     p.set_defaults(func=cmd_timeline_split_text)
+
+    preview = sub.add_parser("preview", help="合成監視器單幀預覽圖（JPEG）")
+    preview.add_argument("--save", required=True, help="存檔：user/saveid 或 latest")
+    preview.add_argument("--section", choices=SECTIONS, default="main")
+    preview.add_argument("--index", type=int, default=0)
+    preview.add_argument("--at", type=float, default=None, help="取第幾秒的畫面（預設用 clip 的 start）")
+    preview.add_argument("--max-w", type=int, default=960, help="輸出寬度（預設 960）")
+    preview.add_argument("--out", default=None, help="輸出路徑（預設 _tmp/preview_*.jpg）")
+    preview.set_defaults(func=cmd_preview)
 
     return parser
 
