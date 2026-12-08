@@ -18,6 +18,7 @@ import time
 from nicegui import ui
 
 from app_ui import nav
+from app_ui.pages import edit_list
 from core import frontend_assets, timeline_ops
 from core.contracts import CoreError, NotReady
 
@@ -171,30 +172,46 @@ def register(session, runner, media_url_for) -> None:
                     _apply_payload(payload)
                 refresh_inspector()
 
-            with ui.column().classes("w-full gap-2"):
-                with ui.row().classes("w-full items-center gap-3"):
-                    ui.label("時間軸").classes("text-sm font-bold")
-                    sel_label = ui.label("—").classes("text-xs chugen-muted")
-                    stats_label = ui.label("").classes("text-xs chugen-muted")
-                    ui.space()
-                    ui.button("重新載入", on_click=on_reload).props("dense")
-                    ui.link("切換存檔（①）", "/save").classes("text-xs")
+            with ui.tabs().classes("w-full") as tabs:
+                timeline_tab = ui.tab("時間軸")
+                list_tab = ui.tab("清單（clip_id）")
 
-                hint_label = ui.label("").classes("text-xs text-amber-300")
-                ui.html('<div id="nle-host" class="w-full"></div>')
+            def on_tab_change(event) -> None:
+                """從清單改完順序／起止回來時，時間軸要重讀，不然看到的是舊資料。"""
+                if event.value == timeline_tab:
+                    ui.run_javascript("window.chugenRefreshTimeline()")
 
-                with ui.row().classes("w-full gap-3 items-start"):
-                    with ui.column().classes("flex-1 gap-1"):
-                        ui.label("監視器").classes("text-xs chugen-muted")
-                        monitor = ui.image("").classes("w-full rounded")
-                    with ui.column().classes("w-[520px] gap-1"):
-                        ui.label("播放器").classes("text-xs chugen-muted")
-                        ui.html(
-                            '<video id="chugen-player" controls preload="metadata" '
-                            'style="width:100%;display:none;background:#000;border-radius:8px">'
-                            "</video>"
-                            '<img id="chugen-still" alt="片段畫面" '
-                            'style="width:100%;display:none;border-radius:8px" />')
+            tabs.on_value_change(on_tab_change)
+
+            with ui.tab_panels(tabs, value=timeline_tab).classes("w-full"):
+                with ui.tab_panel(timeline_tab):
+                    with ui.column().classes("w-full gap-2"):
+                        with ui.row().classes("w-full items-center gap-3"):
+                            ui.label("時間軸").classes("text-sm font-bold")
+                            sel_label = ui.label("—").classes("text-xs chugen-muted")
+                            stats_label = ui.label("").classes("text-xs chugen-muted")
+                            ui.space()
+                            ui.button("重新載入", on_click=on_reload).props("dense")
+                            ui.link("切換存檔（①）", "/save").classes("text-xs")
+
+                        hint_label = ui.label("").classes("text-xs text-amber-300")
+                        ui.html('<div id="nle-host" class="w-full"></div>')
+
+                        with ui.row().classes("w-full gap-3 items-start"):
+                            with ui.column().classes("flex-1 gap-1"):
+                                ui.label("監視器").classes("text-xs chugen-muted")
+                                monitor = ui.image("").classes("w-full rounded")
+                            with ui.column().classes("w-[520px] gap-1"):
+                                ui.label("播放器").classes("text-xs chugen-muted")
+                                ui.html(
+                                    '<video id="chugen-player" controls preload="metadata" '
+                                    'style="width:100%;display:none;background:#000;'
+                                    'border-radius:8px"></video>'
+                                    '<img id="chugen-still" alt="片段畫面" '
+                                    'style="width:100%;display:none;border-radius:8px" />')
+                with ui.tab_panel(list_tab):
+                    list_status = ui.label("").classes("text-xs chugen-muted")
+                    await edit_list.list_panel(session, list_status)
 
             # 前端資產與初始掛載
             ui.add_css(frontend_assets.read_asset("timeline.css"))

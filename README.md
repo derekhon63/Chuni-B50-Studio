@@ -14,7 +14,7 @@
 | 核心功能 | ①存檔 ②準備 ④匯出 ⑤設定 的業務都在 `core/*_ops.py`，CLI 各有子命令 |
 | UI | `app.py` ＋ 五頁（`/save` `/prepare` `/edit` `/export` `/settings`）與左側五步導覽 |
 | 渲染 | CPU 的 ffmpeg 管線（GPU 後端已移除）；影格、編碼、拼接都走 `core/ffmpeg.py` 與 `core/render_cpu.py` |
-| 測試 | 456 條全綠：`python -m unittest discover tests` |
+| 測試 | 471 條全綠：`python -m unittest discover tests` |
 | 環境 | 專案內 uv＋CPython 3.13.15，**沒有 streamlit**；`requirements.lock.txt` 為交付鎖檔 |
 
 ## 快速開始
@@ -85,12 +85,15 @@ $env:CHUGEN_DATA_ROOT=(Resolve-Path _data).Path
 .venv\Scripts\python.exe app.py        # http://127.0.0.1:8080/save
 ```
 
-左側導覽：① 存檔（切換唯一入口）→ ② 準備（卡片／素材）→ ③ 剪輯（時間軸）→ ④ 匯出（烘焙／渲染／拼接）→ ⑤ 設定。
-時間軸可以拖曳改時長、剪開、換位；改動會寫回 `video_configs.json`，重新整理後數值一致。
-長工作（卡片、素材、渲染）跑在執行緒池，進度一律讀 `save_manifest.json` 的 `run` 欄位。
+左側導覽：① 存檔（切換唯一入口）→ ② 準備（卡片／素材）→ ③ 剪輯（時間軸／clip_id 清單）→
+④ 匯出（烘焙／渲染／拼接）→ ⑤ 設定（模板／版本／逐首來源／素材重生成／登入）。
+時間軸可以拖曳改時長、剪開、換位；清單 tab 用穩定 clip_id 換順序與改起止秒；改動都會寫回
+`video_configs.json`，重新整理後數值一致。長工作（卡片、素材、渲染）跑在執行緒池，進度一律讀
+`save_manifest.json` 的 `run` 欄位。
 
-⑤ 設定只放模板／版本／逐首來源／素材重生成；抓取設定與下載引擎切換刻意不進 UI
-（`cli.py settings show/set` 改），逐首來源可手動指定本機影片檔。
+⑤ 設定只放模板／版本／逐首來源／素材重生成／登入；抓取設定與下載引擎切換刻意不進 UI
+（`cli.py settings show/set` 改）。逐首來源可指定本機影片檔，或貼 YouTube／Bilibili 連結讓
+core 下載後換上（下載失敗會顯示原因，不會寫壞存檔）。
 
 ### 5. 測試
 
@@ -110,7 +113,7 @@ cli.py              功能入口：doctor/saves/save/prepare/timeline/preview/ex
 core/               純 Python 功能層（資料、取數、圖像、時間軸、渲染、各階段編排）
 app_ui/             NiceGUI 版面（nav／widgets／pages）與 HTTP 轉接（media/edit/preview API）
 web/components/     時間軸前端資產（timeline.html/css/js）
-tests/              456 條 unittest（契約測試＋切分守門）
+tests/              471 條 unittest（契約測試＋切分守門）
 docs/               交接與設計文件；最新一份是 交接_2026-12-09_02-36.md
 ```
 
@@ -124,10 +127,9 @@ docs/               交接與設計文件；最新一份是 交接_2026-12-09_02
 
 ## 還沒做
 
-1. 剪輯頁目前仍用時間軸（索引事件）操作；core 已有 clip_id 版排序／起止秒入口，
-   但 UI 還沒有對應的清單式編輯器。
-2. 手動影片來源只接受本機檔案；貼 URL 由 core 下載的入口還沒做。
-3. ⑤ 設定不含抓取設定與下載引擎切換（刻意；用 CLI 改）。
+1. 貼連結下載走 pytubefix 抓 YouTube 時會回 `RegexMatchError`（YouTube 頁面／風控變動，
+   庫解析不到）；要真的下載成功需更新 pytubefix、改用 yt-dlp 或提供 cookies。
+2. ⑤ 設定不含抓取設定與下載引擎切換（刻意；用 CLI 改）。
 3. `start.bat` 首次安裝鏈（uv 下載、進度顯示、錯誤訊息人話化）。
 4. 公開前整理：`global_config.yaml` 的本機 proxy 設定、素材授權、README 陌生人測試。
 

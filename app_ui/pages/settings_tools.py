@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from nicegui import ui
 
-from app_ui import widgets
-from core import settings_ops
+from app_ui import oauth_login, widgets
+from core import clip_edit_ops, settings_ops
 from core.contracts import CoreError, NotReady
 
 VIDEO_COLUMNS = [
@@ -162,7 +162,7 @@ async def videos_tab(session, status) -> None:
                     return
                 try:
                     result = await widgets.run_blocking(
-                        settings_ops.set_local_video, paths, clip.value,
+                        clip_edit_ops.set_video_file, dict(paths), "main", clip.value,
                         path_input.value or "")
                 except (CoreError, NotReady) as exc:
                     widgets.notify_exception(exc)
@@ -175,8 +175,37 @@ async def videos_tab(session, status) -> None:
                 await body.refresh()
 
             ui.button("指定本機檔", on_click=on_set).props("dense unelevated")
-        ui.label("手動指定只改「實際檔案」，不動下載器配源；檔案不存在會被擋。").classes(
-            "text-xs chugen-muted")
+        with ui.row().classes("items-center gap-2"):
+            url_input = ui.input("影片連結（YouTube／Bilibili）").classes("w-[520px]")
+
+            async def on_download() -> None:
+                if not clip.value:
+                    ui.notify("先選一首", type="warning")
+                    return
+                link = (url_input.value or "").strip()
+                if not link:
+                    ui.notify("先貼連結", type="warning")
+                    return
+                status.set_text(f"下載中：{link}")
+                try:
+                    result = await widgets.run_blocking(
+                        clip_edit_ops.set_video_url, dict(paths), "main", clip.value, link)
+                except (CoreError, NotReady) as exc:
+                    widgets.notify_exception(exc)
+                    status.set_text(f"下載失敗：{exc}")
+                    return
+                except Exception as exc:  # noqa: BLE001 - 下載失敗不能靜默
+                    widgets.notify_exception(exc)
+                    status.set_text(f"下載失敗：{exc}")
+                    return
+                status.set_text(f"{result['clip_id']} 已換成 {result['platform']} 影片："
+                                f"{result['video']}")
+                url_input.set_value("")
+                await body.refresh()
+
+            ui.button("下載並換源", on_click=on_download).props("dense unelevated")
+        ui.label("手動指定只改「實際檔案」，不動下載器配源；本機檔不存在會被擋，"
+                 "連結只支援 YouTube／Bilibili。").classes("text-xs chugen-muted")
 
     await body()
     widgets.watch_save(session, body)
@@ -207,4 +236,30 @@ def regen_tab(session, status) -> None:
             "text-xs chugen-muted")
 
 
-__all__ = ["themes_tab", "versions_tab", "videos_tab", "regen_tab"]
+def login_tab(status) -> None:
+    """查分器授權（OAuth）：用瀏覽器授權，結果由頁面每 2 秒輪詢 `pop_auth_result`。
+
+    這裡只負責開授權頁；換票與落盤在 `app_ui/oauth_login`，憑證只存本機。
+    """
+    ui.label("查分器帳號授權：按鈕會開瀏覽器授權頁，完成後回本頁看結果。").classes(
+        "text-sm")
+
+    def launcher(server: str):
+        def on_login() -> None:
+            url, error = oauth_login.begin_auth(server)
+            if error:
+                ui.notify(error, type="negative")
+                return
+            ui.navigate.to(url, new_tab=True)
+            status.set_text(f"已開 {server} 授權頁，完成後回本頁")
+
+        return on_login
+
+    with ui.row().classes("items-center gap-2"):
+        ui.button("登入 fish", on_click=launcher("fish")).props("dense")
+        ui.button("登入 lxns", on_click=launcher("lxns")).props("dense")
+    ui.label("憑證只寫本機檔案；下載引擎與抓取參數仍走 CLI（cli.py settings）。").classes(
+        "text-xs chugen-muted")
+
+
+__all__ = ["themes_tab", "versions_tab", "videos_tab", "regen_tab", "login_tab"]

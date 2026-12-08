@@ -269,6 +269,7 @@ class UiImportTest(unittest.TestCase):
         "app_ui.pages.step2_prepare",
         "app_ui.pages.step3_edit",
         "app_ui.pages.step4_export",
+        "app_ui.pages.edit_list",
         "app_ui.pages.settings",
         "app_ui.pages.settings_tools",
     )
