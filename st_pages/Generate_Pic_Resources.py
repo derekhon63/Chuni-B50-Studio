@@ -7,6 +7,7 @@ from utils.Variables import root_path, music_info_path, jp_music_info_path, intl
 from utils.DataUtils import load_config_with_types, _load_optional_json
 from utils.ImageUtils import save_version_selection, positive_constant
 from utils.CardJobs import plan_card_jobs, run_card_jobs
+from utils import SaveChips
 from utils import VersionPicker
 
 def st_generate_b30_images(placeholder, save_paths, force_regen=False, version_columns=None):
@@ -105,96 +106,13 @@ def st_generate_b30_images(placeholder, save_paths, force_regen=False, version_c
 st.title("Step 1: 生成 Best50 成绩底图")
 
 ### Savefile Management - Start ###
-if "username" in st.session_state:
-    st.session_state.username = st.session_state.username
-
-if "save_id" in st.session_state:
-    st.session_state.save_id = st.session_state.save_id
-
-username = st.session_state.get("username", None)
-save_id = st.session_state.get("save_id", None)
-# 声明成 dict 而不是 None：这是模块级变量，函数与 @st.fragment 里读到的是它的
-# **声明类型**，判空守卫的窄化带不进那些作用域——保持 None 的话每处
-# current_paths['x'] 都要再摊一条"None 不可下标"（实测 7 页 37 条）。
-# get_data_paths 永远返回非空 dict，所以拿不到存档时它就是下面的空 dict，
-# 各页的 `not current_paths` 守卫照样拦得住。
-current_paths: dict = {}
-data_loaded = False
-
-if not username:
-    st.error("请先获取 Best50 存档！", icon="❌")
-    st.stop()
-    
-with st.container(border=True):
-    if save_id:
-        # load save data
-        current_paths = get_data_paths(username, save_id)
-        data_loaded = True
-        # st.write(f"当前存档【用户名：{username}，存档时间：{save_id}】")
-        # 方案2：指标卡片式显示
-        info_col1, info_col2 = st.columns([1.15, .85])
-        with info_col1:
-            st.metric(
-                label="当前用户",
-                value=username
-            )
-        with info_col2:
-            st.metric(
-                label="存档时间",
-                value=save_id
-            )
-
-        # 存档区域：建档写、旧存档按曲目推断；判不出时让用户选一次，写回 sidecar 后不再询问。
-        meta = read_save_meta(current_paths['meta_file'])
-        region = (meta or {}).get('region')
-        if region in ('CN', 'INT', 'JP'):
-            region_label = {'CN': '国服', 'INT': '国际服', 'JP': '日服'}[region]
-            source_label = {
-                'build': '建档记录',
-                'inferred': '旧存档按曲目推断',
-                'user': '手动指定',
-            }.get((meta or {}).get('region_source'), '来源未知')
-            st.caption(f"存档区域：{region_label}（{source_label}）")
-        else:
-            st.warning("这份存档看不出是国服、国际服还是日服（歌曲 id 都落在三服交集里）。选一次会记到"
-                       "存档目录的 save_meta.json，之后不再询问。")
-            pick_col, btn_col = st.columns([2, 1], vertical_alignment="center")
-            with pick_col:
-                picked = st.radio("存档区域", ["国服", "国际服", "日服"], horizontal=True,
-                                  label_visibility="collapsed", key=f"save_region_pick_{save_id}")
-            with btn_col:
-                if st.button("记录区域", width='stretch'):
-                    write_save_meta(current_paths['meta_file'], server=(meta or {}).get('server'),
-                                    region={'国服': 'CN', '国际服': 'INT', '日服': 'JP'}[picked], source='user')
-                    st.toast(f"已记录存档区域：{picked}", icon="✅")
-                    st.rerun()
-    else:
-        st.warning("未索引到存档，请在下方「更换 Best50 存档」中选择一份，或回到存档管理页重新获取！", icon="⚠️")
-
-    with st.expander("更换 Best50 存档"):
-        st.info("""
-                要更换不同用户的存档，请回到存档管理页指定其他用户名
-                - 请确保编辑区域未加载任何数据。
-                """, icon="ℹ️")
-        versions = get_user_versions(username)
-        if versions:
-            save_col1, save_col2 = st.columns([1.25, .75])
-            with save_col1:
-                selected_save_id = st.selectbox(
-                    "选择存档", versions, label_visibility="collapsed",
-                    format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
-                )
-            with save_col2:
-                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch'):
-                    if selected_save_id:
-                        st.session_state.save_id = selected_save_id
-                        st.session_state.viewing_data_loaded = False
-                        st.rerun()
-                    else:
-                        st.error("无效的存档路径！", icon="❌")
-        else:
-            st.warning("未找到任何存档，请先在存档管理页获取！", icon="⚠️")
-            st.stop()
+# 存檔切換只在「① 存檔」頁（使用者要求）：其他頁面不再放任何存檔下拉／chips／popover。
+# 這裡只讀目前存檔；重整頁面後由 st_app 的 restore_session 從 last_save 還原。
+_entry = SaveChips.current_save()
+username = _entry["username"]
+save_id = _entry["save_id"]
+current_paths: dict = _entry["paths"]
+data_loaded = True
 ### Savefile Management - End ###
 
 # 走到这里说明上面的「更换 Best50 存档」出口已经渲染过了，再往下就必需 current_paths

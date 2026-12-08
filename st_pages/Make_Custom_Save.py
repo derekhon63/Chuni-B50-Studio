@@ -12,9 +12,6 @@ from utils import SaveChips
 
 st.title("编辑 Best50 数据")
 
-# ===== 存檔列（改造報告 §4：全站共用 chips）=====
-_save_entry = SaveChips.render_save_bar("custom_save_bar")
-SaveChips.render_state_banner(_save_entry)
 
 SORT_FIELDS = {
     "曲目 ID": "id",
@@ -118,71 +115,13 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 ### Savefile Management - Start ###
-username = st.session_state.get("username", None)
-save_id = st.session_state.get("save_id", None)
-# 声明成 dict 而不是 None：这是模块级变量，函数与 @st.fragment 里读到的是它的
-# **声明类型**，判空守卫的窄化带不进那些作用域——保持 None 的话每处
-# current_paths['x'] 都要再摊一条"None 不可下标"（实测 7 页 37 条）。
-# get_data_paths 永远返回非空 dict，所以拿不到存档时它就是下面的空 dict，
-# 各页的 `not current_paths` 守卫照样拦得住。
-current_paths: dict = {}
-data_loaded = False
-
-if not username:
-    st.error("请先获取 Best50 存档！", icon="❌")
-    st.stop()
-    
-with st.container(border=True):
-    if save_id:
-        # load save data
-        current_paths = get_data_paths(username, save_id)
-        data_loaded = True
-        # st.write(f"当前存档【用户名：{username}，存档时间：{save_id}】")
-        # 方案2：指标卡片式显示
-        info_col1, info_col2 = st.columns([1.15, .85])
-        with info_col1:
-            st.metric(
-                label="当前用户",
-                value=username
-            )
-        with info_col2:
-            st.metric(
-                label="存档时间",
-                value=save_id
-            )
-    else:
-        st.warning("未索引到存档，请先加载存档数据！", icon="⚠️")
-
-    with st.expander("更换 Best50 存档"):
-        st.info("""
-                要更换不同用户的存档，请回到存档管理页指定其他用户名
-                - 请确保编辑区域未加载任何数据。
-                """, icon="ℹ️")
-        versions = get_user_versions(username)
-        if versions:
-            save_col1, save_col2 = st.columns([1.25, .75])
-            with save_col1:
-                selected_save_id = st.selectbox(
-                    "选择存档", versions, label_visibility="collapsed",
-                    format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
-                )
-            with save_col2:
-                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch'):
-                    if selected_save_id:
-                        st.session_state.save_id = selected_save_id
-                        st.session_state.viewing_data_loaded = False
-                        st.session_state.editing_data_loaded = False
-                        # 换存档要连已加载的数据一起丢：只置 editing_data_loaded=False 的话，
-                        # 下次「加载数据」会因为 editing_b50_data 还在而直接沿用上一份存档的成绩
-                        for stale_key in ('editing_b50_data', 'processed_data', 'viewing_b50_data',
-                                          'data_editor', 'sortable_items', 'sort_signature'):
-                            st.session_state.pop(stale_key, None)
-                        st.rerun()
-                    else:
-                        st.error("无效的存档路径！", icon="❌")
-        else:
-            st.warning("未找到任何存档，请先在存档管理页获取！", icon="⚠️")
-            st.stop()
+# 存檔切換只在「① 存檔」頁（使用者要求）：其他頁面不再放任何存檔下拉／chips／popover。
+# 這裡只讀目前存檔；重整頁面後由 st_app 的 restore_session 從 last_save 還原。
+_entry = SaveChips.current_save()
+username = _entry["username"]
+save_id = _entry["save_id"]
+current_paths: dict = _entry["paths"]
+data_loaded = True
 ### Savefile Management - End ###
 
 ### Data Editing Section - Start ###

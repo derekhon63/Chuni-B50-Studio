@@ -36,11 +36,10 @@ if not _music_state["core_ready"]:
                  "請確認網路後重啟程序。", icon="⚠️")
 
 # ===== 存檔列（改造報告 §4）=====
-# 這頁是建檔入口，同時也是「我有哪些存檔、各自到哪一步」的總覽：
-# 頂部一列 chips 直接切換，選中後下面各區塊就作用在那份存檔上。
-_save_entry = SaveChips.render_save_bar("setup_save_bar", allow_none=True, show_reset=False)
-if _save_entry:
-    SaveChips.render_state_banner(_save_entry)
+# 這裡刻意不再放頁首那一列：存檔切換改成下面「b50 存档读取 / 编辑」框內的那份
+# （chips 取代原本的下拉），避免同一頁出現兩套存檔入口。
+
+### Savefile Management - Start ###
 
 # 展示授权结果（换票由 OAuthUtils 的本地回环监听完成，下面的等待 fragment 取到结果后整页重绘）
 if "oauth_callback_msg" in st.session_state:
@@ -1044,51 +1043,36 @@ def load_user_info(username):
     return False
 
 st.divider()
-if st.session_state.get('config_saved', False):
+# 直接從網址進這一頁（或 AppTest 單跑）時 st_app 沒跑過，session 裡不會有還原的存檔；
+# restore_session 是幂等的，補一次讓「我的存檔」清單不會因為 session 空就整塊消失。
+SaveChips.restore_session()
+# 原本這裡只認 config_saved（要按過「確定」才顯示存檔清單）。重整頁面後 session 只剩
+# restore_session 還原的 username，那時清單會整塊消失，看起來像「我的存檔不見了」。
+# 有還原到存檔就一起顯示；沒有存檔時仍舊要求先命名。
+if st.session_state.get('config_saved', False) or st.session_state.get('username'):
     st_init_cache_pathes()
 
     _col_left, _col_right = st.columns(2, gap="medium")
     with _col_left:
         st.write("b50 存档读取 / 编辑")
-        versions = get_user_versions(username)
-        save_labels = {v: _save_version_label(username, v) for v in versions}
-        if versions:
-            with st.container(border=True):
-                st.info(f"新存档可能无法立刻显示，单击其他存档即可刷新。", icon="ℹ️")
-                selected_save_id = st.selectbox(
-                    "选择一份已保存的存档",
-                    versions,
-                    format_func=lambda x: save_labels.get(x) or str(x)
-                )
-                col1, col2, col3 = st.columns(3, gap="small")
+        with st.container(border=True):
+            # 存檔切換只存在於這一頁（使用者要求）：chips 點一下就切換，不再需要
+            # 「載入此存檔」那一顆；「顯示 N/M」與目前階段就寫在同一個框裡。
+            picked = SaveChips.render_picker("setup_save_picker")
+            selected_save_id = (picked or {}).get("save_id")
+            picked_user = (picked or {}).get("username")
+            if selected_save_id:
+                st.caption(f"目前存檔：{picked_user} / {selected_save_id}")
+                col1, col2 = st.columns(2, gap="small")
                 with col1:
-                    if st.button("加载此存档", width='stretch'):
-                        if selected_save_id:
-                            st.session_state.save_id = selected_save_id
-                            if load_user_info(username):
-                                st.toast("已加载您的存档。", icon="✅")
-                            else:
-                                st.warning("存档加载成功，但未找到用户信息。", icon="⚠️")
-                            st.session_state.data_updated_step1 = True
-                            st.session_state.config_saved = True
-                            time.sleep(1)
-                            st.rerun()
-                        else:
-                            st.error("未指定有效的存档路径！", icon="❌")
-                with col2:
-                    version_dir = get_user_version_dir(username, selected_save_id)
+                    version_dir = get_user_version_dir(picked_user, selected_save_id)
                     if st.button("打开文件夹", help=version_dir, width='stretch'):
-                        if os.path.exists(version_dir):
-                            absolute_path = os.path.abspath(version_dir)
-                        else:
-                            absolute_path = os.path.abspath(os.path.dirname(version_dir))
+                        absolute_path = (os.path.abspath(version_dir) if os.path.exists(version_dir)
+                                         else os.path.abspath(os.path.dirname(version_dir)))
                         open_file_explorer(absolute_path)
-                with col3:
+                with col2:
                     if st.button("删除存档", width='stretch'):
-                        delete_save_data(username, selected_save_id)
-
-        else:
-            st.warning(f"{username} 还没有历史存档，请从下方获取新的 Best30 数据。", icon="⚠️")
+                        delete_save_data(picked_user, selected_save_id)
 
     with _col_right:
         st.write(f"新建 / 获取 b50 数据")

@@ -148,10 +148,10 @@ nav_dict = {
     "進階（舊頁仍可用）": ([gen_pic] if _HAVE_PREPARE else []) + [confirm_videos, custom_style, custom_save],
 }
 
-# 側欄一行「上次用的存檔」：純文字，不佔用 chips 的 widget 鍵
-_last_save = SaveChips.load_last_save()
-if _last_save.get("save_id"):
-    st.sidebar.caption(f"上次存檔：{_last_save.get('username', '')} / {_last_save['save_id']}")
+# 存檔切換只放在「① 存檔」頁（使用者要求）。這裡只做一件事：把「上次用的存檔」
+# 放回 session —— 瀏覽器重整或換瀏覽器後，其他頁面立刻知道該作用在哪份存檔上，
+# 不必每頁再放一個存檔下拉（那正是上一輪做錯的地方）。
+SaveChips.restore_session()
 
 pg = st.navigation(nav_dict, expanded=True)
 

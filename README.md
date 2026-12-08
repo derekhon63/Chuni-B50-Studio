@@ -51,7 +51,7 @@ flowchart LR
 ### 0. 進度由存檔事實決定，不怕重新整理
 - 每個存檔目錄自己說得出「我到哪一階段」：`uploaded → tuned → cards_ready → videos_ready → edited → exported`。判定全部是可檢查的檔案事實（`b30_config.json`、`images/background/*.png`、`videos/downloads/*.mp4`、`video_configs.json`、成片），不看瀏覽器 session。
 - 只新增一個 sidecar `save_manifest.json` 記逐首狀態、失敗原因與「上次生成用的版本組合」，不改任何既有檔案格式；舊存檔第一次打開由現有檔案推導，推導不出來就降級為不阻擋（只警告，不逼你全部重做）。
-- 全站頂部一列存檔 chips（不用下拉），選擇會記到 `b30_datas/.last_save.json`：重新整理頁面或換瀏覽器會自動回到上次那份存檔，不再「一刷新就退回只剩首頁」。
+- **存檔切換只存在於「① 存檔」頁**：一列 chips（不用下拉）＋「顯示 N/M／目前階段」；點一下就切換，其他頁面只讀目前存檔、不再各放一份存檔下拉。選擇會記到 `b30_datas/.last_save.json`，重新整理頁面或換瀏覽器會自動回到上次那份存檔。
 - 改了分數或模板之後，只有過期的部分要重做（卡片／素材／剪輯配置各自判），準備頁的「問題清單」會列出哪幾首、為什麼。
 - 乾跑檢查（不寫任何檔）：`venv\Scripts\python.exe utils\SaveState.py --all`；加 `--json` 出結構化結果、加 `--write` 才把 manifest 寫回存檔。
 
@@ -140,8 +140,8 @@ flowchart LR
 
 | 頁面 | 說明 |
 | :--- | :--- |
-| **① 存檔**（`1_Setup_Achivments.py`） | 曲庫狀態；國服走水魚／落雪 OAuth；日／國際服使用油猴 v5.3 匯出 JSON 上傳建檔（同步保留 `all_records_raw.json`）；「其他」沒有查分器，上傳 CSV 或直接貼成績（`曲名或曲ID, 難度, 分數`）建檔。頂部存檔 chips 可切換既有存檔，並看到每份存檔各自走到哪一階段。 |
-| **② 準備**（`2_Prepare.py`） | ① 模板與分數確認（三服版本組合沿用 Step 2 的選擇、可直接跳去改模板／改 B50）；② **一鍵產出**：卡片與抓片同時跑、逐首狀態寫回 manifest、中斷後再按一次就是續跑、「只重跑失敗項」不會動已完成的部分；③ 問題清單（缺卡／缺素材／無來源／上次失敗原因）。抓片失敗不擋剪輯，可以先剪。 |
+| **① 存檔**（`1_Setup_Achivments.py`） | 曲庫狀態；國服走水魚／落雪 OAuth；日／國際服使用油猴 v5.3 匯出 JSON 上傳建檔（同步保留 `all_records_raw.json`）；「其他」沒有查分器，上傳 CSV 或直接貼成績（`曲名或曲ID, 難度, 分數`）建檔。**存檔切換只在這一頁**：框內一列 chips 直接切換，「顯示 N/M／目前階段」寫在同一個框裡；下面可打開資料夾或刪除。 |
+| **② 準備**（`2_Prepare.py`） | ① 模板與分數：**模板 chips 選了直接在這裡套用**（已生成的成績板會用新模板重畫，帶 N/M 進度），下方顯示所選模板的「會畫什麼／能改什麼／不支援什麼」能力表；三服版本組合沿用上次生成的選擇；② **一鍵產出**：卡片與抓片同時跑、逐首狀態寫回 `save_manifest.json`、中斷後再按一次就是續跑、「只重跑失敗項」不會動已完成的部分；③ 問題清單（缺卡／缺素材／無來源／上次失敗原因）。抓片失敗不擋剪輯，可以先剪。 |
 | **③ 剪輯**（`4_Edit_Video_Content.py`） | 仿 PR 剪輯工作台（原 Step 4-1，片頭尾也在這頁）。準備頁生成期間會鎖住入口，避免看到半套圖。 |
 | **④ 匯出**（`6_Compostie_Videos.py`） | 一鍵烘焙含評論的完整底圖、CPU 或 Quadrants GPU 逐段渲染，最後拼接成片（原 Step 5/6）。 |
 | **⑤ 設定・說明**（`0_homepage.py`） | 曲庫版本與一鍵更新、使用注意事項。 |
@@ -180,7 +180,8 @@ flowchart LR
 │   ├── SheetConstantSync.py       # 官網版本檢測、chunirec、定數表、變動歷史與別名
 │   ├── CardLibrary.py             # 舊 B50 小卡庫（card_library.json）與版本快照
 │   ├── SaveState.py               # 存檔事實層：階段/逐首狀態/過期判定（附 dry-run CLI）
-│   ├── SaveChips.py               # 全站存檔 chips（頂部一列、記住上次存檔）
+│   ├── SaveChips.py               # 存檔選擇（只在「① 存檔」頁）與各頁讀取目前存檔
+│   ├── ThemeJobs.py               # 模板列表／能力宣告／套用模板並重畫成績板
 │   ├── VersionPicker.py           # 三服定數版本選擇器（準備頁與舊 Step 2 共用）
 │   ├── CardJobs.py                # 卡片重畫任務層（準備頁與舊 Step 2 共用同一份）
 │   ├── PrepareJobs.py             # 抓片任務層（搜尋/下載/逐首落盤/續跑）

@@ -5,6 +5,7 @@ from utils.ImageUtils import generate_single_image
 from utils.Variables import root_path, bgclips_path, audios_path, image_root_path, thumbnails_dir
 from utils import IntroBackground
 from utils import SaveChips
+from utils import ThemeJobs
 
 # 页面标题
 st.set_page_config(
@@ -16,77 +17,15 @@ G_config = read_global_config()  # 读取全局配置
 
 st.title("自定义视频样式")
 
-# ===== 存檔列（改造報告 §4：全站共用 chips）=====
-_save_entry = SaveChips.render_save_bar("style_save_bar")
-SaveChips.render_state_banner(_save_entry)
 
 ### Savefile Management - Start ###
-if "username" in st.session_state:
-    st.session_state.username = st.session_state.username
-
-if "save_id" in st.session_state:
-    st.session_state.save_id = st.session_state.save_id
-
-username = st.session_state.get("username", None)
-save_id = st.session_state.get("save_id", None)
-# 声明成 dict 而不是 None：这是模块级变量，函数与 @st.fragment 里读到的是它的
-# **声明类型**，判空守卫的窄化带不进那些作用域——保持 None 的话每处
-# current_paths['x'] 都要再摊一条"None 不可下标"（实测 7 页 37 条）。
-# get_data_paths 永远返回非空 dict，所以拿不到存档时它就是下面的空 dict，
-# 各页的 `not current_paths` 守卫照样拦得住。
-current_paths: dict = {}
-data_loaded = False
-
-if not username:
-    st.error("请先获取 Best50 存档！", icon="❌")
-    st.stop()
-    
-with st.container(border=True):
-    if save_id:
-        # load save data
-        current_paths = get_data_paths(username, save_id)
-        data_loaded = True
-        # st.write(f"当前存档【用户名：{username}，存档时间：{save_id}】")
-        # 方案2：指标卡片式显示
-        info_col1, info_col2 = st.columns([1.15, .85])
-        with info_col1:
-            st.metric(
-                label="当前用户",
-                value=username
-            )
-        with info_col2:
-            st.metric(
-                label="存档时间",
-                value=save_id
-            )
-            
-    else:
-        st.warning("未索引到存档，请先加载存档数据！", icon="⚠️")
-
-    with st.expander("更换 Best50 存档"):
-        st.info("如果要更换不同用户的存档，请回到存档管理页指定其他用户名。", icon="ℹ️")
-        versions = get_user_versions(username)
-        if versions:
-            save_col1, save_col2 = st.columns([1.25, .75])
-            with save_col1:
-                selected_save_id = st.selectbox(
-                    "选择存档", versions, label_visibility="collapsed",
-                    # format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
-                    format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
-                )
-            with save_col2:
-                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch'):
-                    if selected_save_id:
-                        st.session_state.save_id = selected_save_id
-                        st.rerun()
-                    else:
-                        st.error("存档路径无效！", icon="❌")
-        else:
-            st.warning("未找到任何存档，请先在存档管理页获取！", icon="⚠️")
-            st.stop()
-    if not save_id or not current_paths:
-        # 同页 6 / 页 4：current_paths 只在 `if save_id:` 分支里赋值，约定写进代码。
-        st.stop()
+# 存檔切換只在「① 存檔」頁（使用者要求）：其他頁面不再放任何存檔下拉／chips／popover。
+# 這裡只讀目前存檔；重整頁面後由 st_app 的 restore_session 從 last_save 還原。
+_entry = SaveChips.current_save()
+username = _entry["username"]
+save_id = _entry["save_id"]
+current_paths: dict = _entry["paths"]
+data_loaded = True
 ### Savefile Management - End ###
 
 # 添加悬停效果CSS（从5_Edit_OpEd_Content.py复制）
@@ -171,162 +110,41 @@ if 'preset_style' not in st.session_state:
     st.session_state.preset_style = "default"
 sel_preset_style = st.session_state.preset_style
 
-def _list_available_themes():
-    """检测可用样式模板：内置 default/init + 内部 themes 仍为 default/init 的分享样式。
-
-    文件名只是显示名；真正决定渲染分支的是 JSON 里的 themes。渲染器只认
-    default/custom_default/init/custom_init，列表里混入其他名字等于让人选一个必炸的模板。
-    """
-    theme_dir = f"{root_path}/themes"
-    if not os.path.isdir(theme_dir):
-        return ["default", "init"]
-    themes = []
-    for file_name in sorted(os.listdir(theme_dir)):
-        if not file_name.endswith(".json"):
-            continue
-        name = os.path.splitext(file_name)[0]
-        try:
-            data = load_config(os.path.join(theme_dir, file_name))
-        except Exception:
-            continue
-        if isinstance(data, dict) and data.get('themes') in ("default", "init", "ra16", "mmj"):
-            themes.append(name)
-    return themes or ["default", "init"]
 
 def _regen_generated_images_if_any(progress=None):
-    """換模板後，把「已生成過」的成績板與評論文字圖用新模板重畫一遍；沒生成過就什麼都不做。
+    """（薄包裝）用目前模板重畫已生成的成績板與文字圖；核心在 utils/ThemeJobs。
 
-    成績板（images/background/*.png）與評論文（full bg）都是「模板＋文字」一起烘焙的，
-    換模板不重畫的話，4-1 預覽與出片都還是舊模板的樣子——實測就發生過
-    「切到 default、畫面仍是 mmj 的板」。只重畫圖，不動成績、順序與時間軸。
-    progress(done, total)：可選的進度回呼，讓頁面顯示 N/M 而不是只有一個轉圈。
-    回傳 {"regen", "failed", "error"}；沒有需要處理的情況回 None。
+    保留這個名字是因為本頁還有幾處直接呼叫它；真正的實作與「② 準備」頁共用一份，
+    避免兩邊行為漂掉。
     """
-    try:
-        vc_path = (current_paths or {}).get('video_config') or ''
-        image_dir = (current_paths or {}).get('image_dir') or ''
-        style_path = (current_paths or {}).get('custom_style') or ''
-        if not (vc_path and image_dir and style_path):
-            return None
-        if not (os.path.exists(vc_path) and os.path.exists(style_path)):
-            return None
-        try:
-            vc = load_config(vc_path, use_cache=False) or {}
-        except Exception:
-            return None
-        if not vc.get('main'):
-            return None
-        bg_dir = os.path.join(image_dir, 'background')
-        # 從沒生成過（背景圖目錄空）就不在這裡補做：交給 Step 2／生成配置時再畫
-        if not os.path.isdir(bg_dir) or not any(f.endswith('.png') for f in os.listdir(bg_dir)):
-            return None
-        style_cfg = load_config(style_path, use_cache=False) or {}
-        if not style_cfg.get('themes'):
-            return None
-
-        from utils.ImageUtils import generate_single_image, render_all_images
-
-        # 三服對比面板沿用上次生成時記在 versions_manifest.json 的版本組合；
-        # 讀不到就退回基本版面（寧可少一個面板，也不要讓成績板停在舊模板）。
-        version_columns = None
-        version_indexes = None
-        try:
-            manifest = load_config(os.path.join(image_dir, 'versions_manifest.json'),
-                                   use_cache=False) or {}
-            vers = [v for v in (manifest.get('versions') or []) if v][:3]
-            theme_now = str(style_cfg.get('themes') or '')
-            if len(vers) >= 2 and theme_now in ('default', 'custom_default'):
-                from utils.Variables import music_info_path, jp_music_info_path, intl_music_info_path
-                from utils.DataUtils import _load_optional_json
-                from utils.PageUtils import build_song_indexes
-                version_indexes = build_song_indexes(
-                    load_config(music_info_path, use_cache=True) or [],
-                    load_config(jp_music_info_path, use_cache=True) or [],
-                    _load_optional_json(intl_music_info_path) or [],
-                )
-                version_columns = vers
-        except Exception as exc:
-            print(f"[调色] 三服面板版本读取失败，改用基本版面：{exc}")
-            version_columns, version_indexes = None, None
-
-        _pending = [c for c in (vc.get('main') or [])
-                    if '_' in str(c.get('clip_id') or '')]
-        regen, failed = 0, []
-        if progress:
-            progress(0, len(_pending))
-        for clip in _pending:
-            cid = str(clip.get('clip_id') or '')
-            # 時間軸片段缺 play_count / level_next 這類欄位（只有原始成績記錄才有），
-            # 補齊預設值再畫，否則 default 路徑會在 play_count 直接 KeyError。
-            rec = dict(clip)
-            rec['clip_id'] = cid
-            rec.setdefault('play_count', None)
-            rec.setdefault('level_next', rec.get('level'))
-            rec.setdefault('full_combo', '')
-            rec.setdefault('full_chain', '')
-            rec.setdefault('artist', '')
-            try:
-                if version_columns and version_indexes is not None:
-                    from utils.PageUtils import lookup_song_fields, record_levels
-                    stored = record_levels(rec)
-                    _, live = lookup_song_fields(
-                        rec.get('id'), rec.get('song_name') or '',
-                        rec.get('level_index'), version_indexes,
-                    )
-                    vlevels = {k: live.get(k) or stored.get(k) for k in version_columns}
-                    generate_single_image(rec, style_cfg, bg_dir,
-                                          version_columns=version_columns,
-                                          version_levels=vlevels)
-                else:
-                    generate_single_image(rec, style_cfg, bg_dir)
-                regen += 1
-            except Exception as exc:
-                failed.append(cid)
-                print(f"[调色] 重画 {cid} 失败：{exc}")
-            if progress:
-                progress(regen + len(failed), len(_pending))
-        if not regen:
-            return {"regen": 0, "failed": len(failed), "error": "全部成绩板都重画失败"}
-        # 文字圖與合成圖（fullbg）也要依新模板重烘，否則評論位置／字樣還是舊模板的
-        render_all_images(vc_path, style_path, current_paths, force_regen=True)
-        return {"regen": regen, "failed": len(failed), "error": ""}
-    except Exception as exc:
-        print(f"[调色] 换模板后重画成绩板失败：{exc}")
-        return {"regen": 0, "failed": 0, "error": str(exc)}
-
+    return ThemeJobs.regen_generated_images(current_paths, progress_cb=progress)
 
 def _apply_preset_theme(template_name: str, customize: bool):
-    """复制所选模板到存档；customize=True 时改 themes 为 custom_* 并进入自定义模式
+    """（薄包裝）套用模板 → 已生成過就順手重畫；核心在 utils/ThemeJobs。
 
-    已有样式文件时直接覆盖（旧文件留 .bak）——以前要先「删除模板」才能换，等于强迫用户
-    丢掉现有参数，改成选中即切换。
+    customize=True 會用 custom_ 前綴解鎖座標／顏色編輯。進度顯示放在按鈕列上方的
+    整行空位（apply_status_slot），不要塞進按鈕所在的窄欄。
     """
-    if os.path.exists(custom_dir):
-        shutil.copy2(custom_dir, custom_dir + ".bak")
-    shutil.copy2(f"{root_path}/themes/{template_name}.json", custom_dir)
-    if customize:
-        data = load_config(custom_dir)
-        # 基于存档内实际模板添加 custom_ 前缀（模板已存在时 selectbox 不可选，不能依赖 template_name）
-        current = str(data.get('themes', '') or template_name)
-        if not current.startswith('custom_'):
-            data['themes'] = f"custom_{current}"
-            save_config(custom_dir, data)
     st.session_state.preset_style = "自定义" if customize else template_name
-    # 已經生成過成績板的話，順手用新模板重畫（含評論文字），否則畫面會停在舊模板。
-    # 進度顯示在按鈕列上方的整行空位（apply_status_slot），文字不會被窄欄擠成多行。
     _slot = globals().get("apply_status_slot")
+    res = None
     if _slot is not None:
         with _slot.container():
             _bar = st.progress(0.0, text="正在用新模板重画成绩板…")
+
             def _on_progress(done, total):
                 _bar.progress(min(1.0, done / max(1, total)),
                               text=f"正在用新模板重画成绩板 {done}/{total}")
-            res = _regen_generated_images_if_any(progress=_on_progress)
+
+            res = ThemeJobs.apply_and_regen(current_paths, template_name,
+                                            customize=customize, progress_cb=_on_progress)
             _bar.empty()
     else:
-        res = _regen_generated_images_if_any()
+        res = ThemeJobs.apply_and_regen(current_paths, template_name, customize=customize)
     if res:
-        if res.get("regen") and not res.get("failed"):
+        if not res.get("ok"):
+            st.error(f"套用模板失败：{res.get('message') or res.get('error')}", icon="❌")
+        elif res.get("regen") and not res.get("failed"):
             st.toast(f"已用新模板重画 {res['regen']} 张成绩板，评论文字图一并更新", icon="✅")
         elif res.get("regen"):
             st.warning(f"重画了 {res['regen']} 张，另有 {res['failed']} 张失败（详见日志）", icon="⚠️")
@@ -341,7 +159,7 @@ def _delete_style_file():
     st.session_state.preset_style = "default"
     st.rerun()
 
-available_themes = _list_available_themes()
+available_themes = ThemeJobs.list_available_themes()
 has_style = os.path.exists(custom_dir)
 
 # 模式以文件为准：themes 字段是唯一持久化的模式记录（custom_ 前缀 = 编辑解锁），
@@ -440,39 +258,16 @@ else:
 _THEMES_DIR = os.path.join(root_path, "themes")
 
 
-def _theme_capabilities(theme_name: str):
-    """回傳該模板宣告的能力 dict；沒有檔案或沒有 capabilities 欄位就回 None。"""
-    name = str(theme_name or "").strip()
-    if name.startswith("custom_"):
-        name = name[7:]
-    path = os.path.join(_THEMES_DIR, f"{name}.json")
-    if not name or not os.path.exists(path):
-        return None
-    try:
-        data = load_config(path, use_cache=False)
-    except Exception:
-        return None
-    caps = (data or {}).get("capabilities")
-    return caps if isinstance(caps, dict) else None
-
-
-def _caps_text(caps: dict, key: str) -> str:
-    val = caps.get(key)
-    if isinstance(val, (list, tuple)):
-        return "、".join(str(v) for v in val if str(v).strip())
-    return str(val or "").strip()
-
-
 # 能力表跟着「所选模板」走（下拉换了就看新模板的能力）；没存过档时也一致。
 _caps_theme = template_choice if template_choice else (_base_theme or "")
-_caps = _theme_capabilities(_caps_theme)
+_caps = ThemeJobs.theme_capabilities(_caps_theme)
 if _caps:
     with st.container(border=True):
         st.markdown(f"**{_caps_theme} 模板：有什么 / 没什么**（宣告在 assets/themes/{_caps_theme}.json）")
         st.markdown(
-            f"- **成绩图会画**：{_caps_text(_caps, 'draw')}\n"
-            f"- **本页可改**：{_caps_text(_caps, 'edit')}\n"
-            f"- **不支援**：{_caps_text(_caps, 'no')}\n"
+            f"- **成绩图会画**：{ThemeJobs.caps_text(_caps, 'draw')}\n"
+            f"- **本页可改**：{ThemeJobs.caps_text(_caps, 'edit')}\n"
+            f"- **不支援**：{ThemeJobs.caps_text(_caps, 'no')}\n"
             f"- **背景素材 / 背景音乐**：背景（底图）与 bg.mp4 是同一层，可上传图片或视频，右栏随时能改"
         )
 else:
@@ -1412,3 +1207,4 @@ with col_nav2:
             st.switch_page("st_pages/Generate_Pic_Resources.py")
         else:
             st.switch_page("st_pages/1_Setup_Achivments.py")
+

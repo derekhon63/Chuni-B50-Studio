@@ -101,52 +101,18 @@ st.markdown(
 
 G_config = read_global_config()
 
-# 存檔列（改造報告 §4）：頂部一列 chips 取代「只有 popover 下拉」的舊做法。
-# 重整頁面或換瀏覽器後 session 會消失，這條會從 b30_datas/.last_save.json 還原上次那份存檔，
-# 不再出現「回來只剩首頁、要一路重選」。
-_save_entry = SaveChips.render_save_bar("edit_save_bar")
-SaveChips.render_state_banner(_save_entry)
-
-username = st.session_state.get("username", None)
-save_id = st.session_state.get("save_id", None)
-current_paths: dict = {}
-
-if not username:
-    st.error("请先获取 Best50 存档！", icon="❌")
-    st.stop()
-
-if save_id:
-    current_paths = get_data_paths(username, save_id)
+# 存檔切換只在「① 存檔」頁（使用者要求）；這裡只讀目前存檔。
+_entry = SaveChips.current_save()
+username = _entry["username"]
+save_id = _entry["save_id"]
+current_paths: dict = _entry["paths"]
 
 # Zone 0: 顶部极简工作台栏
 bar_col1, bar_col2 = st.columns([2.4, 1.1], vertical_alignment="center")
 with bar_col1:
     st.markdown("#### Step 4-1 · B50 视频剪辑工作台")
 with bar_col2:
-    pop_label = f"{username} / {save_id or '未选择存档'}"
-    with st.popover(pop_label, type="tertiary", width="stretch"):
-        st.caption("切换当前用户的 Best50 存档（更换用户请回到 Step 1）")
-        versions = get_user_versions(username)
-        if versions:
-            default_ver_idx = versions.index(save_id) if save_id in versions else 0
-            selected_save_id = st.selectbox(
-                "选择存档",
-                versions,
-                index=default_ver_idx,
-                format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y-%m-%d')})",
-            )
-            if st.button("使用此存档", width="stretch"):
-                if selected_save_id:
-                    st.session_state.save_id = selected_save_id
-                    st.session_state.pop("vc_missing_report", None)
-                    st.session_state.pop("vc_pending_scan", None)
-                    st.rerun()
-        else:
-            st.warning("未找到任何存档，请先在存档管理页获取！", icon="⚠️")
-
-if not save_id or not current_paths:
-    st.warning("未索引到存档，请在上方点击「存档」选择一份存档！", icon="⚠️")
-    st.stop()
+    st.caption(f"存檔：{username} / {save_id}")
 
 # 準備頁正在生成卡片／抓素材時，images/ 與 videos/downloads 都在被寫入：
 # 這時進剪輯會拿到半套圖或正在替換的素材（報告 §5「生成中要鎖住會讀 images/ 的入口」）。

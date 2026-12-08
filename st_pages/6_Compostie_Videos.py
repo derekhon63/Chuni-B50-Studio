@@ -100,78 +100,13 @@ G_config = read_global_config()
 button_disable_stat = RENDER_STATUS.running
 
 ### Savefile Management - Start ###
-# 存檔列（改造報告 §4）：重整/換瀏覽器後自動回到上次那份存檔，不必重選。
-_save_entry = SaveChips.render_save_bar("render_save_bar")
-SaveChips.render_state_banner(_save_entry)
-
-if "username" in st.session_state:
-    st.session_state.username = st.session_state.username
-
-if "save_id" in st.session_state:
-    st.session_state.save_id = st.session_state.save_id
-
-username = st.session_state.get("username", None)
-save_id = st.session_state.get("save_id", None)
-# 声明成 dict 而不是 None：这是模块级变量，函数与 @st.fragment 里读到的是它的
-# **声明类型**，判空守卫的窄化带不进那些作用域——保持 None 的话每处
-# current_paths['x'] 都要再摊一条"None 不可下标"（实测 7 页 37 条）。
-# get_data_paths 永远返回非空 dict，所以拿不到存档时它就是下面的空 dict，
-# 各页的 `not current_paths` 守卫照样拦得住。
-current_paths: dict = {}
-data_loaded = False
-
-if not username:
-    st.error("请先获取 Best50 存档！", icon="❌")
-    st.stop()
-    
-with st.container(border=True):
-    if save_id:
-        # load save data
-        current_paths = get_data_paths(username, save_id)
-        data_loaded = True
-        # st.write(f"当前存档【用户名：{username}，存档时间：{save_id}】")
-        # 方案2：指标卡片式显示
-        info_col1, info_col2 = st.columns([1.15, .85])
-        with info_col1:
-            st.metric(
-                label="当前用户",
-                value=username
-            )
-        with info_col2:
-            st.metric(
-                label="存档时间",
-                value=save_id
-            )
-            
-    else:
-        st.warning("未索引到存档，请先加载存档数据！", icon="⚠️")
-
-    with st.expander("更换 Best50 存档"):
-        st.info("如果要更换不同用户的存档，请回到存档管理页指定其他用户名。", icon="ℹ️")
-        versions = get_user_versions(username)
-        if versions:
-            save_col1, save_col2 = st.columns([1.25, .75])
-            with save_col1:
-                selected_save_id = st.selectbox(
-                    "选择存档", versions, label_visibility="collapsed",
-                    format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
-                )
-            with save_col2:
-                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch'):
-                    if selected_save_id:
-                        st.session_state.save_id = selected_save_id
-                        st.rerun()
-                    else:
-                        st.error("存档路径无效！", icon="❌")
-        else:
-            st.warning("未找到任何存档，请先在存档管理页获取！", icon="⚠️")
-            st.stop()
-    if not save_id or not current_paths:
-        # current_paths 只在上面 `if save_id:` 分支里赋值。这里把它一起判：
-        # "save_id 为真 ⇒ current_paths 已赋值"本来只是两处代码的隐式约定，
-        # 静态分析连不上这两个独立变量，于是下面每一处 current_paths['...'] 都判
-        # "None 不可下标"（实测页 6 因此摊出 42 条）。写进代码比让人记住更可靠。
-        st.stop()
+# 存檔切換只在「① 存檔」頁（使用者要求）：其他頁面不再放任何存檔下拉／chips／popover。
+# 這裡只讀目前存檔；重整頁面後由 st_app 的 restore_session 從 last_save 還原。
+_entry = SaveChips.current_save()
+username = _entry["username"]
+save_id = _entry["save_id"]
+current_paths: dict = _entry["paths"]
+data_loaded = True
 ### Savefile Management - End ###
 
 # 準備頁生成中時，出片會讀到半套卡片（images/background 正在被重畫）。

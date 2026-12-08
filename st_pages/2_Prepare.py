@@ -17,7 +17,7 @@ from datetime import datetime
 
 import streamlit as st
 
-from utils import SaveChips, SaveState as SS, VersionPicker
+from utils import SaveChips, SaveState as SS, ThemeJobs, VersionPicker
 from utils.CardJobs import plan_card_jobs, run_card_jobs
 from utils.ImageUtils import save_version_selection
 from utils.PathUtils import load_config, read_global_config
@@ -436,9 +436,8 @@ def _switch_page(page, label):
 
 st.title("准备：成绩板与素材")
 
-entry = SaveChips.render_save_bar("prepare_bar")
-if not entry:
-    st.stop()
+# 存檔只在「① 存檔」頁切換；這裡只讀目前存檔（重整後由 st_app 從 last_save 還原）
+entry = SaveChips.current_save()
 save_paths = entry["paths"]
 state = SaveChips.render_state_banner(entry) or SS.derive(
     save_paths, username=entry.get("username"))
@@ -463,6 +462,9 @@ try:
 except Exception:  # noqa: BLE001 - 樣式檔壞掉不該讓人看不到準備頁
     theme = ""
 
+# custom_default 這種前綴是「可編輯模式」的標記，選模板時對回基礎模板名
+base_theme = theme[7:] if str(theme).startswith("custom_") else str(theme)
+
 info_cols = st.columns([1, 1, 2])
 with info_cols[0]:
     st.metric("当前模板", theme or "未设置")
@@ -471,6 +473,60 @@ with info_cols[1]:
 with info_cols[2]:
     stored_versions = SS.current_versions(save_paths)
     st.metric("版本对比", " / ".join(stored_versions) if stored_versions else "单一版面")
+
+# --- 模板：在這裡直接換，不用跳去樣式編輯器 ---
+theme_names = ThemeJobs.list_available_themes()
+default_theme = base_theme if base_theme in theme_names else theme_names[0]
+picked_theme = st.pills(
+    "模板", options=theme_names, selection_mode="single", default=default_theme,
+    key="prepare_theme_pick",
+    help="选一个模板；按下面的按钮就会套用到这份存档，已生成的成绩板会用新模板重画。")
+theme_pending = bool(picked_theme) and picked_theme != base_theme
+apply_col, hint_col = st.columns([1, 3], vertical_alignment="center")
+with apply_col:
+    if st.button(f"套用「{picked_theme}」" if picked_theme else "套用模板",
+                 key="prepare_apply_theme", type="primary" if theme_pending else "secondary",
+                 disabled=not theme_pending, width="stretch",
+                 help="复制模板到存档（旧样式先备份成 .bak），已生成过成绩板就用新模板重画"):
+        _slot = st.empty()
+        with _slot.container():
+            _bar = st.progress(0.0, text="正在套用模板…")
+
+            def _on_theme_progress(done, total):
+                _bar.progress(min(1.0, done / max(1, total)),
+                              text=f"正在用新模板重画成绩板 {done}/{total}")
+
+            _res = ThemeJobs.apply_and_regen(save_paths, picked_theme,
+                                             progress_cb=_on_theme_progress)
+            _bar.empty()
+        if not _res.get("ok"):
+            st.error(f"套用模板失败：{_res.get('message') or _res.get('error')}", icon="❌")
+        elif _res.get("regen") and not _res.get("failed"):
+            st.toast(f"已套用「{picked_theme}」，并用新模板重画 {_res['regen']} 张成绩板", icon="✅")
+            st.rerun()
+        elif _res.get("regen"):
+            st.warning(f"已套用模板，重画 {_res['regen']} 张，另有 {_res['failed']} 张失败（详见日志）",
+                       icon="⚠️")
+        else:
+            st.toast(f"已套用「{picked_theme}」；这份存档还没生成过卡片，产出一轮就会用新模板", icon="✅")
+            st.rerun()
+with hint_col:
+    if theme_pending:
+        st.caption(f"「{picked_theme}」还没套用：按左边按钮会写入存档并重画已生成的卡片。")
+    elif picked_theme:
+        st.caption(f"「{picked_theme}」就是目前使用的模板。")
+
+# 所選模板的能力表：皮膚自己在 assets/themes/<模板>.json 宣告「會畫什麼／能改什麼」，
+# 換模板就看該模板的宣告，不寫死在頁面裡。
+with st.container(border=True):
+    st.markdown(f"**{picked_theme or base_theme} 模板：有什么 / 没什么**"
+                f"（宣告在 assets/themes/{picked_theme or base_theme}.json）")
+    _caps_lines = ThemeJobs.capabilities_lines(picked_theme or base_theme)
+    if _caps_lines:
+        for _line in _caps_lines:
+            st.markdown(f"- {_line}")
+    else:
+        st.caption("这个模板没有宣告能力说明（缺 capabilities 欄位）。")
 
 version_columns = VersionPicker.render_version_picker(save_paths, key_prefix="prepare")
 if version_columns:
@@ -488,8 +544,8 @@ state = SS.derive(save_paths, username=entry.get("username"),
 
 style_cols = st.columns(2)
 with style_cols[0]:
-    if st.button("改模板", key="prepare_edit_style", width="stretch",
-                 help="到样式编辑器换模板；换完回来重画即可套用"):
+    if st.button("進階樣式編輯（座標／顏色）", key="prepare_edit_style", width="stretch",
+                 help="換模板用上面的 chips 就好；要調座標、顏色、字號才進樣式編輯器"):
         _switch_page("st_pages/Custom_Video_Style.py", "视频样式编辑器")
 with style_cols[1]:
     if st.button("改 B50 分数", key="prepare_edit_scores", width="stretch",

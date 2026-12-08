@@ -20,79 +20,15 @@ G_config = read_global_config()
 
 st.header("Step 2: 谱面确认视频搜索、检查与下载")
 
-# ===== 存檔列（改造報告 §4：全站共用 chips，取代各頁複製的存檔下拉）=====
-# 刷新後由 b30_datas/.last_save.json 還原上次那份存檔，不必重新選一次。
-_save_entry = SaveChips.render_save_bar("confirm_save_bar")
-SaveChips.render_state_banner(_save_entry)
 
 ### Savefile Management - Start ###
-if "username" in st.session_state:
-    st.session_state.username = st.session_state.username
-
-if "save_id" in st.session_state:
-    st.session_state.save_id = st.session_state.save_id
-
-username = st.session_state.get("username", None)
-save_id = st.session_state.get("save_id", None)
-# 声明成 dict 而不是 None：这是模块级变量，函数与 @st.fragment 里读到的是它的
-# **声明类型**，判空守卫的窄化带不进那些作用域——保持 None 的话每处
-# current_paths['x'] 都要再摊一条"None 不可下标"（实测 7 页 37 条）。
-# get_data_paths 永远返回非空 dict，所以拿不到存档时它就是下面的空 dict，
-# 各页的 `not current_paths` 守卫照样拦得住。
-current_paths: dict = {}
-data_loaded = False
-
-if not username:
-    st.error("请先获取 Best50 存档！", icon="❌")
-    st.stop()
-with st.container(border=True):
-    if save_id:
-        # load save data
-        current_paths = get_data_paths(username, save_id)
-        data_loaded = True
-        # st.write(f"当前存档【用户名：{username}，存档时间：{save_id}】")
-        # 方案2：指标卡片式显示
-        info_col1, info_col2 = st.columns([1.15, .85])
-        with info_col1:
-            st.metric(
-                label="当前用户",
-                value=username
-            )
-        with info_col2:
-            st.metric(
-                label="存档时间",
-                value=save_id
-            )
-    else:
-        st.warning("未索引到存档，请先加载存档数据！")
-
-    with st.expander("更换 Best50 存档"):
-        st.info("如果要更换不同用户的存档，请回到存档管理页指定其他用户名。", icon="ℹ️")
-        versions = get_user_versions(username)
-        if versions:
-            save_col1, save_col2 = st.columns([1.25, .75])
-            with save_col1:
-                selected_save_id = st.selectbox(
-                    "选择存档", versions, label_visibility="collapsed",
-                    format_func=lambda x: f"{x} ({datetime.strptime(x.split('_')[0], '%Y%m%d').strftime('%Y 年 %m 月 %d 日')})"
-                )
-            with save_col2:
-                if st.button("使用此存档", help="（只需要点击一次！）", width='stretch'):
-                    if selected_save_id:
-                        st.session_state.save_id = selected_save_id
-                        # 清除旧的匹配状态，强制重新初始化。控件的会话键必须一起清：
-                        # record_selector 里存着上一份存档的曲目字符串，新存档的 options 里没有它，
-                        # Streamlit 恢复旧值时会直接抛；refresh_cache 是不带 clip_id 的全局键，同理串档。
-                        song_status = ['matched_count', 'unmatched_count', 'total_songs', 'current_index',
-                                       'download_completed', 'record_selector', 'refresh_cache']
-                        for song_key in song_status:
-                            st.session_state.pop(song_key, None)
-                        st.rerun()
-                    else:
-                        st.error("存档路径无效！", icon="❌")
-        else:
-            st.warning("未找到任何存档，请先在存档管理页获取！", icon="⚠️")
-            st.stop()
+# 存檔切換只在「① 存檔」頁（使用者要求）：其他頁面不再放任何存檔下拉／chips／popover。
+# 這裡只讀目前存檔；重整頁面後由 st_app 的 restore_session 從 last_save 還原。
+_entry = SaveChips.current_save()
+username = _entry["username"]
+save_id = _entry["save_id"]
+current_paths: dict = _entry["paths"]
+data_loaded = True
 ### Savefile Management - End ###
 
 # 后面每一环都要用 current_paths['config_yt'] 之类。以前这里只 warning 不中止，最后崩在

@@ -71,16 +71,28 @@ SS.summary_line(state)                                      # 「卡片就緒｜
 
 CLI：`venv\Scripts\python.exe utils\SaveState.py --all`（dry-run 不寫檔）、加 `--write` 才寫 manifest、`--json` 出完整結構。
 
-### `utils/SaveChips.py`（lead 實作中，介面固定）
+### `utils/SaveChips.py`（lead 實作；**19:15 後已改版**）
+
+使用者要求：**存檔切換只存在於「① 存檔」頁**，其他頁面不要再放任何存檔下拉／chips。
 
 ```python
-def render_save_bar(key="save_bar") -> dict | None
-# 頁首一列存檔 chips（不是下拉）。回 {"username","save_id","paths","state"}；
-# 沒有可用存檔時回 None 並提示。會把 username/save_id 寫回 st.session_state，
-# 並記到 b30_datas/.last_save.json，重整頁面後自動還原上次存檔。
+SaveChips.restore_session() -> dict | None
+# st_app 導航前呼叫：用「上次記住」→「最新一份」把存檔放回 session（不是 UI）
+SaveChips.current_save(require=True, with_state=False) -> dict
+# 其他頁用：只讀 session，回 {"username","save_id","paths"}；沒有就提示去存檔頁並 st.stop()
+SaveChips.render_picker(key="save_picker") -> dict | None
+# 只有「① 存檔」頁用：一列 chips ＋「顯示 N/M／目前階段」＋重設；點一下即切換
+SaveChips.render_state_banner(entry) -> dict | None
+# 頁首「目前階段＋還缺什麼」，只顯示不切換（準備頁在用）
+```
 
-def require_save(key="save_bar") -> dict      # 同上，但沒有存檔時 st.stop()
-def render_state_banner(entry) -> None         # 階段 + 一句「還缺什麼」+ 缺口清單
+### `utils/ThemeJobs.py`（lead 實作）
+
+```python
+ThemeJobs.list_available_themes()                 # themes/ 下可用模板名
+ThemeJobs.capabilities_lines(theme)               # 所選模板「會畫什麼／能改什麼／不支援什麼」
+ThemeJobs.apply_and_regen(save_paths, theme, *, customize=False, progress_cb=None)
+# 套用模板到存檔（舊檔備份 .bak）→ 已生成過就用新模板重畫成績板與評論文字圖
 ```
 
 ### `utils/VersionPicker.py`（lead 實作中，介面固定）
