@@ -188,6 +188,103 @@ def _list_available_themes():
             themes.append(name)
     return themes or ["default", "init"]
 
+def _regen_generated_images_if_any():
+    """換模板後，把「已生成過」的成績板與評論文字圖用新模板重畫一遍；沒生成過就什麼都不做。
+
+    成績板（images/background/*.png）與評論文（full bg）都是「模板＋文字」一起烘焙的，
+    換模板不重畫的話，4-1 預覽與出片都還是舊模板的樣子——實測就發生過
+    「切到 default、畫面仍是 mmj 的板」。只重畫圖，不動成績、順序與時間軸。
+    回傳重畫張數；沒有需要處理的情況回 None。
+    """
+    try:
+        vc_path = (current_paths or {}).get('video_config') or ''
+        image_dir = (current_paths or {}).get('image_dir') or ''
+        style_path = (current_paths or {}).get('custom_style') or ''
+        if not (vc_path and image_dir and style_path):
+            return None
+        if not (os.path.exists(vc_path) and os.path.exists(style_path)):
+            return None
+        try:
+            vc = load_config(vc_path, use_cache=False) or {}
+        except Exception:
+            return None
+        if not vc.get('main'):
+            return None
+        bg_dir = os.path.join(image_dir, 'background')
+        # 從沒生成過（背景圖目錄空）就不在這裡補做：交給 Step 2／生成配置時再畫
+        if not os.path.isdir(bg_dir) or not any(f.endswith('.png') for f in os.listdir(bg_dir)):
+            return None
+        style_cfg = load_config(style_path, use_cache=False) or {}
+        if not style_cfg.get('themes'):
+            return None
+
+        from utils.ImageUtils import generate_single_image, render_all_images
+
+        # 三服對比面板沿用上次生成時記在 versions_manifest.json 的版本組合；
+        # 讀不到就退回基本版面（寧可少一個面板，也不要讓成績板停在舊模板）。
+        version_columns = None
+        version_indexes = None
+        try:
+            manifest = load_config(os.path.join(image_dir, 'versions_manifest.json'),
+                                   use_cache=False) or {}
+            vers = [v for v in (manifest.get('versions') or []) if v][:3]
+            theme_now = str(style_cfg.get('themes') or '')
+            if len(vers) >= 2 and theme_now in ('default', 'custom_default'):
+                from utils.Variables import music_info_path, jp_music_info_path, intl_music_info_path
+                from utils.DataUtils import _load_optional_json
+                from utils.PageUtils import build_song_indexes
+                version_indexes = build_song_indexes(
+                    load_config(music_info_path, use_cache=True) or [],
+                    load_config(jp_music_info_path, use_cache=True) or [],
+                    _load_optional_json(intl_music_info_path) or [],
+                )
+                version_columns = vers
+        except Exception as exc:
+            print(f"[调色] 三服面板版本读取失败，改用基本版面：{exc}")
+            version_columns, version_indexes = None, None
+
+        regen, failed = 0, []
+        for clip in vc.get('main') or []:
+            cid = str(clip.get('clip_id') or '')
+            if '_' not in cid:
+                continue
+            # 時間軸片段缺 play_count / level_next 這類欄位（只有原始成績記錄才有），
+            # 補齊預設值再畫，否則 default 路徑會在 play_count 直接 KeyError。
+            rec = dict(clip)
+            rec['clip_id'] = cid
+            rec.setdefault('play_count', None)
+            rec.setdefault('level_next', rec.get('level'))
+            rec.setdefault('full_combo', '')
+            rec.setdefault('full_chain', '')
+            rec.setdefault('artist', '')
+            try:
+                if version_columns and version_indexes is not None:
+                    from utils.PageUtils import lookup_song_fields, record_levels
+                    stored = record_levels(rec)
+                    _, live = lookup_song_fields(
+                        rec.get('id'), rec.get('song_name') or '',
+                        rec.get('level_index'), version_indexes,
+                    )
+                    vlevels = {k: live.get(k) or stored.get(k) for k in version_columns}
+                    generate_single_image(rec, style_cfg, bg_dir,
+                                          version_columns=version_columns,
+                                          version_levels=vlevels)
+                else:
+                    generate_single_image(rec, style_cfg, bg_dir)
+                regen += 1
+            except Exception as exc:
+                failed.append(cid)
+                print(f"[调色] 重画 {cid} 失败：{exc}")
+        if not regen:
+            return {"regen": 0, "failed": len(failed), "error": "全部成绩板都重画失败"}
+        # 文字圖與合成圖（fullbg）也要依新模板重烘，否則評論位置／字樣還是舊模板的
+        render_all_images(vc_path, style_path, current_paths, force_regen=True)
+        return {"regen": regen, "failed": len(failed), "error": ""}
+    except Exception as exc:
+        print(f"[调色] 换模板后重画成绩板失败：{exc}")
+        return {"regen": 0, "failed": 0, "error": str(exc)}
+
+
 def _apply_preset_theme(template_name: str, customize: bool):
     """复制所选模板到存档；customize=True 时改 themes 为 custom_* 并进入自定义模式
 
@@ -205,6 +302,16 @@ def _apply_preset_theme(template_name: str, customize: bool):
             data['themes'] = f"custom_{current}"
             save_config(custom_dir, data)
     st.session_state.preset_style = "自定义" if customize else template_name
+    # 已經生成過成績板的話，順手用新模板重畫（含評論文字），否則畫面會停在舊模板
+    with st.spinner("模板已套用，正在用新模板重画已生成的成绩板与评论图……"):
+        res = _regen_generated_images_if_any()
+    if res:
+        if res.get("regen") and not res.get("failed"):
+            st.toast(f"已用新模板重画 {res['regen']} 张成绩板，评论文字图一并更新", icon="✅")
+        elif res.get("regen"):
+            st.warning(f"重画了 {res['regen']} 张，另有 {res['failed']} 张失败（详见日志）", icon="⚠️")
+        elif res.get("error"):
+            st.error(f"成绩板重画失败：{res['error']}", icon="❌")
     st.rerun()
 
 def _delete_style_file():
