@@ -1,54 +1,128 @@
-# chu-gen-v2（重構中）
+# chu-gen-v2
 
 把 CHUNITHM 的 Best 30 / New 20 成績做成展示影片的工具。原本是 `chu-gen-videob30`（上游
-`mai-gen-videob50` 的 fork），現在正在把外殼從 Streamlit 換成 NiceGUI，並把功能抽成可獨立執行的 CLI。
+`mai-gen-videob50` 的 fork），現在正把外殼從 Streamlit 換成 NiceGUI，並把功能抽成可獨立執行的 CLI。
 
-**這份是施工狀態，不是使用說明。目前不能出片。**
+**施工狀態：功能核心（core）與 CLI 已完成；NiceGUI 介面只做了 ③ 剪輯頁。目前不能從 UI 跑完整出片流程，但 CLI 可以跑完 ⑤→①→②→③→④。**
 
-## 目前狀態（2026-12-09 波 1 完成）
+## 目前狀態（2026-12-09）
 
 | 項目 | 狀態 |
 |---|---|
-| 環境 | 專案內 `tools/`（uv + CPython 3.13.15）＋ `.venv`；`requirements.lock.txt` 鎖 93 個套件；**環境裡沒有 streamlit** |
-| 引擎 `core/` | 13 個模組已就位：`paths` `variables` `contracts` `save_state` `save_index` `page_utils` `sheet_constant_sync` `text_render` `card_library` `video_cache` `ffmpeg` `music_meta` `timeline_ops`；零 UI 框架、零 `utils` import |
-| 舊引擎 `utils/` | 帶 streamlit 的 13 個模組與已搬進 `core/` 的原檔全部刪除；剩 8 個尚未搬、目前無入口引用 |
-| `cli.py` | 已建立：`doctor`、`saves list`、`timeline summary/show/set/move/delete/resize/reorder/split-text` |
-| 新外殼 `app.py`、`app_ui/` | ③ 剪輯頁可用：`/edit` 有存檔選擇、多軌時間軸（拖曳改時長／剪開／換位）、監視器、播放器；API 走 `/api/edit/*`、`/api/preview/*`、`/media` |
-| 自訂元件 | 時間軸已搬（`web/components/timeline.*`）；播放器先用原生 `<video>`、監視器改用伺服器端合成，富文本未接 |
-| 測試 | 162 條：SaveState 52、時間軸契約 38、切分守門 4、預覽 16、媒體 12、時間軸 API 20、播放器 payload 10、預覽 API 10。全部在**沒有 streamlit** 的 `.venv` 上綠 |
-| 可執行 | CLI 的 ③ 剪輯資料操作與 `preview`；網頁 ③ 剪輯（需資料根，見下） |
+| 架構 | `core/`（純 Python，零 UI 框架）＋ `cli.py`（功能入口）＋ `app_ui/`（NiceGUI 版面）＋ `web/components/`（前端資產） |
+| 舊引擎 `utils/` | 已整個刪除；所有邏輯都搬進 `core/`，要對照舊寫法看凍結倉庫 `chu-gen\` |
+| 核心功能 | ①存檔 ②準備 ④匯出 ⑤設定 的業務都在 `core/*_ops.py`，CLI 各有子命令 |
+| UI | `app.py` ＋ `/edit`（③ 剪輯）可用；①②④⑤頁與導覽尚未建立 |
+| 渲染 | CPU 的 ffmpeg 管線（GPU 後端已移除）；影格、編碼、拼接都走 `core/ffmpeg.py` 與 `core/render_cpu.py` |
+| 測試 | 431 條全綠：`python -m unittest discover tests` |
+| 環境 | 專案內 uv＋CPython 3.13.15，**沒有 streamlit**；`requirements.lock.txt` 為交付鎖檔 |
 
-## 動手前
+## 快速開始
 
-先讀 `docs/HANDOFF_20261208_nicegui.md`（方案、六階段驗收、坑、未決問題）與
-`docs/HANDOFF_20261209_wave1.md`（波 1 做了什麼、怎麼驗、下一步）。
+### 1. 環境（已建好可跳過）
 
-舊版（可出片、已凍結只讀）在同層目錄 `chu-gen\`，需要對照舊頁邏輯時去那裡看，不要在裡面改。
-資料根由 `global_config.yaml` 的 `DATA_ROOT` 決定（過渡期指到舊倉庫，只讀取用）。
-
-## 常用命令
+專案內的 `tools/uv`、`tools/python`、`.venv` 都不入版控。重建方式：
 
 ```powershell
-$env:PYTHONIOENCODING='utf-8'
-.venv\Scripts\python.exe cli.py doctor
-.venv\Scripts\python.exe cli.py timeline summary --save latest
-.venv\Scripts\python.exe cli.py preview --save latest --section main --index 0
-.venv\Scripts\python.exe -m unittest discover tests
+# uv（固定版本，驗 sha256）與 Python 3.13.15 都落在專案內，不碰系統 PATH
+# 依序：tools\uv\uv.exe python install 3.13.15 --install-dir tools\python --no-bin
+#       tools\uv\uv.exe venv .venv --python tools\python\cpython-3.13.15-*
+#       tools\uv\uv.exe pip install --python .venv\Scripts\python.exe -r requirements.lock.txt
 ```
 
-啟動網頁（開發期資料根：`_data/` 放 `b30_datas` 副本，`videos`、`music_datasets` 用 junction
-指到舊倉庫，避免把寫入落進凍結倉庫）：
+### 2. 資料根
+
+所有存檔、影片、曲庫都從 `global_config.yaml` 的 `DATA_ROOT` 解析。過渡期指到同層凍結倉庫
+（只讀）；要寫入（建存檔、產卡片）就用本機副本：
 
 ```powershell
-# 一次性準備（_data/ 已在 .gitignore）
+# 一次性：建一個可寫的資料根，大檔用 junction 指回舊倉庫
 New-Item -ItemType Directory _data
 Copy-Item -Recurse chu-gen\b30_datas _data\b30_datas
 New-Item -ItemType Junction _data\videos -Target chu-gen\videos
 New-Item -ItemType Junction _data\music_datasets -Target chu-gen\music_datasets
 
-$env:CHUGEN_DATA_ROOT=(Resolve-Path _data).Path
-.venv\Scripts\python.exe app.py     # http://127.0.0.1:8080/edit
+$env:CHUGEN_DATA_ROOT=(Resolve-Path _data).Path    # 每個新終端都要設
 ```
+
+`_data/` 已進 `.gitignore`。
+
+### 3. 命令列（不需要 UI）
+
+```powershell
+$env:PYTHONIOENCODING='utf-8'
+.venv\Scripts\python.exe cli.py doctor
+.venv\Scripts\python.exe cli.py saves list
+
+# ⑤ 設定
+.venv\Scripts\python.exe cli.py settings show
+.venv\Scripts\python.exe cli.py settings themes
+.venv\Scripts\python.exe cli.py settings versions show --save latest
+.venv\Scripts\python.exe cli.py settings videos list --save latest --missing-only
+
+# ① 存檔：貼 CSV 或猴子 JSON 建一份新存檔
+.venv\Scripts\python.exe cli.py save sources
+.venv\Scripts\python.exe cli.py save create --user player --source monkey --file all_records_raw.json
+
+# ② 準備：卡片與素材
+.venv\Scripts\python.exe cli.py prepare plan --save latest
+.venv\Scripts\python.exe cli.py prepare cards --save latest --limit 2
+
+# ③ 剪輯：時間軸資料操作與監視器預覽
+.venv\Scripts\python.exe cli.py timeline summary --save latest
+.venv\Scripts\python.exe cli.py timeline set --save latest --section main --index 0 --start 3 --end 12
+.venv\Scripts\python.exe cli.py preview --save latest --section main --index 0 --out _tmp\frame.jpg
+
+# ④ 匯出：烘焙→渲染→拼接
+.venv\Scripts\python.exe cli.py export plan --save latest
+.venv\Scripts\python.exe cli.py export all  --save latest
+```
+
+### 4. 網頁（目前只有 ③ 剪輯頁）
+
+```powershell
+$env:CHUGEN_DATA_ROOT=(Resolve-Path _data).Path
+.venv\Scripts\python.exe app.py        # http://127.0.0.1:8080/edit
+```
+
+時間軸可以拖曳改時長、剪開、換位；改動會寫回 `video_configs.json`，重新整理後數值一致。
+
+### 5. 測試
+
+```powershell
+$env:PYTHONIOENCODING='utf-8'
+.venv\Scripts\python.exe -m unittest discover tests
+```
+
+守門測試會擋：`core/` 或 `cli.py` import streamlit／nicegui／`utils`、全倉 import streamlit、
+`requirements.txt` 出現 streamlit 依賴。
+
+## 目錄
+
+```
+app.py              NiceGUI 入口（目前只有 / 與 /edit）
+cli.py              功能入口：doctor/saves/save/prepare/timeline/preview/export/settings
+core/               純 Python 功能層（資料、取數、圖像、時間軸、渲染、各階段編排）
+app_ui/             NiceGUI 頁面與 HTTP 轉接（media/edit/preview API、oauth 登入流程）
+web/components/     時間軸前端資產（timeline.html/css/js）
+tests/              431 條 unittest（契約測試＋切分守門）
+docs/               交接與設計文件；最新一份是 交接_2026-12-09_02-36.md
+```
+
+## 設計約定
+
+- `core/`／`cli.py` 不准 import 任何 UI 框架；`app_ui/` 只做版面與轉接，業務呼叫 core。
+- 存檔 JSON 的結構定在 `core/schema.py`（`video_configs.json`、`save_manifest.json`、`save_meta.json`、`customization.json`），
+  對外入口用 `validate_*`／`parse_*` 把關。
+- 長任務進度一律寫 `save_manifest.json` 的 `run` 欄位，UI 只讀檔，不靠 WebSocket。
+- 影片／圖片供應走同一個 FastAPI 路由（`/media`，支援 Range），不另開端口。
+
+## 還沒做
+
+1. NiceGUI ①②④⑤頁與導覽（下一步）。
+2. `app_ui/` 結構守門測試（禁檔案 I/O、回呼 ≤30 行）。
+3. `start.bat` 首次安裝鏈（uv 下載、進度顯示、錯誤訊息人話化）。
+4. 公開前整理：`global_config.yaml` 的本機 proxy 設定、素材授權、README 陌生人測試。
 
 ## 授權
 
