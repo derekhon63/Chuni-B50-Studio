@@ -214,8 +214,17 @@ def render_state_banner(entry, *, show_details=True) -> dict | None:
     state = entry.get("state") or {}
     paths = entry.get("paths")
     if paths:
-        # chips 列可能已經是好幾秒前的推導；頁面要顯示的是「這一刻」的事實
-        state = SS.derive(paths, username=entry.get("username"))
+        # chips 列可能已經是好幾秒前的推導；頁面要顯示的是「這一刻」的事實。
+        # 版本組合也要傳：只在準備頁傳的話，其他頁的頁首永遠看不到「版本換了要重畫」。
+        # 使用 selected_versions_for（會確認這組 session 選擇屬於這份存檔）。
+        selected = None
+        try:
+            from utils.VersionPicker import selected_versions_for
+            selected = selected_versions_for(paths)
+        except Exception as exc:  # 版本模組載入失敗不該讓頁首整個消失
+            print(f"[SaveChips] 讀取版本選擇失敗：{exc}")
+        state = SS.derive(paths, username=entry.get("username"),
+                          selected_versions=selected)
         entry["state"] = state
 
     stage = state.get("stage_label", "")

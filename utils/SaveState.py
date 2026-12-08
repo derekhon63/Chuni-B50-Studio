@@ -243,7 +243,9 @@ def read_sources(save_paths) -> dict:
 def card_status(song, save_paths, sources=None, key=None):
     """單首卡片狀態。
 
-    stale 的判據：PNG 比任何一個「會改變畫面」的來源都舊（分數/曲目、樣式、版本組合）。
+    stale 的判據：PNG 比「會改變畫面內容」的來源舊（分數／曲目、樣式）。
+    版本組合不在這裡比——versions_manifest.json 的 mtime 會把同批生成的卡片誤報成過期，
+    改由 derive 用「manifest 記的版本簽章 vs 目前選的版本」做內容比對。
     舊存檔第一次打開一定判不出來（PNG 可能就是當時生成的），所以只有當 PNG 存在、
     且明確舊於來源時才判 stale；缺檔一律 missing，不猜。
     """
@@ -515,14 +517,16 @@ def derive(save_paths, username=None, downloads_dir=None, cache_index=None,
 # ---------- manifest 同步 ----------
 
 
-def refresh_manifest(save_paths, username=None, state=None, write=True) -> dict:
+def refresh_manifest(save_paths, username=None, state=None, write=True,
+                     selected_versions=None) -> dict:
     """把推導結果收斂進 manifest（保留上次的失敗原因與逐首時間戳，不清空）。
 
     保留失敗原因很重要：佇列跑完後留下「哪幾首、為什麼」才是「重跑失敗項」的依據；
     每次推導都覆蓋掉就退化成只能全部重跑。逐首 *_at 也一起保留，否則「上次什麼時候
     重做過這首」在下一輪推導後就沒了。
     """
-    state = state or derive(save_paths, username=username)
+    state = state or derive(save_paths, username=username,
+                            selected_versions=selected_versions)
     with _MANIFEST_LOCK:
         # 一定要在鎖內重讀：呼叫端手上的 state 可能是幾秒前的推導，lock 之外讀到的
         # manifest 可能已經被另一條執行緒的 record_song_results 更新過
@@ -536,9 +540,17 @@ def refresh_manifest(save_paths, username=None, state=None, write=True) -> dict:
                 "video": state["videos"][key]["status"],
                 "video_label": state["videos"][key].get("label", ""),
             }
-            for carry in ("reason", "card_at", "video_at"):
+            # 逐類失敗原因分開保留（R11）：卡片成功不該把素材的失敗原因一起洗掉；
+            # 舊版 manifest 只有共用 `reason` 欄位，讀得到就當成「還存在的原因」保留。
+            for carry in ("card_at", "video_at", "card_reason", "video_reason"):
                 if previous.get(carry):
                     entry[carry] = previous[carry]
+            if (not entry.get("card_reason") and not entry.get("video_reason")
+                    and previous.get("reason")):
+                entry["reason"] = previous["reason"]
+            for kind in ("card", "video"):
+                if entry.get(f"{kind}_reason"):
+                    entry["reason"] = entry[f"{kind}_reason"]  # 舊讀法相容
             songs[key] = entry
 
         manifest["sources"] = state["sources"]
@@ -573,13 +585,22 @@ def record_song_results(save_paths, results: dict, kind: str) -> dict:
         manifest = load_manifest(save_paths)
         songs = manifest.setdefault("songs", {})
         now = _iso()
+        other = "video" if kind == "card" else "card"
         for key, result in results.items():
             entry = songs.setdefault(key, {})
             entry[kind] = result.get("status", "pending")
-            if result.get("reason"):
-                entry["reason"] = result["reason"]
+            reason = result.get("reason")
+            if reason:
+                # 逐類原因分開存：卡片成功不該把素材的失敗原因洗掉（R11），
+                # `reason` 保留成「目前還存在的那個原因」，舊讀法照樣讀得到。
+                entry[f"{kind}_reason"] = reason
+                entry["reason"] = reason
             else:
-                entry.pop("reason", None)
+                entry.pop(f"{kind}_reason", None)
+                if entry.get(f"{other}_reason"):
+                    entry["reason"] = entry[f"{other}_reason"]
+                else:
+                    entry.pop("reason", None)
             entry[f"{kind}_at"] = now
         manifest["last_run"] = {"kind": kind, "at": now, "count": len(results)}
         write_manifest(save_paths, manifest)

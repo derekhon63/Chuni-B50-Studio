@@ -62,6 +62,25 @@ def selected_versions():
                         st.session_state.get("version_cmp2")) if v]
 
 
+def selection_token(save_paths):
+    """這份存檔的版本選擇「屬於誰」的識別（沿用舊 Step 2 的 (username, save_id, region) 形狀）。"""
+    region = read_region(save_paths)
+    save_dir = os.path.dirname(save_paths.get("meta_file", ""))
+    return (os.path.basename(os.path.dirname(save_dir)),
+            os.path.basename(save_dir), region)
+
+
+def selected_versions_for(save_paths):
+    """session 裡目前的版本選擇——但只有當它確實屬於這份存檔時才回。
+
+    頁首橫幅、側欄這種「沒有選擇器」的地方要用它：把上一份存檔留下的三個 session 鍵
+    直接丟進 derive，會讓剛切過來的存檔莫名被判「版本組合換了 → 全部卡片過期」。
+    """
+    if st.session_state.get("_version_ref_sync_token") != selection_token(save_paths):
+        return None
+    return selected_versions() or None
+
+
 def read_region(save_paths):
     meta = read_save_meta(save_paths.get("meta_file")) or {}
     region = meta.get("region")
@@ -95,16 +114,25 @@ def render_version_picker(save_paths, *, key_prefix="", show_coverage=True) -> l
         st.warning("這份存檔查不到任何一服的定數（曲庫或曲名對不上），只能走單一版面。", icon="⚠️")
         return None
 
-    # 換存檔／換區服時把選擇撥回該服基準，避免帶著上一份存檔的選擇
-    sync_token = (save_paths.get("meta_file"), region)
+    # 換存檔／換區服時把選擇撥回上次生成用的版本組合，避免帶著上一份存檔的選擇。
+    # 一定要優先用 versions_manifest.json 記下的組合，而不是區服預設：session 一沒，
+    # 只選基準版（單一版面）會讓 CardJobs 判定「版本版面變了」，把一份已經畫好的存檔
+    # 全部重畫（實測：重整後準備頁顯示「本輪待重畫 50 張」，而內容其實沒變）。
+    # token 沿用舊 Step 2 的 (username, save_id, region) 形狀：兩頁共用同一個 session
+    # 鍵時，切換頁面才不會互相把選擇撥回預設。
+    sync_token = selection_token(save_paths)
     if (st.session_state.get("_version_ref_sync_token") != sync_token
             or st.session_state.get("version_ref") not in available):
-        default_ref = region if region in available else available[0]
-        st.session_state["version_ref"] = default_ref
-        if st.session_state.get("version_cmp1") == default_ref:
-            st.session_state["version_cmp1"] = None
-        if st.session_state.get("version_cmp2") == default_ref:
-            st.session_state["version_cmp2"] = None
+        stored = [v for v in SS.current_versions(save_paths) if v in available]
+        if stored:
+            seed_ref = stored[0]
+            seed_cmp = (stored[1:3] + [None, None])[:2]
+        else:
+            seed_ref = region if region in available else available[0]
+            seed_cmp = [None, None]
+        st.session_state["version_ref"] = seed_ref
+        st.session_state["version_cmp1"] = seed_cmp[0]
+        st.session_state["version_cmp2"] = seed_cmp[1]
         st.session_state["_version_ref_sync_token"] = sync_token
 
     st.caption("首个基准版本必选，其余可选。每项服务器仅可分配给一个选择框。")

@@ -388,7 +388,8 @@ def _run_queue(save_paths, songs, version_columns, area, *, username,
     if summary["videos"]["error"]:
         st.error(summary["videos"]["error"], icon="❌")
 
-    SS.refresh_manifest(save_paths, username=username)
+    SS.refresh_manifest(save_paths, username=username,
+                        selected_versions=version_columns)
     # refresh 會把逐首狀態按檔案事實重算（failed 的曲目通常沒有產物 → missing），
     # 再補一次失敗標記，否則「只重跑失敗項」下次找不到是誰失敗。
     for kind in ("card", "video"):
@@ -500,11 +501,18 @@ with style_cols[1]:
 st.divider()
 st.subheader("② 一键产出")
 counts = state["counts"]
+# 本輪實際會重畫的卡片數：權威來源是 CardJobs 的預掃（它包含「版本版面變了 → 全部重畫」），
+# 不能只看 derive 的「缺卡＋過期」——換版本時那邊是 0、實際會重畫全部 50 張，
+# 兩個數字打架比不顯示更糟。
+preview = plan_card_jobs(save_paths, songs, version_columns=version_columns, force=False)
+pending_cards = len(preview["to_generate"])
+stale_count = len(state["lists"]["cards_stale"])
 count_cols = st.columns(4)
 with count_cols[0]:
     st.metric("卡片就绪", f"{counts['cards_ok']}/{counts['total']}")
 with count_cols[1]:
-    st.metric("卡片待重画", counts["cards_stale"] + counts["cards_missing"])
+    st.metric("本轮待重画", pending_cards,
+              help="缺卡 ＋ 過期 ＋（版本版面與上次不同時的全部卡片）")
 with count_cols[2]:
     st.metric("素材就绪", f"{counts['videos_ok']}/{counts['total']}")
 with count_cols[3]:
@@ -532,13 +540,13 @@ last_run = (SS.load_manifest(save_paths) or {}).get("last_run") or {}
 if last_run:
     st.caption(f"上次执行：{last_run.get('kind', '')} · {last_run.get('at', '')}")
 
-# 按目前狀態預估這一輪會畫幾張：與真正按下按鈕時用的是同一份 dirty 判定
-# （缺卡 ∪ 過期 = 2_Prepare 續跑真正會重做的集合），所以預估數字不會跟實際結果打架
-preview = plan_card_jobs(save_paths, songs, version_columns=version_columns, force=False)
-stale_count = len(state["lists"]["cards_stale"])
-st.caption(f"卡片预扫：缺 {len(preview['to_generate'])} 张、过期 {stale_count} 张、"
-           f"沿用 {len(preview['existing'])} 张"
-           + ("（版本组合变了，本轮会全部重画）" if preview["force"] else ""))
+# 預掃結果與上面「本轮待重画」是同一次計算，這裡只把它講清楚（尤其換版本時會全部重畫）
+if preview["force"]:
+    st.caption(f"卡片预扫：版本版面与上次不同，本轮会重画全部 {pending_cards} 张"
+               f"（不是只补缺卡；换模板后重画也是同理）。")
+else:
+    st.caption(f"卡片预扫：缺 {len(state['lists']['cards_missing'])} 张、过期 {stale_count} 张、"
+               f"沿用 {len(preview['existing'])} 张")
 
 queue_area = st.container()
 
@@ -574,8 +582,16 @@ with st.container(border=True):
         manifest_songs = (SS.load_manifest(save_paths) or {}).get("songs") or {}
         for shown, key in enumerate(failed_keys[:10], start=1):
             song = songs_by_key.get(key) or {}
-            reason = (manifest_songs.get(key) or {}).get("reason") or ""
-            st.write(f"- `{key}` {song.get('song_name', '')}：{reason or '原因未记录'}")
+            entry = manifest_songs.get(key) or {}
+            # 卡片與素材的失敗原因分開顯示（manifest 逐類記 card_reason/video_reason）：
+            # 共用一個 reason 時，素材後來成功會把卡片的失敗原因洗掉。
+            reasons = []
+            if key in failed_cards and entry.get("card_reason"):
+                reasons.append(f"卡片：{entry['card_reason']}")
+            if key in failed_videos and entry.get("video_reason"):
+                reasons.append(f"素材：{entry['video_reason']}")
+            reason = "；".join(reasons) or entry.get("reason") or "原因未记录"
+            st.write(f"- `{key}` {song.get('song_name', '')}：{reason}")
         if len(failed_keys) > 10:
             st.caption(f"还有 {len(failed_keys) - 10} 条未列出。")
         problem_retry_clicked = st.button(

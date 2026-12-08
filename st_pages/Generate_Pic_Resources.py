@@ -7,6 +7,7 @@ from utils.Variables import root_path, music_info_path, jp_music_info_path, intl
 from utils.DataUtils import load_config_with_types, _load_optional_json
 from utils.ImageUtils import save_version_selection, positive_constant
 from utils.CardJobs import plan_card_jobs, run_card_jobs
+from utils import VersionPicker
 
 def st_generate_b30_images(placeholder, save_paths, force_regen=False, version_columns=None):
     """Step 2 的「生成成绩图底图」：UI 薄包裝，核心在 utils/CardJobs。
@@ -342,115 +343,12 @@ with st.container(border=True):
             st.subheader("选择定数版本")
             st.caption("选择基准与对比版本：至少选一个对比版本后，默认模板右下「定数变动」区会按所选版本数等宽分栏渲染；仅选基准时保持当前/下版本两栏。")
 
-            # 扫描数据中各版本覆盖情况。必须与真正渲染时的解析同一口径：
-            # CN 按 id、日服/国际服按曲名，不能这里按曲名、下面按 id 各算一套。
-            scan_data = st.session_state.viewing_b50_data if st.session_state.get('viewing_b50_data') else load_config(current_paths['data_file'])
-            total = len(scan_data)
-            version_indexes = build_song_indexes(
-                load_config(music_info_path, use_cache=True) or [],
-                load_config(jp_music_info_path, use_cache=True) or [],
-                _load_optional_json(intl_music_info_path) or [],
-            )
-            version_stats = {"CN": 0, "JP": 0, "INT": 0}
-            for item in scan_data:
-                _, levels = lookup_song_fields(
-                    item.get("id"), item.get("song_name") or "",
-                    item.get("level_index"), version_indexes,
-                )
-                stored_levels = record_levels(item)
-                for key in version_stats:
-                    value = levels.get(key) or stored_levels.get(key)
-                    if positive_constant(value) is not None:
-                        version_stats[key] += 1
-
-            base_order = ["CN", "INT", "JP"]
-            if region in base_order:
-                base_order = [region] + [v for v in base_order if v != region]
-            available_versions = [v for v in base_order if version_stats[v] > 0]
-            version_labels = {"CN": "国服", "JP": "日服", "INT": "国际服"}
-            version_sources = {"CN": "all_music_infos.json", "JP": "jp_songs_info.json", "INT": "intl_songs_info.json"}
-
-            if len(available_versions) == 0:
-                st.warning("未检测到任何定数版本的数据", icon="⚠️")
-            else:
-                sync_token = (username, save_id, region)
-                if (
-                    st.session_state.get("_version_ref_sync_token") != sync_token
-                    or st.session_state.get("version_ref") not in available_versions
-                ):
-                    default_ref = region if region in available_versions else available_versions[0]
-                    st.session_state["version_ref"] = default_ref
-                    if st.session_state.get("version_cmp1") == default_ref:
-                        st.session_state["version_cmp1"] = None
-                    if st.session_state.get("version_cmp2") == default_ref:
-                        st.session_state["version_cmp2"] = None
-                    st.session_state["_version_ref_sync_token"] = sync_token
-
-                st.caption("首个基准版本必选，其余可选。每项服务器仅可分配给一个选择框。")
-                ver_col1, ver_col2, ver_col3 = st.columns(3)
-
-                with ver_col1:
-                    excluded = {st.session_state.get("version_cmp1"), st.session_state.get("version_cmp2")} - {None}
-                    opts_ref = [v for v in available_versions if v not in excluded]
-                    st.selectbox(
-                        "基准", opts_ref,
-                        key="version_ref",
-                        format_func=lambda v: version_labels[v],
-                        help="用作比对基准的版本，必选。所有曲目以此版本的定数为基准进行对比。"
-                    )
-
-                with ver_col2:
-                    excluded = {st.session_state.get("version_ref"), st.session_state.get("version_cmp2")} - {None}
-                    opts_cmp1 = [None] + [v for v in available_versions if v not in excluded]
-                    st.selectbox(
-                        "对比 1", opts_cmp1,
-                        key="version_cmp1",
-                        format_func=lambda v: version_labels[v] if v else "— 不对比 —",
-                        help="可选，选择第二个版本与基准进行对比。"
-                    )
-
-                with ver_col3:
-                    excluded = {st.session_state.get("version_ref"), st.session_state.get("version_cmp1")} - {None}
-                    opts_cmp2 = [None] + [v for v in available_versions if v not in excluded]
-                    st.selectbox(
-                        "对比 2", opts_cmp2,
-                        key="version_cmp2",
-                        format_func=lambda v: version_labels[v] if v else "— 不对比 —",
-                        help="可选，选择第三个版本与基准进行对比。"
-                    )
-
-                selected_versions = [v for v in [st.session_state.get("version_ref"), st.session_state.get("version_cmp1"), st.session_state.get("version_cmp2")] if v]
-                if selected_versions:
-                    cols = st.columns(len(selected_versions))
-                    for i, v in enumerate(selected_versions):
-                        with cols[i]:
-                            missing = total - version_stats[v]
-                            if missing == 0:
-                                st.success(f"✅ {version_labels[v]}：全部有数据")
-                            else:
-                                st.info(f"ℹ️ {version_labels[v]}：{missing} 首缺失")
+            # 與「② 準備」頁共用同一個版本選擇器（utils/VersionPicker.py）：同一組 session
+            # 鍵、同一套「重整後回到上次生成組合」的還原規則。以前這段在本頁複製一份，
+            # 兩頁各自把選擇撥回預設值，切到另一頁按生成就會整批重畫。
+            version_columns = VersionPicker.render_version_picker(current_paths)
+            selected_versions = VersionPicker.selected_versions()
     ### Version Selector Section - End ###
-
-        # 「定数变动」面板只在默认模板里；init 模板仍走原来的两栏定数
-        try:
-            style_data = load_config(current_paths['custom_style'])
-            style_theme = style_data.get('themes', 'default') if isinstance(style_data, dict) else 'default'
-        except Exception:
-            style_theme = 'default'
-        selected_versions = [
-            v for v in (
-                st.session_state.get("version_ref"),
-                st.session_state.get("version_cmp1"),
-                st.session_state.get("version_cmp2"),
-            ) if v
-        ]
-        version_columns = (
-            selected_versions
-            if len(selected_versions) >= 2 and style_theme in ("default", "custom_default")
-            else None
-        )
-        if len(selected_versions) >= 2 and version_columns is None:
-            st.info("当前模板不是 default/custom_default，三服对比面板不会生效；如需对比请先切换模板。", icon="ℹ️")
 
         image_path = current_paths['image_dir']
         with st.container(border=False):
