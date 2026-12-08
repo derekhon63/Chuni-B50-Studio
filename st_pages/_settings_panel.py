@@ -30,10 +30,11 @@ from utils.SheetConstantSync import read_sheet_sync_meta, sync_constants_from_sh
 APP_VERSION = "v1.2.6b"
 
 # 左側導覽＝流程的四步（詳細版）＋關於
+# ③ 在設定裡叫「模版」：分組重點是成績板模板與樣式（流程頁本身仍叫 ③ 剪輯）
 STEPS = [
     ("step:setup", "① 存檔"),
     ("step:prepare", "② 準備"),
-    ("step:edit", "③ 剪輯"),
+    ("step:edit", "③ 模版"),
     ("step:export", "④ 匯出"),
 ]
 ABOUT_VIEW = "cat:about"
@@ -219,7 +220,7 @@ def render_step_prepare():
 
 
 def render_step_edit():
-    """③ 剪輯（詳細）：模板狀態＋樣式編輯。"""
+    """③ 模版（詳細）：模板狀態＋樣式編輯。"""
     st.caption("這一步的細節：目前模板與能力，以及座標／顏色／素材的樣式編輯。")
     _render_theme_card()
     _step_tools("step:edit")

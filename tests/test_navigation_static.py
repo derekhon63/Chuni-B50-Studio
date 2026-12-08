@@ -128,7 +128,7 @@ class SettingsEntriesTest(unittest.TestCase):
     def test_nav_is_step_based(self):
         for step in ("step:setup", "step:prepare", "step:edit", "step:export"):
             self.assertIn(f'"{step}"', self.source, f"左側導覽少了 {step}")
-        for label in ("① 存檔", "② 準備", "③ 剪輯", "④ 匯出"):
+        for label in ("① 存檔", "② 準備", "③ 模版", "④ 匯出"):
             self.assertIn(label, self.source, f"左側導覽少了步驟「{label}」")
 
     def test_no_standalone_tool_group(self):
@@ -222,3 +222,4 @@ class NewSaveRoutingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
