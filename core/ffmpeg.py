@@ -15,7 +15,7 @@ FileNotFoundError）逐字相同，差別只在「應用根怎麼來」：舊版
 * `run_owned_complete`：把 Popen 登記給當前渲染任務，取消能真的終止 ffmpeg。
 * `render_checkpoint`：寫幀熱路徑上的取消檢查點。
 * `_measure_audio_rms`：loudnorm 前的 RMS 量測（帶進程內快取）。
-* `is_transient_lock_error`：Windows 檔案佔用類錯誤的共用判據。
+* `get_ffprobe_binary`：ffprobe 定位（優先 ffmpeg 同目錄，其次 PATH），量時長用。
 
 另外把原本住在 `SafeRender` 的取消協議（`RenderJob`／`RenderCancelled`）一起搬了過來：
 `export_ops` 的 `--limit` 試渲靠它「渲到第 N 段就停」，而 `RenderJob` 登記的正是這裡的
@@ -40,7 +40,7 @@ from typing import Optional, Set, Tuple
 from core.paths import APP_ROOT
 # 編碼器唯一的一張表在 core.variables（HW_ENCODERS）：這裡只按它實探、按它取調參。
 # 放 variables 而不是放本模塊，是因為 variables 只 import os——反過來會讓常量模塊
-# 拖上 numpy/cv2。encoder_tuning 也從那裡轉手，render_cpu 沿用同一個導入口。
+# 拖上 numpy／PIL 這些重依賴。encoder_tuning 也從那裡轉手，render_cpu 沿用同一個導入口。
 from core.variables import (ENCODER_BY_CODEC, SOFTWARE_ENCODER,
                             encoder_probe_order, encoder_tuning)
 
@@ -63,6 +63,30 @@ def get_ffmpeg_binary(tool_name: str = 'ffmpeg') -> str:
         return resolved
 
     raise FileNotFoundError(f"未找到 {executable}")
+
+
+def get_ffprobe_binary() -> str:
+    """解析 ffprobe：優先找 ffmpeg 同目錄的兄弟檔，其次沿用 get_ffmpeg_binary 的 PATH 查找。
+
+    兩支工具是同一個包發的：ffmpeg 能從 scoop／應用根找到，ffprobe 通常就在隔壁，
+    但某些機器只把 ffmpeg 放進 PATH。全都找不到時回字面量 `ffprobe`，讓子進程自己
+    報「找不到」，而不是在 Python 這層丟 FileNotFoundError（呼叫方多半只想要一個
+    「量不到時長」的軟失敗）。
+    """
+    executable = "ffprobe.exe" if os.name == "nt" else "ffprobe"
+    try:
+        ffmpeg = get_ffmpeg_binary("ffmpeg")
+    except FileNotFoundError:
+        ffmpeg = ""
+    if ffmpeg:
+        sibling = os.path.join(os.path.dirname(ffmpeg), executable)
+        if os.path.exists(sibling):
+            return sibling
+
+    try:
+        return get_ffmpeg_binary("ffprobe")
+    except FileNotFoundError:
+        return "ffprobe"
 
 
 # ============================================================================
@@ -328,31 +352,3 @@ def run_owned_complete(cmd: list, encoding: Optional[str] = 'utf-8'):
     finally:
         if job is not None:
             job.unregister_child(process)
-
-
-# ============================================================================
-# Windows 文件佔用判定
-# ============================================================================
-# 殺毒掃描、資源管理器縮略圖、播放器預覽、OneDrive 同步都會短暫持鎖打開剛寫出的 mp4；
-# 這類佔用通常亞秒級釋放，退讓重試即可，不應升級成整段渲染失敗。
-
-_TRANSIENT_WINERRORS = frozenset({5, 13, 32, 33})  # 拒絕訪問 / 刪除待定 / 共享衝突 / 鎖違規
-
-
-def is_transient_lock_error(e: Optional[BaseException]) -> bool:
-    """判斷異常鏈中是否包含 Windows 文件佔用類錯誤。
-
-    除 OSError 識別外，還匹配 ffmpeg stderr 裡透傳的 'Permission denied'
-    （輸出文件被佔用時 ffmpeg 自行退出，Python 側只能從它的報錯裡看到原因）。
-    """
-    while e is not None:
-        if isinstance(e, PermissionError):
-            return True
-        if getattr(e, 'winerror', None) in _TRANSIENT_WINERRORS:
-            return True
-        msg = str(e)
-        if ('Permission denied' in msg or 'WinError 32' in msg
-                or 'WinError 5' in msg or '被佔用' in msg):
-            return True
-        e = e.__cause__
-    return False

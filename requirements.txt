@@ -1,14 +1,14 @@
 # chu-gen-v2（NiceGUI 重構版）運行時依賴
 # 2026-12-08：移除 streamlit / streamlit_sortables / streamlit_searchbox / flask（舊 UI 殼整套退役）。
 # core/ 與 cli.py 不准依賴任何 UI 框架；nicegui 只給 app_ui/ 與 app.py 用。
+# 2026-12-09：moviepy／opencv-python 已整套移除（渲染走 core/ffmpeg.py 的子進程管線，
+# 量時長走 ffprobe，純黑底板走 lavfi color）。只為它們存在的直接依賴 imageio／
+# decorator／tqdm 一併刪掉；python-dotenv 留著（nicegui 直接依賴），numpy／Pillow 也留
+# （image_utils／render_cpu 真的在用）。
 httplib2>=0.22.0
 requests>=2.31.0
 pysocks>=1.7.1
-moviepy>=2.2.1
 numpy>=1.18.1
-imageio>=2.36.0
-decorator>=4.3.0
-tqdm>=4.0.0
 Pillow>=11.0.0,<12.0.0
 pytubefix>=8.5.0
 pyyaml>=6.0.1
@@ -28,7 +28,6 @@ nicegui>=2.0,<4
 pandas>=2.0,<3
 lxml>=5.3.0
 httpx>=0.24,<1.0
-opencv-python>=4.8.0
 jieba>=0.42.1
 pilmoji>=2.0.5
 # TextRenderer._has_emoji 直接 import emoji（pilmoji 的传递依赖，但代码有直接导入就必须显式声明，

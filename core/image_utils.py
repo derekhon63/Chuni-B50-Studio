@@ -82,16 +82,6 @@ _JP_SONGS_INFO_PATH = resolve_data_path(os.path.join("music_datasets", "jp_songs
     
 #     return lines
 
-def create_blank_image(width, height, color=(0, 0, 0, 0)):
-    """
-    创建一张透明图
-    """
-    # 创建一个RGBA模式的空白图片
-    # image = Image.new('RGBA', (width, height), color)
-    # 创建一个RGBA模式的空白图片，转换为numpy数组并返回（moviepy 需要这种格式）
-    return np.array(Image.new('RGBA', (width, height), color))
-    # return np.array(image)
-
 # 文字允许的最大宽度：TextDraw 的默认值，也是存档里没配 maxWidth 时的取值。
 DEFAULT_TEXT_MAX_WIDTH = 2000
 

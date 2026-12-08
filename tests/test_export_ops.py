@@ -179,7 +179,8 @@ class PlanTest(_EnvMixin, unittest.TestCase):
         self.assertAlmostEqual(result["estimated_seconds"], 11.0, places=3)
         self.assertAlmostEqual(result["duration_total"], 11.0, places=3)
         self.assertEqual(result["theme"], "LUMINOUS")
-        self.assertFalse(result["gpu_available"])
+        # GPU 欄位已隨 render_gpu 一起移除，plan() 不該再留恆為 False 的佔位鍵
+        self.assertNotIn("gpu_available", result)
         self.assertEqual(result["mode"], "bake")
         self.assertIsInstance(result["stage"], str)
         self.assertEqual([item["status"] for item in result["items"]],

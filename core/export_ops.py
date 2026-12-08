@@ -27,10 +27,9 @@ from core.contracts import CoreError, NotReady
 # derive／UI 看到 run.kind 就知道現在在哪一頁跑。
 RENDER_KIND = "export"
 
-# GPU 渲染路徑已於 2026-12-09 隨 `core/render_gpu/` 整包移除。`plan()` 仍回
-# `gpu_available`／`gpu_reason`／`gpu_backend` 三個欄位（cli 與 UI 清單的既有形狀），
-# 但值固定是「不可用 + 這句原因」，不再有任何探測。
-_GPU_REMOVED_REASON = "GPU 渲染路徑已移除（2026-12-09），一律走 CPU 的 FFmpeg 管線"
+# GPU 渲染路徑已於 2026-12-09 隨 `core/render_gpu/` 整包移除：`plan()` 不再回任何 GPU 欄位
+# （`gpu_available`／`gpu_reason`／`gpu_backend` 已無消費者——app_ui 沒有讀、cli 只是原樣印出
+# plan 的鍵值），留一個恆為 False 的佔位欄位只會讓下一個人以為還有探測。
 
 # save_paths 裡「是路徑」的鍵（core.paths.get_data_paths 的完整回傳，+ schema.SavePaths）。
 # 只解析這幾個，避免把以後新增的非路徑欄位（例如 username）誤當路徑。
@@ -178,16 +177,6 @@ def _render_params() -> tuple[dict, dict]:
     return encoder_param, trans_param
 
 
-def _gpu_state() -> dict:
-    """固定回「GPU 不可用」。真正的合成路徑已隨 `core/render_gpu/` 刪除。
-
-    保留這個形狀是為了不改 `plan()` 與 cli 的輸出契約：呼叫方讀的是
-    `{"available", "reason", "backend", "initialized"}`，這裡只是把 available 釘成 False。
-    """
-    return {"available": False, "reason": _GPU_REMOVED_REASON,
-            "backend": "", "initialized": False}
-
-
 # ============================================================================
 # 讀剪輯配置、列出有序片段、算「哪些要渲」
 # ============================================================================
@@ -280,7 +269,6 @@ def _inspect(save_paths: dict, *, force: bool = False, threads: int = 4) -> dict
     except Exception as exc:  # noqa: BLE001 - 探測壞掉只影響指紋，不該擋住「有沒有得渲」
         print(f"[export_ops] 編碼器探測失敗，本次按現有值算指紋：{exc}")
 
-    gpu = _gpu_state()
     mode = "bake"
     global_sig = render_cpu.global_render_signature(
         encoder_param, style, trans_param, bake_fades=(mode == "bake"))
@@ -309,7 +297,6 @@ def _inspect(save_paths: dict, *, force: bool = False, threads: int = 4) -> dict
         "theme": str((style or {}).get("themes") or "") or save_state.read_theme(paths),
         "encoder_param": encoder_param,
         "trans_param": trans_param,
-        "gpu": gpu,
         "mode": mode,
         "global_sig": global_sig,
         "clip_sigs": clip_sigs,
@@ -374,9 +361,6 @@ def plan(save_paths: dict, *, force: bool = False) -> dict:
         "estimated_seconds": round(sum(item["duration"] for item in pending), 3),
         "duration_total": round(sum(item["duration"] for item in ordered), 3),
         "theme": info["theme"],
-        "gpu_available": bool(info["gpu"]["available"]),
-        "gpu_reason": info["gpu"]["reason"],
-        "gpu_backend": info["gpu"]["backend"],
         "mode": info["mode"],
         "encoder": info["encoder_param"].get("codec"),
         "resolution": list(info["encoder_param"].get("resolution") or []),

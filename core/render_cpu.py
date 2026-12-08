@@ -9,10 +9,7 @@ from queue import Queue, Empty
 import hashlib, json, os, threading, subprocess, time, collections
 from typing import Any, Dict, List, Tuple, Optional
 
-from moviepy import ImageClip
-
 from core.data_utils import sort_video_files
-from core.image_utils import create_blank_image
 from core.page_utils import format_time_difference
 from core.image_common import board_has_transparency, file_stamp_unix as _file_stamp
 from core.paths import (is_artifact_valid, load_config, save_config, resolve_app_path,
@@ -1309,20 +1306,34 @@ def _render_checkpoint():
 
 
 def gen_black_video(duration: float, resolution: tuple[int, int]):
-    """
-    生成纯黑色底板视频
-    
+    """生成纯黑色底板视频（FFmpeg 的 lavfi color 源，不再经 PIL／moviepy）。
+
+    以前是「画一张纯黑 RGBA 图 → ImageClip → write_videofile」，为了这 5 秒底板把
+    moviepy 整条链路拖进运行时。现在直接让 ffmpeg 造一条纯色源：无输入文件、无中间图、
+    也没有「with_duration 返回 None」那类只在第三方 API 上成立的防御分支。
+
     Args:
         duration: 视频时长（秒）
         resolution: 分辨率 (width, height)
+    Returns:
+        产物绝对路径
     """
+    from core.ffmpeg import get_ffmpeg_binary
     from core.variables import bgclips_path
-    
-    black_frame = create_blank_image(resolution[0], resolution[1], color=(0, 0, 0, 1))
-    clip = ImageClip(black_frame).with_duration(duration)
-    if clip is None:      # moviepy 的 with_duration 标注允许返回 None
-        raise RuntimeError("生成纯黑底板失败：ImageClip 没有返回可用对象")
-    clip.write_videofile(resolve_app_path(f"{bgclips_path}/black_bg.mp4"), fps=DEFAULT_FPS)
+
+    output = resolve_app_path(f"{bgclips_path}/black_bg.mp4")
+    os.makedirs(os.path.dirname(output), exist_ok=True)
+    width, height = resolution
+    cmd = [
+        get_ffmpeg_binary(), '-y', '-v', 'error',
+        '-f', 'lavfi',
+        '-i', f'color=c=black:s={width}x{height}:r={DEFAULT_FPS}',
+        '-t', f'{float(duration):.3f}',
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+        '-an', output,
+    ]
+    _run_encode(cmd)
+    return output
 
 
 def clip_is_fresh(output_file: str, *, force_render: bool, global_sig: Optional[str],

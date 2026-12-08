@@ -152,9 +152,40 @@ class ParseMonkeyTest(unittest.TestCase):
 
 
 class CreateSaveTest(unittest.TestCase):
+    # 最小曲庫 fixture：只要 id→曲名 對得上，`_song_title_map` 就能反查補 id。
+    SONG_DB = [
+        {"id": 1001, "title": "SongA"},
+        {"id": 1002, "title": "SongB"},
+        {"id": 1003, "title": "SongC"},
+    ]
+
     def setUp(self) -> None:
         self._root = tempfile.mkdtemp(prefix="save_ops_ut_")
         self.addCleanup(shutil.rmtree, self._root, ignore_errors=True)
+        self._song_db = self._make_song_db_fixture()
+
+    def _make_song_db_fixture(self) -> tempfile.TemporaryDirectory:
+        """臨時造一份最小曲庫，取代原本靠未提交資料根（_tmp/chu-gen／舊倉庫）的做法。
+
+        `save_ops._song_title_map()` 讀 `music_datasets/all_music_infos.json` 與
+        `jp_songs_info.json` 補曲名→id；乾淨工作樹下這兩個檔不存在，半成品記錄那條
+        用例會直接 `song_db_unavailable`。這裡用 TemporaryDirectory 現造，並把
+        `save_ops` 的兩個模組級路徑指過去（絕對路徑，不吃 DATA_ROOT）。
+        """
+        tmp = tempfile.TemporaryDirectory(prefix="save_ops_songdb_")
+        self.addCleanup(tmp.cleanup)
+        db_dir = os.path.join(tmp.name, "music_datasets")
+        os.makedirs(db_dir, exist_ok=True)
+        for attr, name, payload in (
+            ("music_info_path", "all_music_infos.json", self.SONG_DB),
+            ("jp_music_info_path", "jp_songs_info.json", []),
+        ):
+            path = os.path.join(db_dir, name)
+            save_config(path, payload)
+            patcher = mock.patch.object(save_ops, attr, path)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return tmp
 
     def _create(self, records=None, **kwargs):
         params = dict(save_id="20260101_000000", region="CN", server="lxns", root=self._root)

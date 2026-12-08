@@ -31,8 +31,8 @@ FORBIDDEN = {"streamlit", "nicegui", "utils"}
 
 # render_cpu 在函式內延遲 import 的符號：模組本身 import 不會碰到，缺了要到渲染時才炸。
 FFMPEG_SYMBOLS = (
-    "get_ffmpeg_binary", "resolve_encoder", "encoder_tuning", "run_owned_complete",
-    "render_checkpoint", "_measure_audio_rms", "is_transient_lock_error",
+    "get_ffmpeg_binary", "get_ffprobe_binary", "resolve_encoder", "encoder_tuning",
+    "run_owned_complete", "render_checkpoint", "_measure_audio_rms",
 )
 RENDER_CPU_SYMBOLS = (
     "gen_black_video", "render_all_video_clips", "concat_clip_list",
@@ -79,6 +79,15 @@ class RenderPackageImportTest(unittest.TestCase):
         self.assertIsNone(importlib.util.find_spec("core.render_gpu"))
         self.assertFalse(os.path.exists(os.path.join(APP_ROOT, "core", "render_gpu")))
 
+    def test_moviepy_and_cv2_are_gone(self):
+        """moviepy／opencv 已整套移除：底板走 lavfi、量時長走 ffprobe，兩者都不該再裝得上。"""
+        for module in ("moviepy", "cv2"):
+            with self.subTest(module=module):
+                self.assertIsNone(
+                    importlib.util.find_spec(module),
+                    f"{module} 不該還在環境裡（渲染與量時長已改走 ffmpeg/ffprobe）",
+                )
+
     def test_no_ui_or_legacy_imports(self):
         offenders = []
         for path in _render_files():
@@ -94,6 +103,46 @@ class RenderPackageImportTest(unittest.TestCase):
                     if root in FORBIDDEN:
                         offenders.append(f"{os.path.basename(path)}:{node.lineno} {root}")
         self.assertEqual(offenders, [], "render 套件不准 import UI 框架或舊 utils")
+
+
+class BlackBackgroundTest(unittest.TestCase):
+    """底板生成與時長探測的實跑契約：lavfi 純色源 + ffprobe，全程不經 moviepy。"""
+
+    def _require_ffmpeg(self):
+        try:
+            importlib.import_module("core.ffmpeg").get_ffmpeg_binary()
+        except Exception:  # noqa: BLE001 - 沒裝 ffmpeg 就跳過，不把環境缺失算成回歸
+            self.skipTest("本機找不到 ffmpeg，跳過底板整合測試")
+
+    def test_generates_black_video_and_reads_duration(self):
+        import shutil
+        import tempfile
+        from unittest import mock
+
+        self._require_ffmpeg()
+        render_cpu = importlib.import_module("core.render_cpu")
+        paths = importlib.import_module("core.paths")
+        tmp = tempfile.mkdtemp(prefix="black_bg_ut_")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+
+        with mock.patch("core.variables.bgclips_path", tmp):
+            out = render_cpu.gen_black_video(1.0, (160, 90))
+
+        self.assertTrue(os.path.isfile(out), f"底板沒生成：{out}")
+        self.assertGreater(os.path.getsize(out), 0)
+        # 產物要能被 ffprobe 讀出時長（同一條探測路徑也服務 timeline／data_utils）
+        duration = paths.get_video_duration(out)
+        self.assertIsNotNone(duration, "ffprobe 讀不到底板時長")
+        self.assertAlmostEqual(duration, 1.0, places=1)
+
+    def test_missing_file_duration_is_none(self):
+        """探不到就回 None，不能當 0 用（呼叫方都靠 is None 判斷）。"""
+        import tempfile
+
+        paths = importlib.import_module("core.paths")
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = os.path.join(tmp, "no_such.mp4")
+            self.assertIsNone(paths.get_video_duration(missing))
 
 
 if __name__ == "__main__":

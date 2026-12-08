@@ -8,8 +8,8 @@
 2. 新增 `DATA_ROOT`：`b30_datas/`、`videos/`、`music_datasets/`、`assets/BgClips/`
    所在的資料根。解析順序＝環境變數 `CHUGEN_DATA_ROOT` → `global_config.yaml` 的
    `DATA_ROOT` → 專案根。v2 過渡期指向凍結的舊倉庫（只讀取用）。
-3. `get_video_duration` 改成用到才 import moviepy：cli 的 doctor／時間軸操作不該為了
-   量一支影片而背整個 moviepy 的啟動成本。
+3. `get_video_duration` 改用 `ffprobe` 量時長（2026-12-09 起不再依賴 moviepy）：
+   `core.ffmpeg.get_ffprobe_binary()` 定位工具，讀 `format=duration`；探測失敗照舊回 None。
 
 保留舊語義的部分（刻意不改）：`b30_datas/...`、`videos/downloads/...` 這些**相對路徑**
 照舊。既有存檔的 `video_configs.json` 裡存的就是相對路徑，改成絕對路徑會連帶改壞存檔格式。
@@ -246,12 +246,28 @@ def write_global_config(config) -> None:
 
 
 def get_video_duration(video_path):
-    """回傳時長（秒）；探測失敗回 None。呼叫方必須判 None，不能當 0 用。"""
-    try:
-        from moviepy import VideoFileClip
+    """回傳時長（秒）；探測失敗回 None。呼叫方必須判 None，不能當 0 用。
 
-        with VideoFileClip(video_path, audio=False) as clip:
-            return clip.duration
+    走 `ffprobe -show_entries format=duration`：以前用 moviepy 的 `VideoFileClip`，
+    為了量一支影片要背整條解碼器鏈。ffprobe 是 ffmpeg 的兄弟檔，輸出一行浮點秒數；
+    容器沒有 duration（某些串流／損毀檔）時回 "N/A"，這裡一併當探測失敗。
+    """
+    try:
+        from core.ffmpeg import get_ffprobe_binary
+
+        cmd = [
+            get_ffprobe_binary(), "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(video_path),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or "").strip() or
+                               f"ffprobe 退出碼 {proc.returncode}")
+        text = (proc.stdout or "").strip()
+        duration = float(text) if text and text.upper() != "N/A" else None
+        return duration
     except Exception as exc:  # noqa: BLE001 - 探測失敗本來就不該中斷流程
         print(f"Error getting video duration: {exc}")
         return None
