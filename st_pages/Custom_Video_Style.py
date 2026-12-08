@@ -265,12 +265,6 @@ with preset_col1:
         "选择预设模板",
         options=available_themes,
         key="preset_style_selector",
-        help="""
-default: 官方默认模板\n
-init: @init_ 的 PPT 模板\n
-ra16: 复刻 PSD 的分表格式（左视频框 / 右评论 / 品红曲目条 / 薄荷分数条）\n
-mmj: 平面分表主题（底图带透明视频窗，曲绘自动抓取）
-        """,
     )
 
 with preset_col2:
