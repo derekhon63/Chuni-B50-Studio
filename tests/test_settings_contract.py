@@ -3,7 +3,8 @@
 涵蓋四個模組（都不連網、不碰真實存檔／憑證）：
 - `core.fetch_settings`：16 個設定鍵的讀出、指紋、寫回、下載器工廠、憑證狀態。
 - `core.version_picker`：版本選擇狀態、存檔同步記號、曲庫索引的失敗語義。
-- `core.oauth_utils`：PKCE verifier/challenge（RFC 7636 向量）、回呼結果取用。
+- `core.oauth_utils`：PKCE verifier/challenge（RFC 7636 向量）、令牌目錄錨點；
+  瀏覽器登入流程（回呼結果取用）已搬到 `app_ui.oauth_login`，core 只留純資料與令牌接口。
 - `core.intro_background`：模板名歸一、背景種類、路徑組、壞路徑不可用。
 
 `SettingsBoundaryTest` 是架構守門：AST 掃這四個 core 檔，
@@ -18,6 +19,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from app_ui import oauth_login
 from core import fetch_settings, intro_background, oauth_utils, version_picker
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -314,9 +316,63 @@ class PkceTest(unittest.TestCase):
         self.assertRegex(challenge, r"^[A-Za-z0-9_-]+$")
 
     def test_pop_auth_result_returns_none_for_unknown_server(self):
-        with mock.patch.object(oauth_utils, "_rt", {"pending": None, "result": None}):
-            self.assertIsNone(oauth_utils.pop_auth_result("fish"))
-            self.assertIsNone(oauth_utils.pop_auth_result("lxns"))
+        # 授權流程的模組狀態已搬到 app_ui.oauth_login（core 不再有 _rt / pop_auth_result）
+        with mock.patch.object(oauth_login, "_rt", {"pending": None, "result": None}):
+            self.assertIsNone(oauth_login.pop_auth_result("fish"))
+            self.assertIsNone(oauth_login.pop_auth_result("lxns"))
+
+
+class OAuthSplitTest(unittest.TestCase):
+    """硬規則 2：core 只留純資料與令牌接口，回呼監聽留在 app_ui。"""
+
+    def test_core_oauth_utils_keeps_only_token_interface(self):
+        for name in ("generate_code_verifier", "generate_code_challenge",
+                     "exchange_lxns_token", "refresh_lxns_token", "save_lxns_token",
+                     "load_lxns_token", "clear_lxns_token", "get_lxns_access_token",
+                     "is_lxns_logged_in", "exchange_fish_token", "refresh_fish_token",
+                     "save_fish_token", "load_fish_token", "clear_fish_token",
+                     "get_fish_access_token", "is_fish_logged_in"):
+            self.assertTrue(callable(getattr(oauth_utils, name, None)), name)
+        for name in ("begin_auth", "pop_auth_result", "_CallbackHandler",
+                     "_IPv4CallbackServer", "_IPv6CallbackServer", "_page",
+                     "_ensure_callback_server", "_handle_callback"):
+            self.assertFalse(hasattr(oauth_utils, name), f"{name} 應已搬到 app_ui.oauth_login")
+        self.assertTrue(callable(oauth_login.begin_auth))
+        self.assertTrue(callable(oauth_login.pop_auth_result))
+        for name in ("_CallbackHandler", "_IPv4CallbackServer", "_IPv6CallbackServer",
+                     "_page", "_port_holder_hint", "_ensure_callback_server",
+                     "_handle_callback"):
+            self.assertTrue(hasattr(oauth_login, name), name)
+
+    def test_core_oauth_utils_has_no_callback_server_imports(self):
+        path = os.path.join(ROOT, "core", "oauth_utils.py")
+        with open(path, "r", encoding="utf-8") as handle:
+            source = handle.read()
+        for token in ("http.server", "socketserver", "webbrowser",
+                      "BaseHTTPRequestHandler", "ThreadingHTTPServer"):
+            self.assertNotIn(token, source, f"core/oauth_utils.py 不准出現 {token}")
+
+    def test_login_module_imports_no_ui_framework(self):
+        path = os.path.join(ROOT, "app_ui", "oauth_login.py")
+        with open(path, "r", encoding="utf-8") as handle:
+            tree = ast.parse(handle.read(), filename=path)
+        roots = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                roots.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                roots.add((node.module or "").split(".")[0])
+        self.assertEqual(roots & {"streamlit", "nicegui"}, set(),
+                         "app_ui/oauth_login.py 不准 import UI 框架（測試要能不起 UI）")
+
+    def test_cred_dir_is_anchored_on_app_root(self):
+        self.assertTrue(os.path.isabs(oauth_utils.CRED_DIR))
+        self.assertEqual(os.path.realpath(oauth_utils.CRED_DIR),
+                         os.path.realpath(os.path.join(ROOT, "cred_datas")))
+        self.assertEqual(os.path.dirname(oauth_utils.LXNS_TOKEN_FILE),
+                         oauth_utils.CRED_DIR)
+        self.assertEqual(os.path.dirname(oauth_utils.FISH_TOKEN_FILE),
+                         oauth_utils.CRED_DIR)
 
 
 class IntroBackgroundTest(unittest.TestCase):

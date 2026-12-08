@@ -1,5 +1,5 @@
 """
-查分器 OAuth 登录模块（授权码 + PKCE，公开客户端）
+查分器 OAuth 核心模块：纯数据 + 令牌接口（授权码 + PKCE，公开客户端）
 
 支持两家查分器，两者均为公开客户端，换票与刷新都不需要 client_secret：
 
@@ -15,34 +15,34 @@
   （该接口文档标注「无需验证」，但服务端用 oauth_optional_required 装饰，
     带 Bearer 时身份直接取自令牌，请求体只需是合法 JSON、不必含 username/qq）
 
-授权流程不占用主页面：本模块在 OAUTH_CALLBACK_PORT 上起一个只监听
-回环地址的小 HTTP 服务专门收回调，换票与落盘都在那个线程里完成，
-界面靠 pop_auth_result 轮询结果。这样授权标签页不会再次加载生成器，
-正在操作的存档页也不会被跳转或换 session。
+本模块只保留「纯数据」与「令牌接口」：端点/客户端配置、PKCE 工具、换票/刷新、
+令牌落盘与读取。浏览器登录流程（起本地回调 HTTP 服务、接授权码、写结果给界面轮询）
+在 `app_ui/oauth_login.py`——那部分要开监听端口、要生成提示页，属于 UI 侧职责，
+放进 core 会让 core 反向依赖界面形态。core 也不 import 介面框架或舊 utils 套件。
 
-状态：
-- ./cred_datas/lxns_oauth.json / ./cred_datas/fish_oauth.json  已登录令牌（已被 .gitignore 忽略）
-- state / code_verifier 只在内存里存活到回调到达（最长 OAUTH_WAIT_SECONDS 秒），不落盘
+令牌位置：`core.paths.resolve_app_path("cred_datas")`，锚在应用根（APP_ROOT）下，
+与 `core.crawler.CREDENTIAL_PATH`（APP_ROOT/cred_datas/bilibili_cred.pkl）同一口径。
+- lxns_oauth.json / fish_oauth.json  已登录令牌（cred_datas/ 已被 .gitignore 忽略）
+- 目录随首次写令牌创建；**旧版按 cwd 相对路径写在别处的令牌不会自动迁移**，
+  首次登录后在新位置重新落盘即可，旧文件可手动丢弃。
 """
+from __future__ import annotations
 
-import os
-import json
-import sys
-import time
-import socket
-import secrets
-import hashlib
 import base64
+import hashlib
+import json
+import os
+import secrets
 import threading
+import time
 
 import requests
-from urllib.parse import urlencode, urlparse, parse_qs
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-# ==================== 回调监听 ====================
+from core.paths import resolve_app_path
+
+# ==================== 回调地址（纯数据；换票请求需要与之一致的 redirect_uri） ====================
 # 必须与两家开发者控制台里登记的回调地址完全一致（水鱼明写：协议、端口、路径、尾斜杠都计入比较）。
-# 之所以另起端口而不是复用旧版界面的 8501：回调若落在应用首页，会在那个小标签页里
-# 再渲染一遍生成器（表现为「重复打开一个存档页」），并且换 session，存档状态容易乱。
+# 具体监听由 app_ui/oauth_login.py 负责，这里只导出「登记的值」给换票请求与登录流程共用。
 OAUTH_CALLBACK_PORT = 8599
 OAUTH_REDIRECT_URI = f"http://localhost:{OAUTH_CALLBACK_PORT}"
 
@@ -61,7 +61,9 @@ LXNS_BESTS_URL = f"{LXNS_BASE_URL}/api/v0/user/chunithm/player/bests"
 # 所以这个接口在既有授权范围内，老用户无需重新走一遍授权
 LXNS_SCORES_URL = f"{LXNS_BASE_URL}/api/v0/user/chunithm/player/scores"
 
-CRED_DIR = "./cred_datas"
+# 令牌目录锚在应用根：cwd 可能被 cli 的 enter_data_root() 改到数据根（甚至只读的
+# 冻结旧仓库），相对路径会把令牌写进别人家目录或直接写失败。
+CRED_DIR = resolve_app_path("cred_datas")
 LXNS_TOKEN_FILE = os.path.join(CRED_DIR, "lxns_oauth.json")
 
 # ==================== 水鱼 OAuth 配置（公开客户端，client_id 可公开） ====================
@@ -85,28 +87,11 @@ FISH_TOKEN_FILE = os.path.join(CRED_DIR, "fish_oauth.json")
 # access token 过期前的提前量（秒），避免临界时刻使用过期令牌
 EXPIRY_MARGIN = 30
 
-# 进程级运行时盒子。旧版界面框架的文件监视器（watcher/local_sources_watcher.py）会在
-# 本文件源码变化时把它从 sys.modules 里删掉，下次重跑就是一份全新命名空间：模块级全局
-# 全部清零，可上一份模块起的监听线程还活着、还绑着 8599 —— 新实例再 bind 就是
-# WinError 10048，而且这个端口之后谁都拿不到，只能重启生成器。授权中间态放在这里而不
-# 放模块全局，监听与结果才能跨过这次重载继续对接（锁与监听列表取别名安全，因为只原地
-# 改；pending / result 会被重新赋值，必须经盒子读写）。
-_RUNTIME_KEY = "_chugen_oauth_runtime"
-# 标注成 dict：_rt 是模块级变量，函数里读到的是它的**声明类型**而不是"守卫之后
-# 必然非 None"这个事实——不标注的话下面 14 处 _rt["..."] 全判"None 不可下标"。
-# 兜一层 or {}：getattr 拿不到时给个空盒子，紧接着的非空守卫就会重建并挂回 sys。
-# （原来那句 `if _rt is None` 只挡 None：万一 sys 上挂着一个空 dict，旧代码会带着
-# 它往下走，第一处 _rt["refresh_lock"] 就 KeyError。）
-_rt: dict = getattr(sys, _RUNTIME_KEY, None) or {}
-if not _rt:
-    _rt = {"refresh_lock": threading.Lock(), "auth_lock": threading.Lock(),
-           "servers": [], "pending": None, "result": None}
-    setattr(sys, _RUNTIME_KEY, _rt)
-
 # 水鱼刷新令牌每次使用都会轮换，且复用已作废的旧令牌会吊销整条令牌链
 # （连新签发的也一起失效），因此同进程内的刷新必须串行。
-# 旧版界面框架每个会话跑在独立线程，多个标签页可能同时触发刷新。
-_fish_refresh_lock = _rt["refresh_lock"]
+# v2 是单进程多会话，仍可能有并发刷新，锁保留。旧版为应对旧界面框架
+# 文件监视器重载模块而放在 sys 运行时盒子里，v2 没有模块重载，模块级锁足够。
+_fish_refresh_lock = threading.Lock()
 
 
 def _ensure_cred_dir():
@@ -373,253 +358,3 @@ def get_fish_access_token(stale_token=None):
 def is_fish_logged_in():
     """是否处于已登录状态（有可用的 access token）"""
     return get_fish_access_token() is not None
-
-
-# ==================== 授权流程（本地回环监听接回调） ====================
-# 两家的差异只在授权端点、client_id、scope 与换票/落盘函数上
-_AUTH_FLOWS = {
-    "fish": {
-        "name": "水鱼",
-        "authorize_url": FISH_AUTHORIZE_URL,
-        "client_id": FISH_CLIENT_ID,
-        "scope": FISH_SCOPE,
-        "exchange": exchange_fish_token,
-        "save": save_fish_token,
-    },
-    "lxns": {
-        "name": "落雪",
-        "authorize_url": LXNS_AUTHORIZE_URL,
-        "client_id": LXNS_CLIENT_ID,
-        "scope": LXNS_SCOPE,
-        "exchange": exchange_lxns_token,
-        "save": save_lxns_token,
-    },
-}
-
-# 用户在授权页上拒绝时查分器回传的 error 值
-_CALLBACK_ERRORS = {
-    "access_denied": "您取消了授权。",
-    "consent_required": "非法授权：未获得用户同意。",
-    "server_error": "查分器服务端出错。",
-}
-
-_auth_lock = _rt["auth_lock"]
-_callback_servers = _rt["servers"]    # 别名；只能原地 append，整体赋值会让盒子看不到
-
-_CLOSE_JS = (
-    "try{if(window.opener){window.opener.focus();}}catch(e){}"
-    "window.close();"
-    "setTimeout(function(){var t=document.getElementById('hint');"
-    "if(t){t.textContent='浏览器不允许本页自行关闭，请手动关闭本标签页。';}},300);"
-)
-
-# 结果页按钮文案：点它 = 回到生成器那个标签页 + 关掉本页
-_CLOSE_LABEL = "关闭并返回生成器"
-
-
-def _page(title, text, action=None):
-    """
-    回调提示页。标题、文案、按钮全部是本模块写死的字符串，不反射任何查询参数。
-
-    action 给出时渲染一个自关按钮：先把生成器那个标签页带回前台，再关掉本页。
-    浏览器只允许关闭「由脚本以用户手势打开」的标签页，所以授权入口必须走浮窗里的
-    window.open（带 rel="noreferrer" 的普通链接按钮，那样既关不掉也拿不到 opener）；
-    仍被拦下时 300 毫秒后换成 fallback 文案，让用户知道得手动关。
-    """
-    return (
-        "<!doctype html><meta charset='utf-8'>"
-        f"<title>{title}</title>"
-        "<style>body{font:16px/1.8 system-ui,-apple-system,'Microsoft YaHei',sans-serif;"
-        "margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;"
-        "justify-content:center;gap:1.1em;background:#f6f8fa;color:#1f2328;text-align:center}"
-        "h1{font-size:1.3em;margin:0}p{margin:0;color:#57606a;max-width:30em}"
-        "button{font:inherit;padding:.5em 1.4em;border:0;border-radius:.4em;background:#1f883d;"
-        "color:#fff;cursor:pointer}button:hover{background:#1a7f37}</style>"
-        f"<h1>{title}</h1>\n<p id='hint'>{text}</p>"
-        + (f"<button onclick=\"{_CLOSE_JS}\">{action}</button>" if action else "")
-    )
-
-
-class _CallbackHandler(BaseHTTPRequestHandler):
-    """接收回调；换票在本线程内同步完成，结果留给界面轮询"""
-
-    def do_GET(self):
-        parsed = urlparse(self.path)
-        if parsed.path.endswith("favicon.ico"):
-            self.send_response(204)
-            self.end_headers()
-            return
-        status, html = _handle_callback(parse_qs(parsed.query, keep_blank_values=True))
-        self._respond(status, html)
-
-    def _respond(self, status, html):
-        body = html.encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Frame-Options", "DENY")
-        self.end_headers()
-        self.wfile.write(body)
-
-    # 参数名照基类写（http.server 里就叫 format，位置传参）：写成 *args 会被判成
-    # "重写与基类签名不兼容"。这里收到什么都是丢弃 —— 默认日志会把整条回调 URL
-    # 打出来，里面就带着授权码。
-    def log_message(self, format, *args):
-        pass
-
-
-class _IPv4CallbackServer(ThreadingHTTPServer):
-    address_family = socket.AF_INET
-    daemon_threads = True
-    # 绝不能开 SO_REUSEADDR：Windows 下它允许第二个进程绑同一个端口并抢走后续连接，
-    # 回调就会落进另一个生成器实例里（界面等不到结果，令牌还写到别人那边）
-    allow_reuse_address = False
-
-
-class _IPv6CallbackServer(ThreadingHTTPServer):
-    address_family = socket.AF_INET6
-    daemon_threads = True
-    allow_reuse_address = False
-
-
-def _port_holder_hint():
-    """端口绑不上时判断是谁在听：能按我们的特征回 204 的，就是另一个生成器实例"""
-    try:
-        r = requests.get(f"http://127.0.0.1:{OAUTH_CALLBACK_PORT}/favicon.ico",
-                         timeout=1, proxies={"http": None, "https": None})
-        if r.status_code == 204:
-            return "该端口正被另一个生成器实例监听"
-    except Exception:
-        pass
-    return "该端口被其他程序占用"
-
-
-def _ensure_callback_server():
-    """惰性启动回环监听，返回错误说明（None 表示已就绪）"""
-    with _auth_lock:
-        if _callback_servers:
-            return None
-        # 浏览器可能把 localhost 解析成 ::1，也可能解析成 127.0.0.1，两个都要监听；
-        # 但不能绑双栈通配地址（那会把局域网来的连接一起收下），所以分别绑两个回环地址
-        started, failures = [], []
-        for server_cls, host in ((_IPv4CallbackServer, "127.0.0.1"), (_IPv6CallbackServer, "::1")):
-            try:
-                srv = server_cls((host, OAUTH_CALLBACK_PORT), _CallbackHandler)
-            except OSError as e:
-                failures.append(f"{host}: {e}")
-                continue
-            threading.Thread(target=srv.serve_forever, daemon=True).start()
-            started.append(srv)
-        if not started:
-            print(f"[OAuth] 回环监听启动失败: {failures}")
-            return (f"本地授权回调端口 {OAUTH_CALLBACK_PORT} 无法监听，收不到授权结果："
-                    f"{_port_holder_hint()}。请关掉占用该端口的程序后重试。")
-        _callback_servers.extend(started)   # 必须原地改，赋值会让盒子与实际脱节
-        if failures:
-            print(f"[OAuth] 回环监听只启动了一部分: {failures}")
-        return None
-
-
-def _handle_callback(query):
-    """回调线程入口：核对 state → 换票落盘 → 决定给小标签页看什么"""
-    state = query.get("state", [None])[0]
-    with _auth_lock:
-        pending = _rt["pending"]
-        if not pending or pending["state"] != state or \
-                time.time() - pending["created_at"] > OAUTH_WAIT_SECONDS:
-            # state 对不上：过期的重放，或有人往这个端口乱发请求
-            return 400, _page("授权请求已失效",
-                              "本次回调无法对应到一次待完成的授权。请回到生成器重新授权。",
-                              _CLOSE_LABEL)
-        _rt["pending"] = None
-        server, verifier = pending["server"], pending["verifier"]
-    name = _AUTH_FLOWS[server]["name"]
-
-    error = query.get("error", [None])[0]
-    if error:
-        message = _CALLBACK_ERRORS.get(error, "授权未完成。")
-        with _auth_lock:
-            _rt["result"] = {"server": server, "ok": False, "message": message}
-        return 200, _page(f"{name}授权未完成", message + "\n请回到生成器重新授权。",
-                          _CLOSE_LABEL)
-
-    code = query.get("code", [None])[0]
-    if not code:
-        with _auth_lock:
-            _rt["result"] = {"server": server, "ok": False, "message": "回调未携带授权码。"}
-        return 400, _page(f"{name}授权未完成", "\n未发现授权码。请回到生成器重新授权。",
-                          _CLOSE_LABEL)
-
-    flow = _AUTH_FLOWS[server]
-    try:
-        flow["save"](flow["exchange"](code, verifier))
-    except Exception as e:
-        # 细节只打到控制台（本项目一贯如此）：异常文本里只有令牌端点 URL，不含授权码
-        print(f"[OAuth] {name} 换取令牌失败: {e}\n"
-              f"        若为 400/invalid_client，请联系开发者确认控制台登记的回调地址是 {OAUTH_REDIRECT_URI}")
-        message = "换取令牌失败，请重新授权。详细原因见终端窗口。"
-        with _auth_lock:
-            _rt["result"] = {"server": server, "ok": False, "message": message}
-        return 200, _page(f"{name}授权未完成",
-                          "\n换取令牌失败，请回到生成器重新授权。",
-                          _CLOSE_LABEL)
-
-    with _auth_lock:
-        _rt["result"] = {"server": server, "ok": True, "message": f"{name}账号授权成功！"}
-    return 200, _page(f"{name}授权完成",
-                      "\n生成器后续将尝试自动更新授权状态。", _CLOSE_LABEL)
-
-
-def begin_auth(server):
-    """
-    发起一次授权：起监听、生成 PKCE 参数、记下待核对的 state，把授权链接交给调用方打开。
-    回调到达后由监听线程完成换票与落盘，界面用 pop_auth_result 取结果。
-
-    Args:
-        server: "fish" 或 "lxns"
-
-    Returns:
-        (auth_url, None) 或 (None, 错误说明)
-    """
-    error = _ensure_callback_server()
-    if error:
-        return None, error
-
-    flow = _AUTH_FLOWS[server]
-    verifier = generate_code_verifier()
-    state = secrets.token_urlsafe(16)
-    params = {
-        "response_type": "code",
-        "client_id": flow["client_id"],
-        "redirect_uri": OAUTH_REDIRECT_URI,
-        "scope": flow["scope"],
-        "state": state,
-        "code_challenge": generate_code_challenge(verifier),
-        "code_challenge_method": "S256",
-    }
-    with _auth_lock:
-        _rt["pending"] = {"server": server, "state": state, "verifier": verifier,
-                          "created_at": time.time()}
-        _rt["result"] = None
-    return f"{flow['authorize_url']}?{urlencode(params)}", None
-
-
-def pop_auth_result(server):
-    """
-    取走该查分器的授权结果（取走即清空），供界面轮询。
-
-    Returns:
-        None 表示仍在等待；否则 {"ok": bool, "message": str}。
-        等待超过 OAUTH_WAIT_SECONDS 直接返回超时结果，免得界面无限转圈。
-    """
-    with _auth_lock:
-        if _rt["result"] and _rt["result"]["server"] == server:
-            result, _rt["result"] = _rt["result"], None
-            return result
-        pending = _rt["pending"]
-        if pending and pending["server"] == server and \
-                time.time() - pending["created_at"] > OAUTH_WAIT_SECONDS:
-            _rt["pending"] = None
-            return {"server": server, "ok": False, "message": "等待授权超时，请重试"}
-    return None
