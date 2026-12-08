@@ -454,6 +454,12 @@ def cmd_export_run(args) -> int:
             result = export_ops.export_all(
                 paths, force=args.force, on_progress=_export_progress)
     _emit({"save": f"{entry['username']}/{entry['save_id']}", "result": result})
+    # 失敗要讓 shell 看得見：逐段失敗／整體 ok=false 都回非零，不要讓自動化誤判成功。
+    failed = result.get("failed")
+    if isinstance(failed, list):
+        return 1 if failed else 0
+    if result.get("ok") is False:
+        return 1
     return 0
 
 
