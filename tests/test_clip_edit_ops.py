@@ -13,7 +13,7 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
 from core import clip_edit_ops, timeline_ops as TLO  # noqa: E402
-from core.contracts import CoreError  # noqa: E402
+from core.contracts import CoreError, NotReady  # noqa: E402
 
 
 def main_clip(clip_id: str, start: int, duration: int) -> dict:
@@ -153,6 +153,292 @@ class ClipEditTest(unittest.TestCase):
         with self.assertRaises(CoreError) as ctx:
             clip_edit_ops.list_clips({}, "main")
         self.assertEqual(ctx.exception.code, "save_paths_invalid")
+
+
+def make_rich_config() -> dict:
+    """測試用存檔：單段文案的曲目／兩段文案的曲目／三段文案的曲目＋有字的片頭。"""
+    return {
+        "intro": [{"id": "intro_1", "duration": 6, "text": "片頭文案",
+                   "bg_page": False, "no_overlay": False, "no_sound": False}],
+        "main": [
+            dict(main_clip("Best_1", 0, 10), text="單段文案"),
+            dict(main_clip("Best_2", 3, 12), text="第一段",
+                 text_segments=[{"start": 0, "end": 6, "text": "第一段"},
+                                {"start": 6, "end": 12, "text": "第二段"}]),
+            dict(main_clip("Best_3", 2, 8), text="第一段",
+                 text_segments=[{"start": 0, "end": 3, "text": "第一段"},
+                                {"start": 3, "end": 6, "text": "第二段"},
+                                {"start": 6, "end": 8, "text": "第三段"}]),
+        ],
+        "ending": [oped_page("ending", 6)],
+    }
+
+
+class ClipInspectorTest(unittest.TestCase):
+    """文案／分段／貼圖／單段評論圖的存檔層入口。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.config_path = os.path.join(self.root, "video_configs.json")
+        TLO.save_video_config(self.config_path, make_rich_config())
+        self.paths = {
+            "video_config": self.config_path,
+            "image_dir": os.path.join(self.root, "images"),
+            # 故意指向不存在路徑：load_style_config 讀不到就退預設樣式，不該炸
+            "custom_style": os.path.join(self.root, "customization.json"),
+        }
+
+    def load(self) -> dict:
+        with open(self.config_path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def item(self, section: str, clip_id: str) -> dict:
+        for clip in self.load()[section]:
+            if str(clip.get("clip_id") or clip.get("id")) == clip_id:
+                return clip
+        raise AssertionError(f"{section} 找不到 {clip_id}")
+
+    def make_image(self, name: str = "sticker.png") -> str:
+        path = os.path.join(self.root, name)
+        with open(path, "wb") as handle:
+            handle.write(b"\x89PNG\r\n\x1a\n")
+        return path
+
+    # ------------------------------------------------------------ get_clip_detail
+    def test_get_clip_detail_single_segment(self):
+        detail = clip_edit_ops.get_clip_detail(self.paths, "main", "Best_1")
+        self.assertEqual(detail["clip_id"], "Best_1")
+        self.assertEqual(detail["section"], "main")
+        self.assertEqual(detail["text"], "單段文案")
+        # 單段模式也回一項正規化分段（UI 不必分兩套）
+        self.assertEqual(detail["text_segments"],
+                         [{"start": 0, "end": 10, "text": "單段文案"}])
+        self.assertEqual(detail["overlay_images"], [])
+        self.assertEqual((detail["start"], detail["end"], detail["duration"]), (0, 10, 10))
+        self.assertEqual(detail["video"], "")
+
+    def test_get_clip_detail_multi_segment_and_oped(self):
+        detail = clip_edit_ops.get_clip_detail(self.paths, "main", "Best_2")
+        self.assertEqual([s["text"] for s in detail["text_segments"]],
+                         ["第一段", "第二段"])
+        self.assertEqual([(s["start"], s["end"]) for s in detail["text_segments"]],
+                         [(0, 6), (6, 12)])
+        intro = clip_edit_ops.get_clip_detail(self.paths, "intro", "intro_1")
+        self.assertEqual((intro["clip_id"], intro["duration"]), ("intro_1", 6))
+        self.assertEqual(intro["text_segments"][0]["text"], "片頭文案")
+
+    def test_get_clip_detail_errors(self):
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.get_clip_detail(self.paths, "main", "Nope")
+        self.assertEqual(ctx.exception.code, "clip_not_found")
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.get_clip_detail(self.paths, "chorus", "Best_1")
+        self.assertEqual(ctx.exception.code, "section_invalid")
+
+    # ------------------------------------------------------------ set_clip_text
+    def test_set_clip_text_single_mode_persists(self):
+        result = clip_edit_ops.set_clip_text(self.paths, "main", "Best_1", "新文案")
+        self.assertEqual(result["text"], "新文案")
+        self.assertEqual(result["text_segments"],
+                         [{"start": 0, "end": 10, "text": "新文案"}])
+        saved = self.item("main", "Best_1")
+        self.assertEqual(saved["text"], "新文案")
+        # 單段模式不可以憑空升級成多段
+        self.assertNotIn("text_segments", saved)
+
+    def test_set_clip_text_single_mode_seg_zero_is_whole(self):
+        result = clip_edit_ops.set_clip_text(self.paths, "main", "Best_1", "整段",
+                                             seg_idx=0)
+        self.assertEqual(result["text"], "整段")
+        self.assertNotIn("text_segments", self.item("main", "Best_1"))
+
+    def test_set_clip_text_oped_syncs_markers(self):
+        clip_edit_ops.set_clip_text(self.paths, "intro", "intro_1", "[静音]片頭")
+        saved = self.item("intro", "intro_1")
+        self.assertEqual(saved["text"], "[静音]片頭")
+        self.assertTrue(saved["no_sound"])
+        self.assertFalse(saved["no_overlay"])
+
+    def test_set_clip_text_multi_mode(self):
+        clip_edit_ops.set_clip_text(self.paths, "main", "Best_2", "改第二段", seg_idx=1)
+        saved = self.item("main", "Best_2")
+        self.assertEqual(saved["text_segments"][1]["text"], "改第二段")
+        # item["text"] 永遠同步成第一段（清單／預覽讀它）
+        self.assertEqual(saved["text"], "第一段")
+        result = clip_edit_ops.set_clip_text(self.paths, "main", "Best_2", "第一段改")
+        self.assertEqual(result["text_segments"][0]["text"], "第一段改")
+        self.assertEqual(self.item("main", "Best_2")["text"], "第一段改")
+
+    def test_set_clip_text_segment_out_of_range(self):
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.set_clip_text(self.paths, "main", "Best_2", "x", seg_idx=2)
+        self.assertEqual(ctx.exception.code, "segment_out_of_range")
+        # 單段模式只有第 0 段
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.set_clip_text(self.paths, "main", "Best_1", "x", seg_idx=1)
+        self.assertEqual(ctx.exception.code, "segment_out_of_range")
+        self.assertEqual(self.item("main", "Best_1")["text"], "單段文案")
+
+    # ------------------------------------------------------------ 分段拆／刪
+    def test_split_text_segment(self):
+        result = clip_edit_ops.split_text_segment(self.paths, "main", "Best_1", 0)
+        self.assertEqual(result["seg_idx"], 1)
+        self.assertEqual(len(result["text_segments"]), 2)
+        saved = self.item("main", "Best_1")
+        self.assertEqual([s["text"] for s in saved["text_segments"]], ["單段文案", ""])
+        self.assertEqual(saved["text"], "單段文案")
+
+    def test_split_text_segment_unknown_clip(self):
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.split_text_segment(self.paths, "main", "Nope", 0)
+        self.assertEqual(ctx.exception.code, "clip_not_found")
+
+    def test_delete_text_segment(self):
+        result = clip_edit_ops.delete_text_segment(self.paths, "main", "Best_3", 1)
+        self.assertEqual(result["seg_idx"], 0)
+        self.assertEqual([s["text"] for s in result["text_segments"]],
+                         ["第一段", "第三段"])
+        # 中間那段被刪掉的時間要併回前一段，不能留時間空洞
+        self.assertEqual((result["text_segments"][0]["start"],
+                          result["text_segments"][0]["end"]), (0, 6))
+        self.assertEqual(self.item("main", "Best_3")["text"], "第一段")
+
+    def test_delete_text_segment_falls_back_to_single_mode(self):
+        clip_edit_ops.delete_text_segment(self.paths, "main", "Best_2", 1)
+        saved = self.item("main", "Best_2")
+        self.assertNotIn("text_segments", saved)
+        self.assertEqual(saved["text"], "第一段")
+
+    # ------------------------------------------------------------ 貼圖圖層
+    def test_upsert_overlay_image_defaults_and_id(self):
+        image = self.make_image()
+        result = clip_edit_ops.upsert_overlay_image(
+            self.paths, "main", "Best_1", {"path": image, "note": "UI 暫存欄位"})
+        overlay_id = result["overlay_id"]
+        self.assertTrue(overlay_id.startswith("ov_"))
+        self.assertEqual(len(overlay_id), len("ov_") + 8)
+        saved = self.item("main", "Best_1")["overlay_images"]
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(set(saved[0]), {"id", "path", "x", "y", "scale", "opacity"})
+        self.assertEqual((saved[0]["x"], saved[0]["y"]), (0.5, 0.5))
+        self.assertEqual(saved[0]["scale"], 0.25)
+        self.assertEqual(saved[0]["opacity"], 1.0)
+        # 存檔外的檔案只能存絕對路徑
+        self.assertEqual(saved[0]["path"], os.path.abspath(image))
+        self.assertEqual(result["overlay_images"], saved)
+
+    def test_upsert_overlay_image_clamps_out_of_range(self):
+        image = self.make_image()
+        result = clip_edit_ops.upsert_overlay_image(
+            self.paths, "main", "Best_1",
+            {"path": image, "x": 5, "y": -2, "opacity": 9, "scale": 0})
+        saved = self.item("main", "Best_1")["overlay_images"][0]
+        self.assertEqual((saved["x"], saved["y"]), (1.0, 0.0))
+        self.assertEqual(saved["opacity"], 1.0)
+        self.assertTrue(0.01 < saved["scale"] <= 2.0)
+        clip_edit_ops.upsert_overlay_image(
+            self.paths, "main", "Best_1",
+            {"id": result["overlay_id"], "path": image, "scale": 99})
+        self.assertEqual(
+            self.item("main", "Best_1")["overlay_images"][0]["scale"], 2.0)
+
+    def test_upsert_overlay_image_overwrites_same_id(self):
+        image = self.make_image()
+        clip_edit_ops.upsert_overlay_image(
+            self.paths, "main", "Best_1",
+            {"id": "ov_fixed", "path": image, "x": 0.2})
+        clip_edit_ops.upsert_overlay_image(
+            self.paths, "main", "Best_1",
+            {"id": "ov_fixed", "path": image, "x": 0.7})
+        saved = self.item("main", "Best_1")["overlay_images"]
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["x"], 0.7)
+
+    def test_upsert_overlay_image_missing_file(self):
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.upsert_overlay_image(
+                self.paths, "main", "Best_1",
+                {"path": os.path.join(self.root, "nope.png")})
+        self.assertEqual(ctx.exception.code, "overlay_path_missing")
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.upsert_overlay_image(self.paths, "main", "Best_1", {"path": ""})
+        self.assertEqual(ctx.exception.code, "overlay_path_missing")
+
+    def test_upsert_overlay_image_invalid_number(self):
+        image = self.make_image()
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.upsert_overlay_image(
+                self.paths, "main", "Best_1", {"path": image, "x": "0.5"})
+        self.assertEqual(ctx.exception.code, "overlay_invalid")
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.upsert_overlay_image(
+                self.paths, "main", "Best_1", {"path": image, "scale": "big"})
+        self.assertEqual(ctx.exception.code, "overlay_invalid")
+
+    def test_delete_overlay_image(self):
+        image = self.make_image()
+        added = clip_edit_ops.upsert_overlay_image(
+            self.paths, "main", "Best_1", {"path": image})
+        result = clip_edit_ops.delete_overlay_image(
+            self.paths, "main", "Best_1", added["overlay_id"])
+        self.assertEqual(result["overlay_images"], [])
+        self.assertEqual(self.item("main", "Best_1")["overlay_images"], [])
+
+    def test_delete_overlay_image_not_found(self):
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.delete_overlay_image(self.paths, "main", "Best_1", "ov_gone")
+        self.assertEqual(ctx.exception.code, "overlay_not_found")
+
+    # ------------------------------------------------------------ 單段評論圖
+    def _render(self, section: str, clip_id: str, seg_idx: int = 0) -> dict:
+        return clip_edit_ops.render_clip_comment_image(
+            self.paths, section, clip_id, seg_idx=seg_idx)
+
+    def assert_png(self, path: str, name: str) -> None:
+        self.assertTrue(os.path.isabs(path))
+        self.assertEqual(os.path.basename(path), name)
+        self.assertEqual(os.path.dirname(path),
+                         os.path.join(self.paths["image_dir"], "text"))
+        self.assertTrue(os.path.isfile(path))
+        self.assertGreater(os.path.getsize(path), 0)
+
+    def test_render_comment_image_single_segment(self):
+        result = self._render("main", "Best_1")
+        self.assertEqual((result["clip_id"], result["section"], result["seg_idx"]),
+                         ("Best_1", "main", 0))
+        # 與 image_utils.render_all_images 同一個落檔位置與檔名
+        self.assert_png(result["path"], "Best_1.png")
+        self.assertGreater(result["width"], 0)
+        self.assertGreater(result["height"], 0)
+
+    def test_render_comment_image_multi_segment(self):
+        result = self._render("main", "Best_2", 1)
+        self.assertEqual(result["seg_idx"], 1)
+        self.assert_png(result["path"], "Best_2__seg1.png")
+        with self.assertRaises(CoreError) as ctx:
+            self._render("main", "Best_2", 2)
+        self.assertEqual(ctx.exception.code, "segment_out_of_range")
+
+    def test_render_comment_image_oped(self):
+        result = self._render("intro", "intro_1")
+        self.assert_png(result["path"], "intro_1.png")
+
+    def test_render_comment_image_empty_text_not_ready(self):
+        with self.assertRaises(NotReady):
+            self._render("ending", "ending_1")
+        clip_edit_ops.set_clip_text(self.paths, "ending", "ending_1", "[静音]")
+        with self.assertRaises(NotReady):
+            self._render("ending", "ending_1")
+        # 不可留下 0 位元組廢圖
+        text_dir = os.path.join(self.paths["image_dir"], "text")
+        self.assertFalse(os.path.exists(os.path.join(text_dir, "ending_1.png")))
+
+    def test_render_comment_image_invalid_section(self):
+        with self.assertRaises(CoreError) as ctx:
+            self._render("chorus", "Best_1")
+        self.assertEqual(ctx.exception.code, "section_invalid")
 
 
 if __name__ == "__main__":
