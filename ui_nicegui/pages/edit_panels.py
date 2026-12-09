@@ -24,6 +24,7 @@ from nicegui import ui
 from core import card_library, clip_edit_ops, paths, settings_ops
 from core.contracts import CoreError, NotReady
 from ui_nicegui import status, widgets
+from ui_nicegui.pages import edit_inspector
 
 SECTIONS = {"main": "主軌", "intro": "片頭", "ending": "片尾"}
 QUICK_DURATIONS = (8, 10, 12, 15)
@@ -180,75 +181,13 @@ def _source_tab(session, item: dict) -> None:
 
 # ---------------------------------------------------------------- 右：檢查器
 def inspector_card(session, state: dict, refresh) -> None:
+    """委託 `edit_inspector`（文案／分段／評論圖／貼圖）；這裡只保留選取解析。
+
+    三個 tab（评论 & 贴图／样式／素材库）本身也在 `edit_inspector.inspector_card` 內，
+    原位不動；拆出來是因為本檔已 361 行，塞不進 400 行守門線。
+    """
     item, clip_id = current_item(session, state)
-    with widgets.card(padding="px-3 py-2"):
-        with ui.tabs().classes("w-full") as tabs:
-            tab_comment = ui.tab("评论 & 贴图")
-            tab_style = ui.tab("样式")
-            tab_media = ui.tab("素材库")
-        with ui.tab_panels(tabs, value=tab_comment).classes("w-full"):
-            with ui.tab_panel(tab_comment):
-                _comment_tab(session, state, item)
-            with ui.tab_panel(tab_style):
-                _style_tab(item)
-            with ui.tab_panel(tab_media):
-                _media_tab(item)
-
-
-def _comment_tab(session, state: dict, item: dict | None) -> None:
-    if item is None:
-        ui.label("請先選定或添加片段。").classes("text-xs wb-muted")
-        return
-    segments = list(item.get("text_segments") or [])
-    if len(segments) > 1:
-        with ui.row().classes("w-full items-center gap-2"):
-            options = {index: f"段{index + 1} ({seg.get('start')}s~{seg.get('end')}s)"
-                       for index, seg in enumerate(segments)}
-            ui.select(options, value=state.get("text_seg", 0), label="文字分段").props(
-                "dense").classes("flex-1")
-            widgets.todo_placeholder("刪段", "core 缺按 clip_id 的文案分段存檔層入口")
-    label = ("評論／字幕文本（左側監視器即時合成）" if state["section"] == "main"
-             else "介紹頁文本（支援 [靜音] [無底圖]）")
-    preview = str(item.get("text_preview") or "")
-    area = ui.textarea(label, value=preview).props("outlined rows=6").classes("w-full")
-    area.disable()
-    if segments:
-        for index, seg in enumerate(segments[:6]):
-            ui.label(f"段{index + 1}：{seg.get('start')}–{seg.get('end')}s｜"
-                     f"{seg.get('text_preview') or '（空）'}").classes("text-[11px] wb-muted")
-    widgets.todo_placeholder("編輯文案（即時寫回）", "core 缺文案存檔層入口")
-    widgets.todo_placeholder("生成評論圖", "core 缺單段文字圖生成入口")
-
-
-def _style_tab(item: dict | None) -> None:
-    if item is None:
-        ui.label("請先選定或添加片段。").classes("text-xs wb-muted")
-        return
-    ui.label("文本渲染參數（全片）").classes("text-xs wb-muted")
-    with ui.row().classes("w-full gap-2"):
-        ui.select({}, label="字體").props("dense").classes("flex-1").disable()
-        ui.number("字體大小", value=None).classes("w-28").disable()
-    with ui.row().classes("w-full gap-2"):
-        ui.checkbox("啟用描邊", value=False).disable()
-        ui.number("線寬", value=None).classes("w-24").disable()
-    with ui.row().classes("w-full gap-2"):
-        ui.select({}, label="水平對齊").classes("flex-1").props("dense").disable()
-        ui.select({}, label="垂直對齊").classes("flex-1").props("dense").disable()
-    widgets.todo_placeholder("保存文本渲染參數", "core 缺 customization／樣式寫入入口")
-
-
-def _media_tab(item: dict | None) -> None:
-    if item is None:
-        ui.label("請先選定或添加片段。").classes("text-xs wb-muted")
-        return
-    ui.label("目前貼圖圖層：—").classes(
-        "text-[11px] wb-muted")
-    widgets.todo_placeholder("插入圖片圖層（拖移／縮放／透明）", "core 缺 overlay_images 寫入入口")
-    with ui.row().classes("gap-1 flex-wrap"):
-        for name in ("存檔曲目", "插入過渡影片", "插入 B30 模版卡", "插入舊卡"):
-            ui.button(name).props("dense flat disable no-caps")
-    ui.label("TODO：新增片段／過渡／模版卡的存檔層入口在 core 尚未提供。").classes(
-        "text-[11px] wb-muted")
+    edit_inspector.inspector_card(session, state, item, clip_id, refresh)
 
 
 # ---------------------------------------------------------------- 時間軸（Zone 3）
