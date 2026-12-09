@@ -13,7 +13,8 @@
   `chugenRefreshPreview()` 重抓左側 Program 預覽幀（`/api/preview/frame`）。底部時間軸 DOM
   在 `edit.py` 的 `panels` refreshable 之外，這裡不呼叫 `panels.refresh()`；只有拆段／刪段
   真的改了「段」結構時，才用傳進來的 `refresh` 走一次，讓時間軸與狀態條跟上。
-- 仍是 TODO 的（樣式參數、素材庫底部的存檔曲目／過渡／B30 模版／舊卡）原樣留佔位。
+- 仍是 TODO 的（樣式 tab 已於 T2-2 接通，見 `edit_style_panel`；素材庫底部的存檔曲目／
+  過渡／B30 模版／舊卡）原樣留佔位。
 """
 from __future__ import annotations
 
@@ -62,7 +63,7 @@ def inspector_card(session, state: dict, item: dict | None, clip_id: str, refres
             with ui.tab_panel(tab_comment):
                 _comment_tab(session, state, clip_id, refresh)
             with ui.tab_panel(tab_style):
-                _style_tab(item)
+                _style_tab(session, state)
             with ui.tab_panel(tab_media):
                 _media_tab(session, state, clip_id)
 
@@ -248,22 +249,11 @@ def _comment_image_block(media: dict) -> None:
             "text-[11px] text-amber-300 break-all")
 
 
-# ---------------------------------------------------------------- 樣式（T2-2 前保留佔位）
-def _style_tab(item: dict | None) -> None:
-    if item is None:
-        ui.label("請先選定或添加片段。").classes("text-xs wb-muted")
-        return
-    ui.label("文本渲染參數（全片）").classes("text-xs wb-muted")
-    with ui.row().classes("w-full gap-2"):
-        ui.select({}, label="字體").props("dense").classes("flex-1").disable()
-        ui.number("字體大小", value=None).classes("w-28").disable()
-    with ui.row().classes("w-full gap-2"):
-        ui.checkbox("啟用描邊", value=False).disable()
-        ui.number("線寬", value=None).classes("w-24").disable()
-    with ui.row().classes("w-full gap-2"):
-        ui.select({}, label="水平對齊").classes("flex-1").props("dense").disable()
-        ui.select({}, label="垂直對齊").classes("flex-1").props("dense").disable()
-    widgets.todo_placeholder("保存文本渲染參數", "core 缺 customization／樣式寫入入口")
+# ---------------------------------------------------------------- 樣式（T2-2：文本渲染參數）
+def _style_tab(session, state: dict) -> None:
+    """文本渲染參數表單在 `edit_style_panel`（這裡只留入口，避免本檔逼近 400 行）。"""
+    from ui_nicegui.pages import edit_style_panel
+    edit_style_panel.style_tab(session, state)
 
 
 def _media_tab(session, state: dict, clip_id: str) -> None:

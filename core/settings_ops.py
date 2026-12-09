@@ -35,6 +35,19 @@
   的 `darkness`，那是 T2-2 樣式寫入的職責）。所以本輪只保證「驗證＋落盤＋不丟別的鍵」，
   UI 必須把「只記錄、還不影響輸出」寫在畫面上，見 `read_render_settings` 的說明。
 
+## 樣式／文本渲染參數（第 8 節；③ 剪輯「樣式」tab 的存檔層）
+
+`read_customization`／`update_customization`／`available_fonts`／`text_render_params` 只碰存檔的
+`customization.json`（`schema.Customization`），不新增存檔檔案、不改鍵名：
+
+- 位置逐鍵核對過 `core/preview.py::base_render_config`：字體／字號／描邊在
+  `styleConfig.<段>`、對齊在 `layoutConfig.<段>.AlignConfig`；段名 main→`content`、
+  intro／ending→`intro`。
+- 合併／`themes` 的 `custom_` 前綴／`.bak` 備份／原子寫入一律委派
+  `core.theme_jobs.update_customization_file`（沿用 `apply_preset_theme` 的寫檔慣例，
+  不另創第二種寫法）。
+- 字體列舉在此封裝（`available_fonts`），UI 不准掃目錄。
+
 ## 已知限制（不是本檔能修的，P5 前要決策，見交接報告）
 
 1. `core.theme_jobs.themes_dir()` 內部仍是 `core.variables.root_path` 的相對路徑
@@ -48,14 +61,14 @@ from __future__ import annotations
 
 import os
 
-from core import save_state, theme_jobs, version_picker, video_cache
+from core import save_state, schema, theme_jobs, version_picker, video_cache
 from core.contracts import CoreError
 from core.fetch_settings import (SETTING_KEYS, apply_fetch_settings, credential_state,
                                  settings_from_config)
 from core.paths import (DOWNLOADS_DIR, load_config, read_global_config, resolve_app_path,
                         resolve_data_path, save_config, write_global_config)
 from core.variables import (ENCODER_BY_CODEC, HW_ENCODERS, REVERSE_LEVEL_LABELS,
-                            SOFTWARE_ENCODERS)
+                            SOFTWARE_ENCODERS, font_path, ui_font_path)
 
 # 下載器名稱（與舊 3_Confirm_Videos.py 的 if/elif 同一口徑）；「下載器 → 抓片索引檔」
 # 的對應不在此重抄，統一由 `core.prepare_jobs.ensure_download_config` 決定。
@@ -955,6 +968,252 @@ def apply_render_settings(params: dict) -> dict:
     return read_render_settings()
 
 
+# --------------------------------------------------------------------- 8. 樣式／文本渲染參數
+#
+# 這一節是 ③ 剪輯「樣式」tab 的存檔層：存檔的 `customization.json`（schema.Customization）。
+# 真正會被渲染器讀到的位置（逐行核對 `core/preview.py::base_render_config` 第 156～187 行）：
+# - 字體／字號／描邊 → `styleConfig.<段>.font`／`.size`／`.stroke.enable`／`.stroke.width`
+# - 水平／垂直對齊 → `layoutConfig.<段>.AlignConfig.horizontal`／`.vertical`
+# 段名：main 用 `content`、片頭／片尾（intro／ending）共用 `intro`。
+#
+# 校驗區間刻意與 `core/text_render.resolve_text_style_params` 的夾取範圍對齊
+# （font_size 夾在 10～140、stroke_width 夾在 0～12）：超出範圍的值就算寫進存檔也不會生效，
+# 不如在寫入前擋下來，讓使用者知道真正會被畫出來的是什麼。
+
+TEXT_FONT_SIZE_RANGE = (10, 140)
+TEXT_STROKE_WIDTH_RANGE = (0, 12)
+TEXT_H_ALIGNS = ("left", "center", "right")
+TEXT_V_ALIGNS = ("top", "center", "bottom")
+# `section` 收存檔的軌道名（main／intro／ending），也接受已正規化過的段名（content／intro）。
+TEXT_SECTION_KEYS = {"main": "content", "content": "content", "intro": "intro", "ending": "intro"}
+TEXT_PATCH_KEYS = ("section", "font", "size", "stroke_enable", "stroke_width",
+                   "horizontal", "vertical")
+
+
+def _text_fail(message: str) -> CoreError:
+    return CoreError("customization_invalid", message)
+
+
+def fonts_dir() -> str:
+    """字體目錄（`assets/fonts`）：與 `core.clip_edit_ops` 畫評論圖時解析的是同一個路徑。"""
+    return resolve_app_path(font_path)
+
+
+def available_fonts() -> list[str]:
+    """可用字體檔名清單（`.otf`／`.ttf`／`.ttc`，排序）。
+
+    **UI 不准自己掃目錄**（`ui_nicegui/` 禁檔案 I/O）：字體下拉的選項一律問這支。
+    路徑錨在 `APP_ROOT`，不依賴 cwd；延遲 import `core.text_render` 是因為它會背 PIL，
+    `settings show` 這種唯讀 CLI 不該為了一份清單拉起影像庫。
+    """
+    from core import text_render  # 延遲 import：text_render 會背 PIL
+
+    return text_render.list_available_fonts(fonts_dir())
+
+
+def text_section_key(section) -> str:
+    """`main`／`intro`／`ending` → `customization.json` 的樣式段（`content`／`intro`）。"""
+    key = str(section or "").strip().lower()
+    if key in TEXT_SECTION_KEYS:
+        return TEXT_SECTION_KEYS[key]
+    raise _text_fail(f"不認識的片段段別【{section}】；只接受 main／intro／ending")
+
+
+def read_customization(save_paths) -> dict:
+    """讀存檔的 `customization.json`（純讀；缺檔／壞檔一律 CoreError，不靜默回空 dict）。
+
+    回傳整份樣式 dict（`themes`、`darkness`、`position`、`styleConfig`、`layoutConfig`…），
+    鍵名與 `core.schema.Customization` 一致，原檔有哪些鍵就回哪些鍵（不做補鍵、不改寫）。
+
+    錯誤碼：
+    - `save_paths` 缺 `custom_style` → `CoreError("save_paths_invalid")`
+    - 檔案不存在 → `CoreError("customization_missing")`：這份存檔還沒套模板，要先在
+      ② 準備頁「套用模板」建立；本函式**不**代寫一份預設檔。
+    - 壞 JSON／讀不到 → `CoreError("customization_unreadable")`
+    - 根節點不是映射或已知鍵型別不對 → `CoreError("customization_invalid")`
+
+    為什麼不跟 `core.preview.load_style_config` 一樣回 `{}`：那是監視器預覽的退讓
+    （讀不到就照預設畫），本函式是「寫入前的前置讀取」，靜默回空會讓一次保存把整份
+    樣式洗成空殼，所以寧可丟錯讓 UI 顯示人話。
+    """
+    path = (save_paths or {}).get("custom_style") if isinstance(save_paths, dict) else ""
+    if not path:
+        raise CoreError("save_paths_invalid", "存檔路徑不完整（缺 customization.json 路徑）")
+    try:
+        data = load_config(str(path), use_cache=False)
+    except FileNotFoundError as exc:
+        raise CoreError("customization_missing",
+                        f"這份存檔還沒有樣式檔：{path}（請先在 ② 準備套用模板）") from exc
+    except (OSError, ValueError) as exc:
+        raise CoreError("customization_unreadable", f"樣式檔讀不出來：{exc}") from exc
+    if not isinstance(data, dict):
+        raise CoreError("customization_invalid",
+                        f"樣式檔根節點不是物件（讀到 {type(data).__name__}）")
+    errors = schema.validate_customization(data)
+    if errors:
+        raise CoreError("customization_invalid", "樣式檔格式不對：" + "；".join(errors[:6]))
+    return data
+
+
+def text_render_params(customization, *, section: str = "main") -> dict:
+    """從樣式 dict 抽出「目前這一版」的文本渲染參數，補上渲染器實際會用的預設值。
+
+    回傳可直接餵回 `update_customization()` 的 flat dict：
+        {"section": "content", "font": "SOURCEHANSANSSC-BOLD.OTF", "size": 29,
+         "stroke_enable": False, "stroke_width": 0,
+         "horizontal": "left", "vertical": "top"}
+
+    預設值與 `core/preview.base_render_config` 逐鍵相同（字號 main 29／片頭片尾 44、
+    沒指定字體用 `variables.ui_font_path` 的檔名、描邊關、左對齊、上對齊），所以 UI 顯示
+    的就是渲染器真正在用的值，畫面不必再寫死一份預設。壞值一律退讓成預設（讀不擋）。
+    """
+    key = text_section_key(section)
+    cfg = customization if isinstance(customization, dict) else {}
+    styles = cfg.get("styleConfig")
+    layouts = cfg.get("layoutConfig")
+    st = (styles or {}).get(key) if isinstance(styles, dict) else {}
+    ly = (layouts or {}).get(key) if isinstance(layouts, dict) else {}
+    st = st if isinstance(st, dict) else {}
+    ly = ly if isinstance(ly, dict) else {}
+    stroke = st.get("stroke")
+    align = ly.get("AlignConfig")
+    stroke = stroke if isinstance(stroke, dict) else {}
+    align = align if isinstance(align, dict) else {}
+    return {
+        "section": key,
+        "font": str(st.get("font") or "").strip() or os.path.basename(ui_font_path),
+        "size": _read_number(st.get("size"), int, 29 if key == "content" else 44),
+        "stroke_enable": bool(stroke.get("enable")),
+        "stroke_width": _read_number(stroke.get("width"), int, 0),
+        "horizontal": str(align.get("horizontal") or "left"),
+        "vertical": str(align.get("vertical") or "top"),
+    }
+
+
+def _text_int(value, label: str, low: int, high: int) -> int:
+    """整數字（bool 不算；`32.0` 收成 32，`32.5` 直接擋），並檢查閉區間。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) != int(value):
+        raise _text_fail(f"{label}必須是整數，讀到 {value!r}")
+    number = int(value)
+    if not low <= number <= high:
+        raise _text_fail(f"{label}必須介於 {low}～{high}（讀到 {number}）")
+    return number
+
+
+def _validate_customization_patch(patch) -> dict:
+    """驗證並正規化 flat 的樣式 patch；不合法一律 `CoreError("customization_invalid")`。"""
+    if not isinstance(patch, dict):
+        raise _text_fail(f"樣式參數必須是一個映射（dict），讀到 {type(patch).__name__}")
+    unknown = sorted(key for key in patch if key not in TEXT_PATCH_KEYS)
+    if unknown:
+        raise _text_fail("不認識的樣式參數：" + "、".join(unknown)
+                         + "；可用的鍵是 " + "、".join(TEXT_PATCH_KEYS))
+    if not any(key in patch for key in TEXT_PATCH_KEYS if key != "section"):
+        raise _text_fail("沒有任何樣式參數要寫入")
+
+    normalized = {"section": text_section_key(patch.get("section", "main"))}
+    if "font" in patch:
+        raw = patch["font"]
+        if not isinstance(raw, str) or not raw.strip():
+            raise _text_fail(f"字體要填字體檔名，讀到 {raw!r}")
+        fonts = available_fonts()
+        # Windows 檔名不分大小寫：比對用小寫，寫回用清單裡的原始檔名（渲染器才找得到）
+        canonical = {name.lower(): name for name in fonts}
+        match = canonical.get(raw.strip().lower())
+        if match is None:
+            raise _text_fail(f"不支援的字體【{raw.strip()}】；可用字體："
+                             + ("、".join(fonts) if fonts else "（assets/fonts 下沒有字體檔）"))
+        normalized["font"] = match
+    if "size" in patch:
+        low, high = TEXT_FONT_SIZE_RANGE
+        normalized["size"] = _text_int(patch["size"], "字號", low, high)
+    if "stroke_enable" in patch:
+        if not isinstance(patch["stroke_enable"], bool):
+            raise _text_fail("描邊開關必須是布林值（true／false），讀到 "
+                             f"{patch['stroke_enable']!r}")
+        normalized["stroke_enable"] = patch["stroke_enable"]
+    if "stroke_width" in patch:
+        low, high = TEXT_STROKE_WIDTH_RANGE
+        normalized["stroke_width"] = _text_int(patch["stroke_width"], "描邊線寬", low, high)
+    if "horizontal" in patch:
+        value = str(patch["horizontal"] or "").strip().lower()
+        if value not in TEXT_H_ALIGNS:
+            raise _text_fail(f"水平對齊只能是 {'／'.join(TEXT_H_ALIGNS)}"
+                             f"（讀到 {patch['horizontal']!r}）")
+        normalized["horizontal"] = value
+    if "vertical" in patch:
+        value = str(patch["vertical"] or "").strip().lower()
+        if value not in TEXT_V_ALIGNS:
+            raise _text_fail(f"垂直對齊只能是 {'／'.join(TEXT_V_ALIGNS)}"
+                             f"（讀到 {patch['vertical']!r}）")
+        normalized["vertical"] = value
+    return normalized
+
+
+def _customization_patch(normalized: dict) -> dict:
+    """flat 參數 → `customization.json` 的 `styleConfig`／`layoutConfig` 片段。
+
+    只帶「有給的鍵」：`stroke` 只在使用者有改開關／線寬時才出現，讓深度合併保留原來的
+    `stroke.color`；沒改的字體／字號也一樣不會被覆寫。
+    """
+    section = normalized["section"]
+    style, align = {}, {}
+    if "font" in normalized:
+        style["font"] = normalized["font"]
+    if "size" in normalized:
+        style["size"] = normalized["size"]
+    stroke = {}
+    if "stroke_enable" in normalized:
+        stroke["enable"] = normalized["stroke_enable"]
+    if "stroke_width" in normalized:
+        stroke["width"] = normalized["stroke_width"]
+    if stroke:
+        style["stroke"] = stroke
+    if "horizontal" in normalized:
+        align["horizontal"] = normalized["horizontal"]
+    if "vertical" in normalized:
+        align["vertical"] = normalized["vertical"]
+    patch = {}
+    if style:
+        patch["styleConfig"] = {section: style}
+    if align:
+        patch["layoutConfig"] = {section: {"AlignConfig": align}}
+    return patch
+
+
+def update_customization(save_paths, patch) -> dict:
+    """把文本渲染參數寫進存檔的 `customization.json`，回傳寫入後的完整樣式 dict。
+
+    `patch` 是 flat 映射，可用的鍵：`section`（main／intro／ending，省略＝main）、
+    `font`、`size`、`stroke_enable`、`stroke_width`、`horizontal`、`vertical`。
+    只給 `{"size": 32}` 就只改主片字號；`darkness`、`position`、沒 patch 到的
+    `styleConfig`／`layoutConfig` 欄位（含深層的 `stroke.color`、`AlignConfig` 其他鍵）
+    一個都不動。`section` 會映射到 `styleConfig.content`（main）或 `styleConfig.intro`
+    （片頭片尾），與 `core/preview.base_render_config` 同一個映射。
+
+    合併／`themes` 的 `custom_` 前綴／`.bak` 備份／原子寫入全部委派
+    `theme_jobs.update_customization_file`（本函式不重寫合併邏輯，也不自己開檔）。
+    `themes` 原本是 `mmj` 會變 `custom_mmj`；已是 `custom_xxx` 不重複疊加。
+
+    驗證（不通過一律 `CoreError("customization_invalid")`，**原檔與 `.bak` 都不會被動到**）：
+    - `patch` 不是映射、有不認識的鍵、除了 `section` 外一個樣式鍵都沒有
+    - 字體不在 `available_fonts()` 內（比對不分大小寫，寫回清單裡的原始檔名）
+    - 字號不是 `TEXT_FONT_SIZE_RANGE`（10～140）內的整數
+    - 描邊線寬不是 `TEXT_STROKE_WIDTH_RANGE`（0～12）內的整數
+    - 水平對齊不在 left／center／right、垂直對齊不在 top／center／bottom
+    - 描邊開關不是布林值
+
+    檔案層錯誤碼與 `read_customization`／`theme_jobs.update_customization_file` 相同
+    （`save_paths_invalid`／`customization_missing`／`customization_unreadable`／
+    `customization_write_failed`）。
+    """
+    if not isinstance(save_paths, dict) or not save_paths.get("custom_style"):
+        raise CoreError("save_paths_invalid", "存檔路徑不完整（缺 customization.json 路徑）")
+    normalized = _validate_customization_patch(patch)
+    return theme_jobs.update_customization_file(
+        str(save_paths["custom_style"]), _customization_patch(normalized))
+
+
 __all__ = [
     "DOWNLOADER_NAMES",
     "SEARCH_MAX_RESULTS_RANGE",
@@ -966,6 +1225,18 @@ __all__ = [
     "render_encoder_choices",
     "read_render_settings",
     "apply_render_settings",
+    "TEXT_FONT_SIZE_RANGE",
+    "TEXT_STROKE_WIDTH_RANGE",
+    "TEXT_H_ALIGNS",
+    "TEXT_V_ALIGNS",
+    "TEXT_SECTION_KEYS",
+    "TEXT_PATCH_KEYS",
+    "fonts_dir",
+    "available_fonts",
+    "text_section_key",
+    "read_customization",
+    "text_render_params",
+    "update_customization",
     "read_settings",
     "apply_settings",
     "downloader_state",

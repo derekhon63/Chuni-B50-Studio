@@ -13,6 +13,11 @@
   （CoreError 且原檔一字不動）、無關配置鍵完整保留、read／apply 往返一致。
   這批測試一律把 `core.paths.GLOBAL_CONFIG_PATH` 指到臨時檔，並在每個測試前後比對
   真 `global_config.yaml` 的位元組（那是使用者的真實設定，測試不准碰）。
+- `update_customization_file`／`read_customization`／`update_customization`：樣式檔
+  （`customization.json`）的深度合併（未 patch 的深層鍵完整保留）、`.bak` 備份、
+  `custom_` 前綴（只加一次、`mark_custom=False` 不加）、字體／字號／線寬／對齊的校驗
+  （CoreError 且原檔位元組不變、不留 `.bak`）、缺檔／壞檔／非映射的錯誤碼、缺檔時不代建、
+  往返一致、寫檔失敗保舊檔。全部用 TemporaryDirectory，不碰真實 `_data` 存檔。
 - 架構守門：AST 掃 `core/settings_ops.py` 禁 import streamlit／nicegui／utils。
 """
 from __future__ import annotations
@@ -24,7 +29,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from core import paths, prepare_ops, settings_ops, theme_jobs, version_picker
+from core import paths, prepare_ops, settings_ops, theme_jobs, variables, version_picker
 from core.contracts import CoreError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -733,6 +738,316 @@ class RenderSettingsTest(unittest.TestCase):
         with self.assertRaises(CoreError) as ctx:
             settings_ops.read_render_settings()
         self.assertEqual(ctx.exception.code, "settings_unreadable")
+
+
+# --------------------------------------------------------------------- 樣式（文本渲染參數）
+
+# 假的字體清單：不讀真 assets/fonts（否則測試結果會跟著機器上的字體檔漂）。
+REAL_FONT = "SOURCEHANSANSSC-BOLD.OTF"
+OTHER_FONT = "SweiBellLegCJKsc-Black.ttf"
+FAKE_FONTS = [REAL_FONT, OTHER_FONT]
+
+
+def _customization() -> dict:
+    """一份像真的 customization.json：含大量不會被 patch 的深層鍵（position／顏色／版面）。"""
+    return {
+        "themes": "mmj",
+        "darkness": 0.2,
+        "position": {
+            "video": {"content": [0.748, 0.139], "intro": [0.155, 0.09],
+                      "overlay": [0.02135, 0.03056]},
+            "text": {"content": [0.05, 0.05]},
+        },
+        "styleConfig": {
+            "content": {"font": REAL_FONT, "size": 29, "color": [255, 255, 255],
+                        "stroke": {"enable": True, "color": [17, 24, 39], "width": 2}},
+            "intro": {"font": REAL_FONT, "size": 44, "color": [255, 255, 255],
+                      "stroke": {"enable": False, "color": [0, 0, 0], "width": 0}},
+        },
+        "layoutConfig": {
+            "content": {"width": 436, "lineSpacing": 8, "autoHeight": True,
+                        "AlignConfig": {"horizontal": "left", "vertical": "top"}},
+            "intro": {"width": 1080, "lineSpacing": 8, "autoHeight": True,
+                      "AlignConfig": {"horizontal": "center", "vertical": "center"}},
+        },
+    }
+
+
+def _write_raw(path: str, text: str) -> None:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
+class CustomizationFileTest(unittest.TestCase):
+    """`core.theme_jobs.update_customization_file` 的底層契約（合併／校驗／備份／原子寫入）。
+
+    全程只碰 TemporaryDirectory：真 `_data` 存檔一概不碰。
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.paths = paths.get_data_paths("player", "20250101_120000", root=self.tmp)
+        self.style_path = self.paths["custom_style"]
+        self.bak_path = self.style_path + ".bak"
+        _write_json(self.style_path, _customization())
+
+    def test_merges_only_given_keys_and_returns_full_dict(self):
+        result = theme_jobs.update_customization_file(
+            self.style_path, {"styleConfig": {"content": {"size": 33}}})
+        self.assertEqual(result["styleConfig"]["content"]["size"], 33)
+        self.assertEqual(result["styleConfig"]["content"]["color"], [255, 255, 255])
+        self.assertEqual(result["styleConfig"]["intro"], _customization()["styleConfig"]["intro"])
+        self.assertEqual(result["position"], _customization()["position"])
+        self.assertEqual(result["darkness"], 0.2)
+        self.assertEqual(_read_json(self.style_path), result, "回傳值要等於落盤內容")
+
+    def test_custom_prefix_is_added_once(self):
+        for theme, expected in (("mmj", "custom_mmj"), ("custom_mmj", "custom_mmj")):
+            with self.subTest(theme=theme):
+                _write_json(self.style_path, dict(_customization(), themes=theme))
+                result = theme_jobs.update_customization_file(
+                    self.style_path, {"styleConfig": {"content": {"size": 30}}})
+                self.assertEqual(result["themes"], expected)
+                self.assertEqual(_read_json(self.style_path)["themes"], expected)
+
+    def test_mark_custom_false_keeps_theme(self):
+        result = theme_jobs.update_customization_file(
+            self.style_path, {"styleConfig": {"content": {"size": 30}}}, mark_custom=False)
+        self.assertEqual(result["themes"], "mmj")
+
+    def test_empty_theme_is_not_invented(self):
+        data = _customization()
+        data.pop("themes")
+        _write_json(self.style_path, data)
+        result = theme_jobs.update_customization_file(
+            self.style_path, {"styleConfig": {"content": {"size": 30}}})
+        self.assertNotIn("themes", result)
+
+    def test_schema_violation_writes_nothing(self):
+        before = _file_bytes(self.style_path)
+        with self.assertRaises(CoreError) as ctx:
+            theme_jobs.update_customization_file(self.style_path, {"position": []})
+        self.assertEqual(ctx.exception.code, "customization_invalid")
+        self.assertEqual(_file_bytes(self.style_path), before)
+        self.assertFalse(os.path.exists(self.bak_path), "校驗失敗不該留下 .bak")
+
+    def test_missing_file_raises_missing(self):
+        os.remove(self.style_path)
+        with self.assertRaises(CoreError) as ctx:
+            theme_jobs.update_customization_file(self.style_path, {"darkness": 0.1})
+        self.assertEqual(ctx.exception.code, "customization_missing")
+
+    def test_broken_json_raises_unreadable(self):
+        _write_raw(self.style_path, "{not json")
+        with self.assertRaises(CoreError) as ctx:
+            theme_jobs.update_customization_file(self.style_path, {"darkness": 0.1})
+        self.assertEqual(ctx.exception.code, "customization_unreadable")
+
+    def test_patch_must_be_mapping(self):
+        for bad in ([("darkness", 0.1)], "darkness=0.1", None, 42):
+            with self.subTest(patch=bad):
+                with self.assertRaises(CoreError) as ctx:
+                    theme_jobs.update_customization_file(self.style_path, bad)
+                self.assertEqual(ctx.exception.code, "customization_invalid")
+
+
+class CustomizationOpsTest(unittest.TestCase):
+    """`core.settings_ops` 對外暴露的樣式入口（③ 剪輯「樣式」tab 的存檔層）。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.paths = paths.get_data_paths("player", "20250101_120000", root=self.tmp)
+        self.style_path = self.paths["custom_style"]
+        self.bak_path = self.style_path + ".bak"
+        _write_json(self.style_path, _customization())
+        # 字體清單固定成假的：校驗走 available_fonts()，不讀本機 assets/fonts
+        patcher = mock.patch.object(settings_ops, "available_fonts",
+                                    side_effect=lambda: list(FAKE_FONTS))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    # ------------------------------------------------ 讀
+    def test_read_returns_whole_file(self):
+        self.assertEqual(settings_ops.read_customization(self.paths), _customization())
+
+    def test_read_missing_file_raises_missing(self):
+        os.remove(self.style_path)
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.read_customization(self.paths)
+        self.assertEqual(ctx.exception.code, "customization_missing")
+
+    def test_read_non_mapping_raises_invalid(self):
+        _write_raw(self.style_path, "[]")
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.read_customization(self.paths)
+        self.assertEqual(ctx.exception.code, "customization_invalid")
+
+    def test_read_broken_json_raises_unreadable(self):
+        _write_raw(self.style_path, "{not json")
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.read_customization(self.paths)
+        self.assertEqual(ctx.exception.code, "customization_unreadable")
+
+    def test_read_empty_file_raises_unreadable(self):
+        _write_raw(self.style_path, "")
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.read_customization(self.paths)
+        self.assertEqual(ctx.exception.code, "customization_unreadable")
+
+    def test_read_without_save_paths_key_raises(self):
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.read_customization({})
+        self.assertEqual(ctx.exception.code, "save_paths_invalid")
+
+    # ------------------------------------------------ 寫／往返
+    def test_update_then_read_round_trips(self):
+        applied = settings_ops.update_customization(self.paths, {
+            "font": OTHER_FONT, "size": 34, "stroke_enable": True,
+            "stroke_width": 3, "horizontal": "center", "vertical": "bottom"})
+        self.assertEqual(settings_ops.read_customization(self.paths), applied)
+        self.assertEqual(settings_ops.text_render_params(applied, section="main"), {
+            "section": "content", "font": OTHER_FONT, "size": 34,
+            "stroke_enable": True, "stroke_width": 3,
+            "horizontal": "center", "vertical": "bottom"})
+
+    def test_partial_update_keeps_the_rest(self):
+        settings_ops.update_customization(self.paths, {"size": 34, "stroke_width": 5})
+        settings_ops.update_customization(self.paths, {"size": 36})
+        params = settings_ops.text_render_params(settings_ops.read_customization(self.paths))
+        self.assertEqual(params["size"], 36)
+        self.assertEqual(params["stroke_width"], 5, "第二次保存不准把線寬洗回預設")
+        self.assertEqual(params["font"], REAL_FONT)
+
+    def test_untouched_nested_keys_are_preserved(self):
+        original = _customization()
+        settings_ops.update_customization(self.paths, {"size": 33})
+        on_disk = _read_json(self.style_path)
+        self.assertEqual(on_disk["position"], original["position"])
+        self.assertEqual(on_disk["darkness"], original["darkness"])
+        self.assertEqual(on_disk["layoutConfig"], original["layoutConfig"])
+        self.assertEqual(on_disk["styleConfig"]["content"]["color"], [255, 255, 255])
+        self.assertEqual(on_disk["styleConfig"]["content"]["stroke"],
+                         original["styleConfig"]["content"]["stroke"])
+        self.assertEqual(on_disk["styleConfig"]["intro"], original["styleConfig"]["intro"])
+        self.assertEqual(on_disk["styleConfig"]["content"]["font"], REAL_FONT)
+
+    def test_section_maps_to_intro_for_oped(self):
+        settings_ops.update_customization(self.paths, {"section": "ending", "size": 40})
+        on_disk = _read_json(self.style_path)
+        self.assertEqual(on_disk["styleConfig"]["intro"]["size"], 40)
+        self.assertEqual(on_disk["styleConfig"]["content"]["size"], 29)
+
+    def test_bak_holds_the_previous_file(self):
+        before = _file_bytes(self.style_path)
+        settings_ops.update_customization(self.paths, {"size": 32})
+        self.assertEqual(_file_bytes(self.bak_path), before)
+        first = _file_bytes(self.style_path)  # 第二次保存的 .bak 是「上一次」的內容
+        settings_ops.update_customization(self.paths, {"size": 33})
+        self.assertEqual(_file_bytes(self.bak_path), first)
+
+    def test_update_without_style_file_raises_missing(self):
+        os.remove(self.style_path)
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.update_customization(self.paths, {"size": 30})
+        self.assertEqual(ctx.exception.code, "customization_missing")
+
+    def test_write_failure_keeps_old_file(self):
+        before = _file_bytes(self.style_path)
+        with mock.patch.object(theme_jobs, "save_config", side_effect=OSError("disk full")):
+            with self.assertRaises(CoreError) as ctx:
+                settings_ops.update_customization(self.paths, {"size": 30})
+        self.assertEqual(ctx.exception.code, "customization_write_failed")
+        self.assertEqual(_file_bytes(self.style_path), before)
+
+    # ------------------------------------------------ 校驗失敗
+    def _invalid(self, patch) -> CoreError:
+        """不合法 patch：CoreError("customization_invalid")，原檔位元組不變、不留 .bak。"""
+        before = _file_bytes(self.style_path)
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.update_customization(self.paths, patch)
+        self.assertEqual(ctx.exception.code, "customization_invalid")
+        self.assertTrue(ctx.exception.message)
+        self.assertEqual(_file_bytes(self.style_path), before, "不合法參數不准覆蓋原檔")
+        self.assertFalse(os.path.exists(self.bak_path), "校驗失敗不該留下 .bak")
+        return ctx.exception
+
+    def test_rejects_font_outside_the_available_list(self):
+        for bad in ("NoSuchFont.otf", "  ", "", None, 123):
+            with self.subTest(font=bad):
+                self._invalid({"font": bad})
+        self.assertIn("NoSuchFont.otf", self._invalid({"font": "NoSuchFont.otf"}).message)
+
+    def test_rejects_font_size_out_of_range(self):
+        for bad in (9, 141, 0, -12, 12.5, "32", True, None):
+            with self.subTest(size=bad):
+                self._invalid({"size": bad})
+
+    def test_rejects_negative_or_too_wide_stroke(self):
+        for bad in (-1, -0.5, 13, "2", True, None):
+            with self.subTest(width=bad):
+                self._invalid({"stroke_width": bad})
+
+    def test_rejects_illegal_alignments(self):
+        for bad in ("middle", "LEFT2", "", None):
+            with self.subTest(horizontal=bad):
+                self._invalid({"horizontal": bad})
+        for bad in ("middle", "bottom2", "", None):
+            with self.subTest(vertical=bad):
+                self._invalid({"vertical": bad})
+
+    def test_rejects_non_boolean_stroke_switch(self):
+        self._invalid({"stroke_enable": "yes"})
+
+    def test_rejects_patch_that_is_not_a_mapping(self):
+        for bad in ([("size", 32)], "size=32", None, 42):
+            with self.subTest(patch=bad):
+                self._invalid(bad)
+
+    def test_rejects_unknown_style_keys_and_empty_patch(self):
+        self.assertIn("font_size", self._invalid({"font_size": 30}).message)
+        self.assertIn("沒有任何樣式參數", self._invalid({}).message)
+        self._invalid({"section": "chorus", "size": 30})
+
+    # ------------------------------------------------ 字體列舉走 core 封裝
+    # （本類 setUp 把 available_fonts 固定成假清單，wrapper 本身另在 AvailableFontsTest 測）
+
+    # ------------------------------------------------ 初值與渲染器同一口徑
+    def test_defaults_match_the_renderer(self):
+        main = settings_ops.text_render_params({}, section="main")
+        intro = settings_ops.text_render_params({}, section="intro")
+        self.assertEqual(main["section"], "content")
+        self.assertEqual(main["size"], 29)
+        self.assertEqual(intro["section"], "intro")
+        self.assertEqual(intro["size"], 44)
+        self.assertEqual(main["font"], os.path.basename(variables.ui_font_path))
+        self.assertFalse(main["stroke_enable"])
+        self.assertEqual(main["stroke_width"], 0)
+        self.assertEqual(main["horizontal"], "left")
+        self.assertEqual(main["vertical"], "top")
+
+    def test_unknown_section_is_rejected(self):
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.text_render_params({}, section="chorus")
+        self.assertEqual(ctx.exception.code, "customization_invalid")
+
+
+class AvailableFontsTest(unittest.TestCase):
+    """字體列舉的 core 封裝：UI 不准掃目錄，一律問這支（不碰真 assets/fonts）。"""
+
+    def test_wraps_text_render_with_the_assets_fonts_dir(self):
+        from core import text_render
+
+        with mock.patch.object(text_render, "list_available_fonts",
+                               return_value=["a.otf"]) as lister:
+            fonts = settings_ops.available_fonts()
+        self.assertEqual(fonts, ["a.otf"])
+        lister.assert_called_once_with(paths.resolve_app_path(variables.font_path))
+        self.assertTrue(settings_ops.fonts_dir().endswith("fonts"))
 
 
 # --------------------------------------------------------------------- 架構守門

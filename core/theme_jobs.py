@@ -9,10 +9,13 @@
 """
 from __future__ import annotations
 
+import copy
 import os
 import shutil
 
+from core.contracts import CoreError
 from core.paths import load_config, save_config
+from core.schema import validate_customization
 from core.variables import root_path
 
 
@@ -203,6 +206,85 @@ def apply_preset_theme(save_paths, template_name: str, *, customize: bool = Fals
         return {"ok": True, "theme": template_name, "customize": customize, "message": ""}
     except Exception as exc:
         return {"ok": False, "message": str(exc)}
+
+
+def _deep_merge(base: dict, patch: dict) -> dict:
+    """深度合併：只覆蓋 patch 給的鍵，其餘鍵（含深層巢狀物件）與值原樣保留。
+
+    與「整份換掉」的差別在 `styleConfig.content` 這種巢狀物件：只改字號時，同層的
+    `color` 與 `stroke.color` 必須還在，否則存一次字號等於把整段樣式清成預設。
+    """
+    merged = dict(base)
+    for key, value in patch.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def _custom_theme(theme) -> str:
+    """`custom_` 前綴只加一次（`custom_mmj` 不會變成 `custom_custom_mmj`）。"""
+    name = str(theme or "").strip()
+    if not name or name.startswith("custom_"):
+        return name
+    return f"custom_{name}"
+
+
+def update_customization_file(style_path: str, patch: dict, *, mark_custom: bool = True) -> dict:
+    """更新存檔的 `customization.json`：深度合併 → 校驗 → 備份 → 原子寫入，回傳完整內容。
+
+    寫檔慣例與 `apply_preset_theme` 完全同一套（不另起第二種寫法）：原檔先
+    `shutil.copy2` 成 `<路徑>.bak`，再用 `core.paths.save_config`（暫存檔 + `os.replace`）
+    原子替換，中途失敗不會留半份壞檔。
+
+    步驟（少一步就等於會吃資料）：
+    1. 讀原 JSON。缺檔 → `CoreError("customization_missing")`；壞檔或根節點不是映射 →
+       `CoreError("customization_unreadable")`。**不**為了寫入而建一份空樣式檔（空樣式
+       會讓渲染器失去 `themes`，只剩「重新套模板」能救）。
+    2. 深度合併 `patch`：只覆蓋 patch 給的鍵，`position`／`styleConfig` 等巢狀物件裡
+       沒被 patch 到的欄位一個都不動。
+    3. `mark_custom=True` 時把 `themes` 補成 `custom_` 前綴（已是前綴不重複疊加；
+       `themes` 本來就空的不亂塞，交給呼叫端先套模板）。
+    4. `core.schema.validate_customization()` 不通過 → `CoreError("customization_invalid")`，
+       **一個位元組都不寫進檔案**（連 `.bak` 都不產生）。
+    5. 寫檔失敗 → `CoreError("customization_write_failed")`（舊副本仍完整）。
+
+    `patch` 不是映射 → `CoreError("customization_invalid")`；`style_path` 空 →
+    `CoreError("save_paths_invalid")`。
+    """
+    if not isinstance(patch, dict):
+        raise CoreError("customization_invalid",
+                        f"樣式更新必須是一個映射（dict），讀到 {type(patch).__name__}")
+    path = str(style_path or "")
+    if not path:
+        raise CoreError("save_paths_invalid", "存檔路徑不完整（缺 customization.json 路徑）")
+    try:
+        original = load_config(path, use_cache=False)
+    except FileNotFoundError as exc:
+        raise CoreError("customization_missing",
+                        f"這份存檔還沒有樣式檔：{path}（請先在 ② 準備套用模板）") from exc
+    except (OSError, ValueError) as exc:
+        raise CoreError("customization_unreadable", f"樣式檔讀不出來：{exc}") from exc
+    if not isinstance(original, dict):
+        raise CoreError("customization_invalid",
+                        f"樣式檔根節點不是物件（讀到 {type(original).__name__}）")
+
+    merged = _deep_merge(original, patch)
+    if mark_custom and str(merged.get("themes") or "").strip():
+        merged["themes"] = _custom_theme(merged.get("themes"))
+    errors = validate_customization(merged)
+    if errors:
+        raise CoreError("customization_invalid",
+                        "樣式配置格式不對：" + "；".join(errors[:6]))
+
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        shutil.copy2(path, path + ".bak")
+        save_config(path, merged)
+    except OSError as exc:
+        raise CoreError("customization_write_failed", f"樣式檔寫回失敗：{exc}") from exc
+    return merged
 
 
 def apply_and_regen(save_paths, template_name: str, *, customize: bool = False,
