@@ -25,7 +25,7 @@ SETTINGS = ("⑤", "設定", "/settings")
 
 STYLE = """
 .nicegui-content { padding:0; }
-.q-btn { text-transform:none; }
+.q-btn, .q-tab, .q-item { text-transform:none; }
 body { background:#0f1218; }
 .wb-main { max-width:1240px; margin:0 auto; padding:14px 18px 58px 18px; }
 .wb-card { background:#1a1f27; border:1px solid #2a3342; border-radius:10px; }
