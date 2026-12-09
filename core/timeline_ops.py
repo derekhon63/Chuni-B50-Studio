@@ -1130,8 +1130,18 @@ def get_clip_by_id(video_config, section, clip_id) -> dict:
     return video_config[section][index]
 
 
+def _clip_key(item) -> str:
+    """一段的穩定識別碼：main 用 `clip_id`，intro／ending 只有 `id`（見 schema.OpEdClip）。"""
+    value = item if isinstance(item, dict) else {}
+    return str(value.get("clip_id") or value.get("id") or "").strip()
+
+
 def find_clip_index(video_config, section, clip_id) -> int:
-    """依 clip_id 找目前索引；軌道或 clip_id 不合法、找不到都丟 CoreError。"""
+    """依 clip_id 找目前索引；軌道或 clip_id 不合法、找不到都丟 CoreError。
+
+    識別碼解析統一走 `_clip_key`：main 段讀 `clip_id`，intro／ending 段讀 `id`
+    （片頭片尾的資料格式本來就沒有 clip_id，硬塞新鍵會破舊存檔相容性）。
+    """
     name = str(section or "").strip()
     if name not in SECTIONS:
         raise CoreError("section_invalid",
@@ -1141,7 +1151,7 @@ def find_clip_index(video_config, section, clip_id) -> int:
         raise CoreError("clip_id_invalid", "缺少 clip_id（要用哪一段？）")
     ensure_oped_sections(video_config)
     for index, item in enumerate(video_config.get(name) or []):
-        if str((item or {}).get("clip_id") or "") == wanted:
+        if _clip_key(item) == wanted:
             return index
     raise CoreError("clip_not_found", f"{name} 軌道找不到 clip_id【{wanted}】")
 

@@ -77,6 +77,50 @@ class ClipEditTest(unittest.TestCase):
         saved = [c for c in self.load()["main"] if c["clip_id"] == "Best_2"][0]
         self.assertEqual((saved["start"], saved["end"]), (4, 9))
 
+    def test_list_clips_intro_and_ending_use_id(self):
+        """片頭／片尾只有 `id`（OpEdClip），清單的 clip_id 要回退成它，不能是空字串。"""
+        intro = clip_edit_ops.list_clips(self.paths, "intro")
+        ending = clip_edit_ops.list_clips(self.paths, "ending")
+        self.assertEqual([c["clip_id"] for c in intro], ["intro_1"])
+        self.assertEqual([c["clip_id"] for c in ending], ["ending_1"])
+        self.assertEqual(intro[0]["duration"], 5)
+        self.assertEqual(ending[0]["duration"], 7)
+
+    def test_set_range_intro_and_ending_persist(self):
+        """三軌都要能用同一個 clip_id 入口改時長，且真的寫回檔案。"""
+        intro = clip_edit_ops.set_range(self.paths, "intro", "intro_1", duration=8)
+        ending = clip_edit_ops.set_range(self.paths, "ending", "ending_1", duration=12)
+        self.assertEqual((intro["clip_id"], intro["duration"]), ("intro_1", 8))
+        self.assertEqual((ending["clip_id"], ending["duration"]), ("ending_1", 12))
+        saved = self.load()
+        self.assertEqual(saved["intro"][0]["duration"], 8)
+        self.assertEqual(saved["ending"][0]["duration"], 12)
+        # main 軌行為不變（沒被這輪改動波及）
+        self.assertEqual(saved["main"][0]["duration"], 10)
+
+    def test_set_range_oped_rejects_start_only(self):
+        """intro／ending 沒有 start/end 欄位，只給 start 要擋下來（不靜默寫入）。"""
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.set_range(self.paths, "intro", "intro_1", start=0, end=5)
+        self.assertEqual(ctx.exception.code, "no_change")
+        self.assertEqual(self.load()["intro"][0]["duration"], 5)
+
+    def test_set_range_oped_invalid_duration(self):
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.set_range(self.paths, "ending", "ending_1", duration=0)
+        self.assertEqual(ctx.exception.code, "invalid_duration")
+        self.assertEqual(self.load()["ending"][0]["duration"], 7)
+
+    def test_set_range_oped_unknown_id(self):
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.set_range(self.paths, "intro", "intro_9", duration=5)
+        self.assertEqual(ctx.exception.code, "clip_not_found")
+
+    def test_set_range_oped_invalid_section(self):
+        with self.assertRaises(CoreError) as ctx:
+            clip_edit_ops.set_range(self.paths, "chorus", "intro_1", duration=5)
+        self.assertEqual(ctx.exception.code, "section_invalid")
+
     def test_set_video_file(self):
         video = os.path.join(self.tmp.name, "song.mp4")
         with open(video, "wb") as handle:

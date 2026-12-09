@@ -133,12 +133,13 @@ def _ellipsis(session, state: dict, item: dict, clip_id: str, refresh) -> None:
 
 def _quick_duration(session, state: dict, clip_id: str, duration: int, refresh):
     async def on_quick() -> None:
-        if state["section"] != "main" or not clip_id:
-            ui.notify("片頭／片尾的時長調整缺 core 入口", type="warning")
+        section = state["section"]
+        if not clip_id:
+            ui.notify("請先在下方時間軸選定一段", type="warning")
             return
         result = await widgets.run_task(
             session, f"設為 {duration}s", clip_edit_ops.set_range,
-            dict(session.paths() or {}), "main", clip_id, duration=duration)
+            dict(session.paths() or {}), section, clip_id, duration=duration)
         if result["ok"]:
             status.forget(session)
             if widgets.notify_safe(f"{clip_id} → {duration} 秒", type="positive"):

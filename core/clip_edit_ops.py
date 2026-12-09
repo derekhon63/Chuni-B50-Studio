@@ -36,8 +36,13 @@ def _save(save_paths, config: dict) -> None:
     timeline_ops.save_video_config(_config_file(save_paths), config)
 
 
+def _clip_key(item: dict) -> str:
+    """一段的穩定識別碼：main 用 `clip_id`，intro／ending 只有 `id`（見 schema.OpEdClip）。"""
+    return str((item or {}).get("clip_id") or (item or {}).get("id") or "")
+
+
 def _name_of(item: dict, index: int) -> str:
-    for key in ("song_name", "text", "clip_id"):
+    for key in ("song_name", "text", "clip_id", "id"):
         value = str((item or {}).get(key) or "").strip()
         if value:
             return value[:24]
@@ -53,7 +58,7 @@ def list_clips(save_paths, section="main") -> list[dict]:
         item = item if isinstance(item, dict) else {}
         clips.append({
             "index": index,
-            "clip_id": str(item.get("clip_id") or ""),
+            "clip_id": _clip_key(item),
             "name": _name_of(item, index),
             "start": item.get("start"),
             "end": item.get("end"),
@@ -81,7 +86,7 @@ def set_range(save_paths, section, clip_id, *, start=None, end=None,
     item = timeline_ops.set_clip_range_by_id(
         config, name, clip_id, start=start, end=end, duration=duration)
     _save(save_paths, config)
-    return {"clip_id": str(item.get("clip_id") or clip_id),
+    return {"clip_id": _clip_key(item) or str(clip_id or ""),
             "start": item.get("start"), "end": item.get("end"),
             "duration": item.get("duration")}
 
