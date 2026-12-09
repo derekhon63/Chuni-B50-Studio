@@ -1,0 +1,177 @@
+"""② 準備：模板與分數 → 一鍵產出 → 逐首來源確認 → 問題清單。
+
+對照舊版 `st_pages/2_Prepare.py`＋`3_Confirm_Videos.py`：
+- 模板／分數（換模板、改 B50 分數入口）
+- 一鍵產出（卡片＋譜面影片），強制重畫開關、只跑缺的、進度
+- 逐首來源確認（舊版的「搜索、檢查和下載視頻」）：左清單右檢視器，可套用候選、
+  貼連結下載、指定本機檔、單首重畫卡片
+- 問題清單（缺卡片／缺影片／無來源）
+
+狀態一律讀 core（`prepare_ops.plan`、`settings_ops.list_videos`、`save_state.card_status`），
+長任務走 `widgets.run_task`（run.io_bound）。
+"""
+from __future__ import annotations
+
+from nicegui import ui
+
+from core import card_jobs, clip_edit_ops, prepare_ops, save_state, settings_ops
+from core.contracts import CoreError, NotReady
+from ui_nicegui import shell, status, widgets
+from ui_nicegui.pages import prepare_sources
+
+FILTERS = ("全部", "缺卡片", "缺影片", "無來源", "已就緒")
+
+
+def register(session) -> None:
+    @ui.page("/prepare")
+    async def prepare_page():
+        with shell.frame("② 準備", session=session, active="/prepare"):
+            state = {"filter": "全部", "query": "", "clip_id": "", "rows": [],
+                     "songs": {}, "theme": "", "busy": False,
+                     "filter_chips": None}
+
+            @ui.refreshable
+            async def body() -> None:
+                paths = session.paths()
+                if not paths:
+                    widgets.empty("尚未選擇存檔", "先到「① 存檔」建立或載入一份")
+                    return
+                _template_card(session, state, body)
+                _produce_card(session, state, body)
+                await prepare_sources.sources_block(session, state, body)
+
+            await body()
+            widgets.watch_save(session, status.forget, body)
+
+
+# ---------------------------------------------------------------- 模板與分數
+def _template_card(session, state: dict, body) -> None:
+    with widgets.card():
+        with ui.row().classes("w-full items-center gap-2"):
+            ui.label("① 模板與分數").classes("text-sm font-bold")
+            ui.space()
+            widgets.todo_placeholder("改 B50 分數", "core 缺存檔層的成績編輯入口")
+
+        @ui.refreshable
+        def themes() -> None:
+            paths = session.paths() or {}
+            try:
+                options = settings_ops.list_themes()
+            except (CoreError, NotReady) as exc:
+                ui.label(f"讀不到模板：{exc}").classes("text-xs text-red-300")
+                return
+            current = str(save_state.read_theme(paths) or "")
+            ui.label(f"目前模板：{current or '尚未套用'}").classes("text-xs wb-muted")
+            chosen = {"name": current or (options[0]["name"] if options else "")}
+            with ui.row().classes("gap-2 flex-wrap items-center"):
+                for theme in options:
+                    widgets.chip(
+                        str(theme["name"]), theme["name"] == current,
+                        _theme_picker(chosen, theme["name"], themes))
+                regen = ui.switch("套用後重畫已生成素材", value=False)
+                ui.button("套用模板", on_click=_apply_theme(session, chosen, regen, themes,
+                                                         body)).props(
+                    "dense unelevated color=primary")
+            if chosen["name"]:
+                caps = next((t.get("capabilities") for t in options
+                             if t["name"] == chosen["name"]), {}) or {}
+                ui.label("會畫：" + "、".join(caps.get("draw") or [])[:120]).classes(
+                    "text-[11px] wb-muted")
+                ui.label("可調：" + "、".join(caps.get("edit") or [])[:120]).classes(
+                    "text-[11px] wb-muted")
+
+        themes()
+        widgets.todo_placeholder("進階樣式編輯（座標／顏色）", "core 缺 customization.json 的寫入入口")
+
+
+def _theme_picker(chosen: dict, name: str, refresher) -> None:
+    def on_pick() -> None:
+        chosen["name"] = name
+        refresher.refresh()
+    return on_pick
+
+
+def _apply_theme(session, chosen: dict, regen_switch, refresher, body):
+    async def on_apply() -> None:
+        paths = session.paths()
+        if not paths or not chosen["name"]:
+            ui.notify("先選一個模板", type="warning")
+            return
+        result = await widgets.run_task(
+            session, "套用模板", settings_ops.apply_theme, dict(paths), chosen["name"],
+            regen=bool(regen_switch.value))
+        if not result["ok"]:
+            return
+        payload = result["result"] or {}
+        regen = payload.get("regen") or {}
+        session.log(f"模板 {payload.get('theme')} 已套用；重畫 {regen.get('regen', 0)} 張",
+                    "ok")
+        ui.notify("模板已套用", type="positive")
+        refresher.refresh()
+        await body.refresh()
+    return on_apply
+
+
+# ---------------------------------------------------------------- 一鍵產出
+def _produce_card(session, state: dict, body) -> None:
+    with widgets.card():
+        ui.label("② 一鍵產出").classes("text-sm font-bold")
+
+        @ui.refreshable
+        def plan_block() -> None:
+            plan = status.prepare_summary(session)
+            if not plan.get("ready"):
+                ui.label(f"計畫讀不到：{plan.get('note') or '—'}").classes(
+                    "text-xs text-amber-300")
+                return
+            widgets.stat_row([
+                ("曲目", plan["total"]),
+                ("階段", plan["stage_label"] or plan["stage"] or "—"),
+                ("卡片待生成", plan["cards_missing"]),
+                ("素材已完成", plan["videos_ok"]),
+                ("素材缺", plan["videos_missing"]),
+                ("無來源", plan["videos_no_source"]),
+            ])
+            for line in (plan.get("details") or [])[:4]:
+                ui.label(f"· {line}").classes("text-[11px] wb-muted")
+
+        plan_block()
+        force = ui.switch("強制重畫全部卡片（忽略已存在的底圖）", value=False)
+
+        async def on_all() -> None:
+            await _run_prepare(session, "一鍵產出（續跑）", prepare_ops.prepare_all,
+                               force=bool(force.value), body=body, plan_block=plan_block)
+
+        async def on_cards() -> None:
+            await _run_prepare(session, "生成卡片", prepare_ops.run_cards,
+                               force=bool(force.value), body=body, plan_block=plan_block)
+
+        async def on_videos() -> None:
+            await _run_prepare(session, "下載譜面影片", prepare_ops.run_videos,
+                               body=body, plan_block=plan_block)
+
+        with ui.row().classes("items-center gap-2 flex-wrap"):
+            ui.button("一鍵產出（續跑）", on_click=on_all).props(
+                "unelevated color=primary")
+            ui.button("只生成卡片", on_click=on_cards).props("outline")
+            ui.button("只下載影片", on_click=on_videos).props("outline")
+            widgets.todo_placeholder("只重跑失敗項", "core 缺「只重跑上次失敗」入口")
+        widgets.note("按每首現況補：缺卡片就畫、有配源沒下載就抓、已快取就跳過。")
+
+
+async def _run_prepare(session, label: str, fn, *, force=None, body, plan_block) -> None:
+    paths = session.paths()
+    if not paths:
+        ui.notify("尚未選擇存檔", type="warning")
+        return
+    kwargs = {} if force is None else {"force": bool(force)}
+    result = await widgets.run_task(session, label, fn, dict(paths), **kwargs)
+    if result["ok"]:
+        payload = result["result"] or {}
+        counts = payload.get("counts") or payload
+        session.log(f"{label}：ok {counts.get('ok', 0)}／{counts.get('total', payload.get('total', 0))}",
+                    "ok")
+        ui.notify(f"{label}完成", type="positive")
+    status.forget(session)
+    plan_block.refresh()
+    await body.refresh()

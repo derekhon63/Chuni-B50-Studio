@@ -1,0 +1,194 @@
+"""工作台共用小元件：長任務入口、進度條、統計卡、篩選 chip、TODO 佔位。
+
+紅線（與舊包同一條）：
+- 這裡不做檔案 I/O、不解析 JSON、不呼叫外部命令；資料一律經 core。
+- 長任務只經過 `run_task`（NiceGUI `run.io_bound`）丟執行緒池，回主執行緒再更新畫面，
+  所以按鈕按下去不會凍住整頁。
+- 進度來源只有一個：`save_manifest.json` 的 `run` 欄位（core 自己寫），這裡只讀。
+"""
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from nicegui import run, ui
+
+from core import save_state
+from core.contracts import CoreError, NotReady
+
+PROGRESS_INTERVAL = 1.0
+
+
+# ---------------------------------------------------------------- 數字／文字
+def int_or_none(value) -> int | None:
+    """輸入框 → 整數；空值或 0 視為「不限制」。"""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 1 else None
+
+
+def clock_text(value) -> str:
+    """秒數 → m:ss（時長欄位用，不是時鐘時間）。"""
+    try:
+        total = int(float(value or 0))
+    except (TypeError, ValueError):
+        return "—"
+    return f"{total // 60}:{total % 60:02d}"
+
+
+# ---------------------------------------------------------------- 錯誤回饋
+def notify_exception(exc: BaseException) -> None:
+    if isinstance(exc, NotReady):
+        ui.notify(str(exc), type="info")
+    elif isinstance(exc, CoreError):
+        ui.notify(exc.message, type="negative")
+    else:
+        ui.notify(f"未預期錯誤：{exc}", type="negative")
+
+
+# ---------------------------------------------------------------- 長任務
+async def run_task(session, label: str, fn: Callable[..., Any],
+                   *args, **kwargs) -> dict:
+    """把一次同步 core 呼叫丟執行緒池，回 `{"ok", "result", "error"}`。
+
+    錯誤不吞：寫活動記錄、跳通知、回傳錯誤字串，讓呼叫端決定畫面怎麼收尾
+    （例如重新整理清單或停在原狀）。執行中會把 label 放進 session.activity，
+    工作台底部那條活動列據此顯示「現在在做什麼」。
+    """
+    session.activity = label
+    session.log(f"{label}：開始", "run")
+    try:
+        result = await run.io_bound(fn, *args, **kwargs)
+    except (NotReady, CoreError) as exc:
+        message = str(exc) if isinstance(exc, NotReady) else exc.message
+        session.log(f"{label}：{message}", "error")
+        notify_exception(exc)
+        return {"ok": False, "result": None, "error": message}
+    except Exception as exc:  # noqa: BLE001 - 不能讓畫面停在「執行中」的假狀態
+        session.log(f"{label}：未預期錯誤 {exc!r}", "error")
+        ui.notify(f"{label}失敗：{exc}", type="negative")
+        return {"ok": False, "result": None, "error": str(exc)}
+    finally:
+        session.activity = ""
+    session.log(f"{label}：完成", "ok")
+    return {"ok": True, "result": result, "error": ""}
+
+
+# ---------------------------------------------------------------- 進度（讀 manifest）
+def run_snapshot(paths: dict | None) -> dict:
+    """目前工作進度的正規化快照（唯讀）。"""
+    if not paths:
+        return {"running": False, "kind": "", "done": 0, "total": 0,
+                "message": "", "last_run": {}}
+    manifest = save_state.load_manifest(paths)
+    info = dict(manifest.get("run") or {})
+    return {
+        "running": save_state.is_running(paths, info),
+        "kind": str(info.get("kind") or ""),
+        "done": int(info.get("done") or 0),
+        "total": int(info.get("total") or 0),
+        "message": str(info.get("message") or ""),
+        "last_run": dict(manifest.get("last_run") or {}),
+    }
+
+
+def last_run_text(last: dict) -> str:
+    if not last:
+        return "閒置"
+    parts = [f"上次：{last.get('kind') or '工作'}"]
+    for key in ("total", "ok", "failed"):
+        value = last.get(key)
+        if isinstance(value, int):
+            parts.append(f"{key} {value}")
+    if last.get("error"):
+        parts.append(f"錯誤：{last['error']}")
+    return "｜".join(parts)
+
+
+# ---------------------------------------------------------------- 版面小件
+def heading(text: str, caption: str = "") -> None:
+    with ui.column().classes("gap-0"):
+        ui.label(text).classes("text-sm font-bold")
+        if caption:
+            ui.label(caption).classes("text-xs wb-muted")
+
+
+def card(*, padding: str = "px-4 py-3") -> ui.card:
+    return ui.card().classes(f"wb-card w-full gap-2 {padding}")
+
+
+def stat(label: str, value) -> None:
+    with ui.column().classes("wb-stat px-3 py-1 gap-0"):
+        ui.label(str(label)).classes("text-[11px] wb-muted")
+        ui.label(str(value)).classes("text-base font-bold")
+
+
+def stat_row(items) -> None:
+    with ui.row().classes("gap-2 flex-wrap"):
+        for label, value in items:
+            stat(label, value)
+
+
+def chip(label: str, on: bool, on_click=None):
+    """一整排用的篩選 chip（不用下拉；保留「顯示 N/M」的計數）。"""
+    return ui.button(label, on_click=on_click).props(
+        "dense flat no-caps " + ("color=primary" if on else "")).classes(
+        "wb-chip" + (" wb-chip-on" if on else ""))
+
+
+def empty(text: str, hint: str = "") -> None:
+    with ui.column().classes("w-full items-center gap-1 py-6"):
+        ui.label(text).classes("text-sm wb-muted")
+        if hint:
+            ui.label(hint).classes("text-xs wb-muted")
+
+
+def todo_placeholder(what: str, why: str) -> None:
+    """core 還沒有這個入口時的可見佔位：按鈕禁用 + 寫明缺什麼，不做假動作。"""
+    with ui.row().classes("items-center gap-2 wb-todo px-2 py-1"):
+        ui.button(f"{what}（待補）").props("dense disable no-caps")
+        ui.label(f"TODO：{why}").classes("text-[11px] wb-muted")
+
+
+def watch_save(session, *refreshers) -> None:
+    """① 頁換存檔時重畫各頁的子面板（1 秒比對一次，沒變就不動 DOM）。"""
+    state = {"key": (session.username, session.save_id)}
+
+    def tick() -> None:
+        key = (session.username, session.save_id)
+        if key == state["key"]:
+            return
+        state["key"] = key
+        for refresher in refreshers:
+            refresh = getattr(refresher, "refresh", None)
+            if callable(refresh):
+                refresh()
+            elif callable(refresher):
+                refresher()
+
+    ui.timer(1.0, tick)
+
+
+def note(text: str) -> None:
+    ui.label(text).classes("text-[11px] wb-muted")
+
+
+__all__ = [
+    "PROGRESS_INTERVAL",
+    "clock_text",
+    "chip",
+    "card",
+    "empty",
+    "heading",
+    "int_or_none",
+    "last_run_text",
+    "note",
+    "notify_exception",
+    "run_snapshot",
+    "run_task",
+    "stat",
+    "stat_row",
+    "watch_save",
+    "todo_placeholder",
+]

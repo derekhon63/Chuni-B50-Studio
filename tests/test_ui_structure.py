@@ -1,4 +1,4 @@
-"""UI 結構守門測試：把 2026-12-09 定的 `app_ui/` 紅線變成可執行的檢查。
+"""UI 結構守門測試：把 UI 紅線變成可執行的檢查（現行 `ui_nicegui/`，舊包 `app_ui/` 同樣受檢）。
 
 不是測功能，是防架構回退：
 
@@ -19,8 +19,10 @@ import os
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-UI_DIR = os.path.join(ROOT, "app_ui")
+UI_DIR = os.path.join(ROOT, "ui_nicegui")
+LEGACY_UI_DIR = os.path.join(ROOT, "app_ui")
 PAGES_DIR = os.path.join(UI_DIR, "pages")
+UI_DIRS = (UI_DIR, LEGACY_UI_DIR)
 SKIP_DIRS = {"__pycache__"}
 CALLBACK_MAX_LINES = 30
 PAGE_MAX_LINES = 400
@@ -36,14 +38,16 @@ FILE_IO_ATTRS = {"read_text", "write_text", "read_bytes", "write_bytes"}
 JSON_FILE_ATTRS = {"load", "dump"}
 CALLBACK_KEYWORDS = {"on_click", "on_change", "on_value_change"}
 EXPECTED_ROUTES = {"/save", "/prepare", "/edit", "/export", "/settings"}
+EXPECTED_PAGES = ("save", "prepare", "edit", "export", "settings")
 
 
 def _ui_files():
-    for dirpath, dirnames, filenames in os.walk(UI_DIR):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
-        for name in filenames:
-            if name.endswith(".py"):
-                yield os.path.join(dirpath, name)
+    for base in UI_DIRS:
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            for name in filenames:
+                if name.endswith(".py"):
+                    yield os.path.join(dirpath, name)
 
 
 def _parse(path):
@@ -181,7 +185,7 @@ class UiFileIOTest(unittest.TestCase):
             tree = _parse(path)
             for lineno, detail in _file_io_offences(tree) + _import_offences(tree):
                 offenders.append(f"{_rel(path)}:{lineno} {detail}")
-        self.assertEqual(offenders, [], "app_ui 不准直接檔案 I/O／叫外部命令（一律走 core）")
+        self.assertEqual(offenders, [], "UI 層不准直接檔案 I/O／叫外部命令（一律走 core）")
 
 
 class UiCallbackTest(unittest.TestCase):
@@ -227,9 +231,10 @@ class UiPageTest(unittest.TestCase):
         self.assertGreaterEqual(count, 5, "app.py 沒有把五個頁面 register 起來")
         modules = set()
         for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("app_ui.pages"):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
+                    "ui_nicegui.pages"):
                 modules |= {alias.name for alias in node.names}
-        for name in ("step1_save", "step2_prepare", "step3_edit", "step4_export", "settings"):
+        for name in EXPECTED_PAGES:
             self.assertIn(name, modules, f"app.py 沒有 import {name}")
 
 
@@ -261,17 +266,21 @@ class UiImportTest(unittest.TestCase):
     """五頁模組要真的 import 得起來（只 import，不建頁、不起 server）。"""
 
     MODULES = (
-        "app_ui.nav",
-        "app_ui.widgets",
-        "app_ui.state",
-        "app_ui.runners",
-        "app_ui.pages.step1_save",
-        "app_ui.pages.step2_prepare",
-        "app_ui.pages.step3_edit",
-        "app_ui.pages.step4_export",
-        "app_ui.pages.edit_list",
-        "app_ui.pages.settings",
-        "app_ui.pages.settings_tools",
+        "ui_nicegui.session",
+        "ui_nicegui.status",
+        "ui_nicegui.widgets",
+        "ui_nicegui.shell",
+        "ui_nicegui.api_edit",
+        "ui_nicegui.api_media",
+        "ui_nicegui.api_preview",
+        "ui_nicegui.oauth",
+        "ui_nicegui.pages.save",
+        "ui_nicegui.pages.save_library",
+        "ui_nicegui.pages.prepare",
+        "ui_nicegui.pages.prepare_sources",
+        "ui_nicegui.pages.edit",
+        "ui_nicegui.pages.export",
+        "ui_nicegui.pages.settings",
     )
 
     def test_modules_import(self):
