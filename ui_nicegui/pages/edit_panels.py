@@ -84,12 +84,11 @@ async def monitor_card(session, state: dict, refresh) -> None:
             ui.label("當前軌道為空，請在下方時間軸添加片段。").classes("text-xs wb-muted")
             return
         title = f"{clip_id or '—'} · {item.get('label') or ''}"
+        ui.label(f"{title} [{item.get('diff') or '—'}]").classes("text-sm font-bold")
         with ui.row().classes("w-full items-center gap-2 flex-nowrap"):
-            ui.label(f"{title} [{item.get('diff') or '—'}]").classes(
-                "text-sm font-bold truncate min-w-0 flex-1")
             options = _jump_options(session, state)
             pick = ui.select(options, value=state["idx"], label="快速跳轉").props(
-                "dense options-dense").classes("w-44 shrink-0")
+                "dense options-dense").classes("w-52 shrink-0")
 
             async def on_jump(event) -> None:
                 if event.value is None or int(event.value) == state["idx"]:
