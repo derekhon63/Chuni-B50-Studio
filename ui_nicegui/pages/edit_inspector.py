@@ -10,9 +10,11 @@
   `[center]` 行前綴）。**不是 HTML**：`<b>`／`<div>`／`<span>` 那種標籤會被渲染器
   當純文字畫進成片，所以這裡一個都不吐；
 - 局部刷新：文案存完只做兩件事——本模組的 `@ui.refreshable` 就地重畫，再用
-  `chugenRefreshPreview()` 重抓左側 Program 預覽幀（`/api/preview/frame`）。底部時間軸 DOM
-  在 `edit.py` 的 `panels` refreshable 之外，這裡不呼叫 `panels.refresh()`；只有拆段／刪段
-  真的改了「段」結構時，才用傳進來的 `refresh` 走一次，讓時間軸與狀態條跟上。
+  `chugenRefreshPreview()` 重拉當前 (section, idx) 的 `/api/player/payload`，只換
+  text／overlays／board／still 四層（`web/components/player.js`，保留播放進度、不重載
+  視頻流）。底部時間軸 DOM 在 `edit.py` 的 `panels` refreshable 之外，這裡不呼叫
+  `panels.refresh()`；只有拆段／刪段真的改了「段」結構時，才用傳進來的 `refresh` 走一次，
+  讓時間軸與狀態條跟上。
 - 仍是 TODO 的（樣式 tab 已於 T2-2 接通，見 `edit_style_panel`；素材庫底部的存檔曲目／
   過渡／B30 模版／舊卡）原樣留佔位。
 """
@@ -25,17 +27,6 @@ from nicegui import ui
 from core import clip_edit_ops, paths
 from core.contracts import CoreError, NotReady
 from ui_nicegui import status, widgets
-
-# 只在客戶端跑：把左側 Program 預覽幀的 `_` 換成新時間戳重抓一次，不動 NiceGUI 元素樹。
-PREVIEW_JS = """
-window.chugenRefreshPreview = function () {
-  document.querySelectorAll('img[src*="/api/preview/frame"]').forEach(function (img) {
-    var url = new URL(img.src, location.origin);
-    url.searchParams.set('_', String(Date.now()));
-    img.src = url.toString();
-  });
-};
-"""
 
 # 只放渲染器認得的語法（見 core/text_render.py 的 _parse_inline_markdown）。
 MARK_SNIPPETS = (
@@ -51,7 +42,6 @@ MARK_SNIPPETS = (
 def inspector_card(session, state: dict, item: dict | None, clip_id: str, refresh) -> None:
     """右檢查器：三個 tab 留在原位；只有「评论 & 贴图」「素材库」的貼圖部分接通。"""
     with widgets.card(padding="px-3 py-2"):
-        ui.run_javascript(PREVIEW_JS)
         if item is None or not clip_id:
             ui.label("請先選定或添加片段。").classes("text-xs wb-muted")
             return
@@ -301,7 +291,11 @@ def _as_float(value, default: float) -> float:
 
 
 def _refresh_preview() -> None:
-    """只重抓左側 Program 預覽幀（時間軸 DOM 與元素樹都不動）。"""
+    """重拉當前段的播放器 payload，只換圖層（時間軸 DOM 與元素樹都不動）。
+
+    `chugenRefreshPreview` 由 `web/components/player.js` 定義；它記著目前 (section, idx)，
+    所以這裡不必傳參。播放中的 `<video>` 不會被重載，位置與緩衝都留著。
+    """
     ui.run_javascript("window.chugenRefreshPreview && window.chugenRefreshPreview();")
 
 

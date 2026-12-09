@@ -1,0 +1,138 @@
+/* ③ 剪輯 Program 監視器：單一 16:9 叠加舞台（配合 web/components/player.js）。
+ *
+ * 為什麼要固定 16:9：舞台就是成片畫布的等比縮小版，圖層座標（videoRect／貼圖 0–1）
+ * 只有畫布等比時才對得上。寬度撐滿、高度上限 46vh（不把時間軸擠出視口），
+ * 再補一條 max-width，讓「高度被 46vh 卡住」時寬度跟著收，比例不會歪掉。
+ *
+ * 圖層 z-index：bg 1 → board 2/4（依 clip.boardAbove）→ video 3 → text 5 → overlays 6。
+ */
+.wb-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 46vh;
+  max-width: calc(46vh * 16 / 9);
+  margin: 0 auto;
+  overflow: hidden;
+  background: #000;
+  border-radius: 8px;
+}
+
+.wb-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+}
+
+.wb-cover {
+  object-fit: cover;
+}
+
+.wb-contain {
+  object-fit: contain;
+}
+
+#wb-stage-bg {
+  z-index: 1;
+}
+
+#wb-stage-board {
+  z-index: 2;
+}
+
+#wb-stage-still {
+  z-index: 2;
+}
+
+#wb-stage-text {
+  z-index: 5;
+  pointer-events: none;
+}
+
+/* 貼圖容器常駐（空的時候什麼都不畫），所以覆蓋掉 .wb-layer 的 display:none。 */
+#wb-stage-overlays {
+  display: block;
+  z-index: 6;
+  pointer-events: none;
+}
+
+#wb-player {
+  position: absolute;
+  z-index: 3;
+  display: none;
+  background: #000;
+}
+
+.wb-overlay {
+  position: absolute;
+  height: auto;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.wb-stage-empty {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  color: #9ca3af;
+  font-size: 12px;
+  text-align: center;
+  z-index: 7;
+  pointer-events: none;
+}
+
+/* 底部緊湊控制條：播放／暫停、進度、入出點。高度固定，不隨內容長高。 */
+.wb-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px auto 0;
+  max-width: calc(46vh * 16 / 9);
+  height: 24px;
+}
+
+.wb-controls .wb-play {
+  flex: 0 0 auto;
+  width: 30px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e5e7eb;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.wb-controls .wb-play:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.wb-controls .wb-seek {
+  flex: 1 1 auto;
+  min-width: 80px;
+  height: 4px;
+  accent-color: #60a5fa;
+  cursor: pointer;
+}
+
+.wb-controls .wb-time {
+  flex: 0 0 auto;
+  color: #d1d5db;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wb-controls .wb-range {
+  flex: 0 0 auto;
+  color: #9ca3af;
+  font-size: 11px;
+  white-space: nowrap;
+}

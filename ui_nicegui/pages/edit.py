@@ -7,6 +7,10 @@
 - 拖曳／剪開時間軸 → JS 直接 POST `/api/edit/event`（core 判定＋寫檔），元件就地更新；
 - 選取變化由 0.6 秒輪詢同步到監視器與檢查器（只重畫上半塊，時間軸不動，不會掉掛載）；
 - 改時長／換來源直接呼叫 core 存檔層入口，寫回後只重畫需要的區塊。
+
+Program 監視器是「一個 16:9 叠加舞台」：前端資產 `web/components/player.{css,js}` 經
+`core.frontend_assets.read_asset` 注入，圖層全部照 `/api/player/payload` 既有欄位疊；
+入出點、播放控制、刷新都在 `player.js`，頁面這邊只渲染骨架與下 `load(section, idx)`。
 """
 from __future__ import annotations
 
@@ -18,34 +22,24 @@ from core import clip_edit_ops, frontend_assets
 from ui_nicegui import shell, status, widgets
 from ui_nicegui.pages import edit_panels
 
-PLAYER_JS = r"""
-window.chugenLoadPlayer = async function (section, index) {
-  const video = document.getElementById('wb-player');
-  const still = document.getElementById('wb-still');
-  if (!video || !still) return;
-  try {
-    const resp = await fetch(`/api/player/payload?section=${encodeURIComponent(section)}&index=${index}`);
-    if (!resp.ok) return;
-    const payload = await resp.json();
-    const clip = (payload.clips || [])[payload.current];
-    if (!clip) return;
-    if (clip.src) {
-      still.style.display = 'none'; video.style.display = 'block';
-      if (video.dataset.src !== clip.src) {
-        video.dataset.src = clip.src; video.src = clip.src;
-        video.onloadedmetadata = () => { try { video.currentTime = Number(clip.in || 0); } catch (e) {} };
-      }
-      video.play().catch(() => {});
-    } else if (clip.still) {
-      video.style.display = 'none'; still.style.display = 'block'; still.src = clip.still;
-    }
-  } catch (err) { console.warn('[player]', err); }
-};
-
+TIMELINE_JS = r"""
 window.chugenUpdateTimeline = async function (payload) {
   if (window.chugenTimeline && payload) window.chugenTimeline.update(payload);
 };
 """
+
+
+def _install_assets() -> None:
+    """注入前端資產（CSS＋JS），必須在 `panels()` 之前呼叫。
+
+    監視器在 `panels()` 建構時就會 fire-and-forget 叫 `window.chugenPlayer.load(...)`；
+    NiceGUI 的下行訊息有順序，資產先送才不會出現「函式還沒定義就呼叫」而整個舞台空白。
+    """
+    for name in ("player.css", "timeline.css"):
+        ui.add_css(frontend_assets.read_asset(name))
+    for name in ("timeline.js", "player.js"):
+        ui.run_javascript(frontend_assets.read_asset(name))
+    ui.run_javascript(TIMELINE_JS)
 
 
 def register(session) -> None:
@@ -54,6 +48,7 @@ def register(session) -> None:
         with shell.frame("③ 剪輯", session=session, active="/edit"):
             state = {"section": "main", "idx": 0, "text_seg": 0, "clips": [],
                      "clips_key": None, "mounted": False}
+            _install_assets()
 
             @ui.refreshable
             async def panels() -> None:
@@ -76,7 +71,7 @@ def register(session) -> None:
             if session.paths():
                 edit_panels.timeline_card(session, state)
                 edit_panels.advanced_card(session)
-                _install_frontend(session, state)
+                _mount_timeline(session, state)
                 ui.timer(0.6, _poll(session, state, panels))
 
 
@@ -90,16 +85,13 @@ async def _load_clips(session, state: dict) -> None:
     state["clips_key"] = key
 
 
-def _install_frontend(session, state: dict) -> None:
-    """注入前端資產並掛載時間軸。
+def _mount_timeline(session, state: dict) -> None:
+    """把目前 payload 掛到 `#nle-host`（時間軸資產已在 `_install_assets` 送過）。
 
     一律 fire-and-forget（不 await）：頁面建構階段客戶端還沒連上，
     `await ui.run_javascript` 會等 1 秒然後丟 TimeoutError。訊息本身有順序，
-    資產先送、掛載後送即可。
+    `timeline_card` 的 `#nle-host` 先建、這條後送，掛得到。
     """
-    ui.add_css(frontend_assets.read_asset("timeline.css"))
-    ui.run_javascript(frontend_assets.read_asset("timeline.js"))
-    ui.run_javascript(PLAYER_JS)
     payload = edit_panels.safe_payload(session)
     if payload is None:
         return

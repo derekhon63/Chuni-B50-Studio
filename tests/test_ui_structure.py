@@ -298,9 +298,13 @@ class FrontendAssetTest(unittest.TestCase):
         from core import frontend_assets
 
         names = set(frontend_assets.list_assets())
-        self.assertIn("timeline.js", names)
-        self.assertIn("timeline.css", names)
+        for expected in ("timeline.js", "timeline.css", "player.js", "player.css"):
+            self.assertIn(expected, names)
         self.assertIn("chugenTimeline", frontend_assets.read_asset("timeline.js"))
+        # Program 監視器的單一 16:9 叠加舞台：入口函式與入出點夾制都要在資產裡。
+        player_js = frontend_assets.read_asset("player.js")
+        self.assertIn("chugenPlayer", player_js)
+        self.assertIn("chugenRefreshPreview", player_js)
 
     def test_asset_name_cannot_escape_directory(self):
         from core import frontend_assets

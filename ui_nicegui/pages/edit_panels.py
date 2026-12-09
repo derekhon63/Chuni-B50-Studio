@@ -17,7 +17,6 @@ from __future__ import annotations
 import inspect
 import json
 import os
-import time
 
 from nicegui import ui
 
@@ -28,6 +27,27 @@ from ui_nicegui.pages import edit_inspector
 
 SECTIONS = {"main": "主軌", "intro": "片頭", "ending": "片尾"}
 QUICK_DURATIONS = (8, 10, 12, 15)
+
+# 單一 16:9 叠加舞台＋底部緊湊控制條的骨架（樣式在 web/components/player.css，
+# 疊圖層與入出點邏輯在 web/components/player.js）。id 是兩支資產的契約，改名要同時改。
+PLAYER_STAGE_HTML = """
+<div id="wb-stage" class="wb-stage">
+  <img id="wb-stage-bg" class="wb-layer wb-cover" alt="" />
+  <img id="wb-stage-board" class="wb-layer wb-cover" alt="" />
+  <video id="wb-player" preload="metadata" playsinline></video>
+  <img id="wb-stage-still" class="wb-layer wb-contain" alt="" />
+  <img id="wb-stage-text" class="wb-layer wb-contain" alt="" />
+  <div id="wb-stage-overlays" class="wb-layer"></div>
+  <div id="wb-stage-empty" class="wb-stage-empty">這一段沒有可顯示的畫面（回 ② 準備換源）</div>
+</div>
+<div class="wb-controls">
+  <button id="wb-play" class="wb-play" type="button" aria-label="播放" title="播放">▶</button>
+  <input id="wb-seek" class="wb-seek" type="range" min="0" max="1000" step="1" value="0"
+         aria-label="播放進度" />
+  <span id="wb-time" class="wb-time">0.0 / 0.0s</span>
+  <span id="wb-range" class="wb-range">入 — ｜ 出 —</span>
+</div>
+"""
 
 
 # ---------------------------------------------------------------- 頂部狀態條
@@ -106,7 +126,7 @@ async def monitor_card(session, state: dict, refresh) -> None:
             src = ui.tab("Source：原素材")
         with ui.tab_panels(tabs, value=prog).classes("w-full"):
             with ui.tab_panel(prog):
-                await _player_tab(session, state, item, clip_id)
+                _player_tab(session, state)
             with ui.tab_panel(src):
                 _source_tab(session, item)
 
@@ -156,15 +176,18 @@ def _open_video_dir(item: dict):
     return on_open
 
 
-async def _player_tab(session, state: dict, item: dict, clip_id: str) -> None:
-    ui.image(f"/api/preview/frame?section={state['section']}&index={state['idx']}"
-             f"&max_w=880&_={time.time():.3f}").classes("w-full rounded").style(
-        "max-height:32vh;object-fit:contain")
-    ui.html('<video id="wb-player" controls preload="metadata" '
-            'style="width:100%;display:none;background:#000;border-radius:8px"></video>'
-            '<img id="wb-still" alt="片段畫面" style="width:100%;display:none;'
-            'border-radius:8px" />')
-    ui.run_javascript(f"window.chugenLoadPlayer({json.dumps(state['section'])}, {state['idx']});")
+def _player_tab(session, state: dict) -> None:
+    """一個 16:9 叠加舞台：圖層由 `player.js` 按 `/api/player/payload` 疊，不畫服務端靜態圖。
+
+    先前這裡同時放了 `/api/preview/frame` 的靜態合成圖與裸 `<video>`，兩塊畫面上下疊，
+    影片一跑就頂出畫布、把底部時間軸擠出視口；靜態圖本身也停在入點那一幀，跟播放對不上。
+    現在只留舞台＋控制條，`chugenPlayer.load` 依 payload 的 kind 決定怎麼疊。
+    """
+    stage = ui.html(PLAYER_STAGE_HTML)
+    stage.style("display:block;width:100%")
+    ui.run_javascript(
+        "window.chugenPlayer && window.chugenPlayer.load(%s, %d);"
+        % (json.dumps(state["section"]), int(state["idx"])))
 
 
 def _source_tab(session, item: dict) -> None:
