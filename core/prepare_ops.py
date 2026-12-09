@@ -12,14 +12,52 @@
 from __future__ import annotations
 
 import os
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from core import card_jobs, data_utils, fetch_settings, prepare_jobs, save_state
 from core.contracts import CoreError, NotReady
 from core.paths import read_global_config
 
 KINDS = ("cards", "videos")
+# 「這一首要重跑」的狀態（`save_state.derive` 的逐首 status，以及 manifest 逐首記錄的
+# card/video 值）。刻意不含 `ok`／`skipped`／`no_source`：
+# ok 已完成、skipped 是快取命中、no_source 是「還沒指定來源」——重跑抓片也救不回來，
+# 把它算成失敗只會讓「只重跑失敗項」永遠有事做。
+FAILED_STATUSES = ("failed", "unconfirmed", "missing", "stale")
 ProgressCb = Callable[[str, int, int, str, str, str], None]
+
+
+def _status_field(kind: str) -> str:
+    """manifest 的逐首記錄用單數鍵（`card`／`video`），derive 的逐首 map 用複數鍵。"""
+    if kind not in KINDS:
+        raise CoreError("invalid_kind", f"kind 必須是 {'／'.join(KINDS)} 之一（收到 {kind!r}）")
+    return "card" if kind == "cards" else "video"
+
+
+def failed_keys(save_paths: dict, kind: str) -> list:
+    """這份存檔裡「kind 這一類沒做完」的 clip_id 清單（唯讀，不寫任何檔案）。
+
+    `kind ∈ {"cards", "videos"}`，非法值一律 `CoreError`（不靜默回空清單——空清單的意思是
+    「都做完了」，跟「你傳錯參數」是兩件完全不同的事）。
+
+    判據兩路合併，缺一不可：
+    - `save_state.derive()` 的逐首 `status`：以磁碟事實為準（缺檔＝missing、比來源舊＝stale），
+      這是「現在到底有沒有可用產物」的唯一真源；
+    - `save_manifest.json` 逐首記錄的 `card`／`video`：上次跑完逐首回報的 `failed`／
+      `unconfirmed`。這類狀態 derive 看不出來（失敗的卡片畫不出 PNG，derive 只會說 missing），
+      但失敗原因留著才有意義，所以也要納入。
+    """
+    field = _status_field(kind)
+    state = save_state.derive(save_paths)
+    statuses = state.get(kind) or {}
+    recorded = (state.get("manifest") or {}).get("songs") or {}
+    failed = []
+    for key, item in statuses.items():
+        status = str((item or {}).get("status") or "")
+        logged = str((recorded.get(str(key)) or {}).get(field) or "")
+        if status in FAILED_STATUSES or logged in FAILED_STATUSES:
+            failed.append(str(key))
+    return failed
 
 
 def load_songs(save_paths: dict) -> list:
@@ -43,6 +81,55 @@ def _targets(songs: list, limit: Optional[int]) -> list:
     if limit < 1:
         raise CoreError("invalid_limit", f"--limit 必須 >= 1（收到 {limit}）")
     return songs[:limit]
+
+
+def _targets_for(songs: list, keys) -> tuple:
+    """按 keys 挑曲目：回 `(命中的曲目, 沒對上任何曲目的 key)`。
+
+    比對口徑與 `save_state.song_key` 完全一致（有 `clip_id` 就認 `clip_id`，否則
+    `{id}-{level_index}`）——`failed_keys` 給的就是這個鍵，兩邊不能各用一套。
+    曲目順序一律照存檔順序，keys 的順序不影響產出順序。
+    """
+    index = {}
+    for position, song in enumerate(songs or []):
+        index.setdefault(save_state.song_key(song, position), song)
+    if isinstance(keys, str):
+        keys = [keys]
+    wanted, seen = [], set()
+    for key in keys or []:
+        text = str(key or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            wanted.append(text)
+    # 命中項一律按存檔順序輸出：卡片／抓片的下載節奏與 cli 既有的「照 B50 名次跑」一致，
+    # 不會因為 UI 勾選的順序而變。
+    hits = [index[key] for key in index if key in seen]
+    unmatched = [key for key in wanted if key not in index]
+    return hits, unmatched
+
+
+def _empty_summary(kind: str, keys, unmatched: list) -> dict:
+    """`keys=[]`／`keys` 一個都對不上時的回傳：`total=0`，絕不退回跑全量。"""
+    return {
+        "kind": kind, "total": 0,
+        "counts": {"ok": 0, "skipped": 0, "failed": 0},
+        "failed": [], "keys": [str(k) for k in (keys or [])],
+        "unmatched": list(unmatched or []),
+        "reason": "keys_empty" if not list(keys or []) else "keys_unmatched",
+    }
+
+
+def _select_targets(songs: list, *, kind: str, keys, limit: Optional[int]) -> tuple:
+    """回 `(targets, empty_summary)`。`keys is None` 時第二項一律是 None（舊行為不變）。"""
+    if keys is None:
+        return _targets(songs, limit), None
+    if isinstance(keys, str):      # 單一字串不是字元序列，別把 "Best_1" 拆成 6 個 key
+        keys = [keys]
+    matched, unmatched = _targets_for(songs, keys)
+    # limit 在 keys 之後才裁切：`--limit 3 --keys ...` 的意思是「前 3 首命中的」，
+    # 而不是「前 3 首裡剛好命中的」——後者會讓 --limit 把要修的曲目整批切掉。
+    targets = _targets(matched, limit)
+    return targets, (None if targets else _empty_summary(kind, keys, unmatched))
 
 
 def _make_progress(save_paths: dict, kind: str, on_progress: Optional[ProgressCb]):
@@ -99,10 +186,18 @@ def plan(save_paths: dict, *, force: bool = False, limit: Optional[int] = None) 
 
 
 def run_cards(save_paths: dict, *, force: bool = False, limit: Optional[int] = None,
+              keys: Optional[Sequence[str]] = None,
               on_progress: Optional[ProgressCb] = None) -> dict:
-    """生成成績板卡片；中斷後重跑只補缺的（`card_jobs` 自己判快取）。"""
+    """生成成績板卡片；中斷後重跑只補缺的（`card_jobs` 自己判快取）。
+
+    `keys`：只跑這幾首（`save_state.song_key` 口徑＝`clip_id`／`id-level_index`）。
+    - `None`（預設）：行為與舊版完全相同（全部曲目，仍受 `limit` 裁切）。
+    - `[]` 或全部對不上：直接回 `total=0` 的空摘要，**不會**退回跑全量。
+    """
     songs = load_songs(save_paths)
-    targets = _targets(songs, limit)
+    targets, empty = _select_targets(songs, kind="cards", keys=keys, limit=limit)
+    if empty is not None:
+        return empty
     save_state.begin_run(save_paths, "cards", total=len(targets))
     try:
         results = card_jobs.run_card_jobs(
@@ -121,11 +216,18 @@ def run_cards(save_paths: dict, *, force: bool = False, limit: Optional[int] = N
 
 
 def run_videos(save_paths: dict, *, limit: Optional[int] = None,
+               keys: Optional[Sequence[str]] = None,
                on_progress: Optional[ProgressCb] = None,
                downloader=None, settings: Optional[dict] = None) -> dict:
-    """逐首補素材。`downloader`／`settings` 可注入（測試與 UI 共用同一個下載器實例）。"""
+    """逐首補素材。`downloader`／`settings` 可注入（測試與 UI 共用同一個下載器實例）。
+
+    `keys` 語義同 `run_cards`：`None`＝全部（舊行為不變）；`[]`／全部對不上＝空摘要，
+    連下載器都不初始化（不為 0 首要處理的曲目去探測下載器）。
+    """
     songs = load_songs(save_paths)
-    targets = _targets(songs, limit)
+    targets, empty = _select_targets(songs, kind="videos", keys=keys, limit=limit)
+    if empty is not None:
+        return empty
     if settings is None:
         settings = fetch_settings.settings_from_config(read_global_config())
     if downloader is None:
@@ -155,4 +257,5 @@ def prepare_all(save_paths: dict, *, force: bool = False, limit: Optional[int] =
     return {"cards": cards, "videos": videos}
 
 
-__all__ = ["KINDS", "load_songs", "plan", "run_cards", "run_videos", "prepare_all"]
+__all__ = ["KINDS", "FAILED_STATUSES", "failed_keys", "load_songs", "plan", "run_cards",
+           "run_videos", "prepare_all"]

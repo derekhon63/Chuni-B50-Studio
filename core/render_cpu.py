@@ -1458,7 +1458,8 @@ def render_all_video_clips(
     style_config: dict,
     force_render: bool = False,
     bake_fades: bool = True,
-    progress=None
+    progress=None,
+    only_names: Optional[set[str]] = None
 ):
     """
     生成所有视频片段并保存到最终片段目录。
@@ -1477,6 +1478,13 @@ def render_all_video_clips(
         bake_fades: 是否在片段内烘焙淡入淡出。默认 True（CPU 直拼路径用）；
             传入 False 时片段不烘焙转场，由拼接阶段的 xfade 统一处理
             （与 quad 路径保持一致，回退与 GPU 片段混用时过渡风格统一）。
+        only_names: 只渲染这些输出文件名（`{位置}_{id}.mp4`）。**这是过滤 `to_render`
+            的唯一入口**：`resources` 与 `ordered` 永远是完整的，所以片段编号
+            （`{位置}_{id}.mp4`）与背景起播秒数偏移（`_sig_bg` 的累计口径）不会因为
+            少渲几段而错位。None（默认）＝不限制。未渲染的段走"复用"分支，
+            已有指纹记录原样保留，不会被清掉或改记成别人的。
+            绝不在这里切片 `resources`／`video_config`：切了 main 会误报缺段、
+            编号会整体前移，拼出来的成片顺序就是错的。
     """
     from core.variables import bgclips_path
     
@@ -1529,6 +1537,25 @@ def render_all_video_clips(
               "若成片出现尺寸/画质不一致或混入旧内容，勾选「覆盖已存在的视频」重渲一次即可建立指纹。")
     
     print(f"需要渲染 {len(to_render)} 个新片段，跳过 {len(existing)} 个已存在片段")
+
+    # 局部渲染：**在编号与指纹都算完之后**才把 to_render 收窄到指定文件名。
+    # 上面那段永远是完整 ordered，所以这里的过滤不会动到文件名编号与 bg 累计偏移。
+    # 这里用对象身份（id）反查名字：to_render 里的 dict 就是 resources 里的同一个对象；
+    # 对不上再退回等值比较（调用方手工组装的 resources 可能共用同一个 dict）。
+    if only_names is not None:
+        wanted = {str(name) for name in only_names}
+        name_by_id = {id(config): clip_name(p, config) for p, config in ordered}
+        selected = []
+        for config in to_render:
+            name = name_by_id.get(id(config))
+            if name is None:
+                name = next((clip_name(p, cfg) for p, cfg in ordered if cfg == config), None)
+            if name in wanted:
+                selected.append(config)
+        skipped = len(to_render) - len(selected)
+        to_render = selected
+        print(f"[SegmentUtils] 只渲染指定片段：本次 {len(to_render)} 段，跳过 {skipped} 段"
+              f"（编号与背景起点仍按完整顺序计算，未渲染段的指纹记录保持不变）")
     
     # 如果底板视频不存在则生成一份新的
     if not os.path.exists(resolve_app_path(f"{bgclips_path}/black_bg.mp4")):

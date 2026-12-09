@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import os
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 from core import paths as core_paths
 from core import preview, save_state
@@ -245,6 +245,41 @@ def _positions_for(configs, ordered: list) -> list:
     return sorted(positions)
 
 
+def _names_for_keys(ordered: list, keys) -> tuple:
+    """把呼叫端給的 keys 對到 `plan()["items"]` 的 `name`（`{位置}_{id}.mp4`）。
+
+    支援三種寫法（同一段可能同時被不同寫法命中，去重後只算一次）：
+    - 檔名本身：`"3_101.mp4"`（＝ `plan()["items"][i]["name"]`，UI 勾選用的就是這個）
+    - 去掉附檔名：`"3_101"`
+    - 段自己的識別值：`config["id"]`（如 `101`／`"intro_1"`）或 `config["clip_id"]`（如 `"Best_1"`）
+
+    回 `(命中的 name 集合, 沒有任何段落命中的 key 清單)`。段內索引（`config["index"]`）刻意
+    不參與比對：它與檔名前綴不是同一個東西，混用會把名字對到別段上。
+    """
+    if isinstance(keys, str):
+        keys = [keys]
+    wanted, seen = [], set()
+    for key in keys or []:
+        text = str(key or "").strip()
+        if text and text not in seen:
+            seen.add(text)
+            wanted.append(text)
+    names, used = set(), set()
+    for item in ordered or []:
+        name = str(item.get("name") or "")
+        config = item.get("config") or {}
+        aliases = {name, name[:-4] if name.endswith(".mp4") else name}
+        for field in ("id", "clip_id"):
+            value = config.get(field)
+            if value not in (None, ""):
+                aliases.add(str(value))
+        hit = aliases & seen
+        if hit:
+            names.add(name)
+            used |= hit
+    return names, [key for key in wanted if key not in used]
+
+
 def _inspect(save_paths: dict, *, force: bool = False, threads: int = 4) -> dict:
     """唯讀：這批要渲哪些段、能不能沿用，以及渲染／拼接要用的參數。
 
@@ -457,7 +492,8 @@ def _render_progress(paths: dict, total_targets: int, on_progress: Optional[Prog
 
 
 def _render_cpu_clips(info: dict, targets: list, *, limit: Optional[int],
-                      on_progress: Optional[ProgressCb]):
+                      on_progress: Optional[ProgressCb],
+                      only_names: Optional[set] = None):
     """走 CPU 路（`render_all_video_clips`）。回 `(後端名, failed)`。
 
     `limit` 的實作刻意不是「切 resources」：`render_all_video_clips` 有兩個硬前提——
@@ -466,6 +502,9 @@ def _render_cpu_clips(info: dict, targets: list, *, limit: Optional[int],
     所以改用渲染器自己的取消檢查點：第 `limit` 段「該渲的時候」cancel，最後那段不會
     產出，下一圈 `_render_checkpoint()` 收尾整場——剛好渲到前 `limit` 段，已渲好的
     段與指紋照樣落盤。
+
+    `only_names` 同理不切 resources：交給渲染器在算完完整編號與指紋之後過濾 `to_render`
+    （見 `core.render_cpu.render_all_video_clips` 的暗雷說明）。
     """
     from core.render_cpu import render_all_video_clips
 
@@ -489,11 +528,14 @@ def _render_cpu_clips(info: dict, targets: list, *, limit: Optional[int],
         if job is not None and int(done or 0) >= int(limit or 0):
             job.cancel()
 
+    # 只有真的要限制時才帶這個參數：舊呼叫點／測試替身（fake renderer）的簽名沒有它，
+    # 傳 None 進去的等價寫法是錯的（TypeError 會把一場好好的渲染變成一條 traceback）。
+    extra = {} if only_names is None else {"only_names": set(only_names)}
     try:
         failed = render_all_video_clips(
             info["video_config"], info["clips_dir"], info["trans_param"],
             info["encoder_param"], info["style"], force_render=info["force"],
-            bake_fades=(info["mode"] == "bake"), progress=_progress,
+            bake_fades=(info["mode"] == "bake"), progress=_progress, **extra,
         ) or []
     finally:
         if clear_active_job is not None:
@@ -526,7 +568,8 @@ def _verify_targets(clips_dir: str, targets: list, failures: list) -> tuple[int,
 
 
 def render_clips(save_paths: dict, *, force: bool = False, limit: Optional[int] = None,
-                 threads: int = 4, on_progress: Optional[ProgressCb] = None) -> dict:
+                 threads: int = 4, keys: Optional[Sequence[str]] = None,
+                 on_progress: Optional[ProgressCb] = None) -> dict:
     """逐段渲染（CPU，`render_all_video_clips`）；進度寫 manifest 的 run。
 
     - `force`：忽略既有片段，全部重渲（`render_all_video_clips` 的 force_render）
@@ -535,8 +578,15 @@ def render_clips(save_paths: dict, *, force: bool = False, limit: Optional[int] 
       `--limit` 是冒煙／試渲用途：這次不渲的那些段不會進指紋清單，正式出片要再跑一次全量。
     - `threads`：只影響「片段新鮮度檢查」的並行度；逐段編碼本身是序列的
       （`render_all_video_clips` 內部固定 max_workers=4）。
+    - `keys`：只渲這幾段。接受 `plan()["items"]` 的 `name`（`3_101.mp4`）、去附檔名的
+      `3_101`，或段自己的 `id`／`clip_id`。`None`（預設）＝與舊版完全相同。
+      一個都對不上時**拋 `CoreError`**（不靜默回「沒有片段需要渲」——那會被誤讀成
+      「都渲好了」）；部分對不上時照渲命中的段，沒對上的原樣列在 `unmatched`。
+      選中的段若都已是最新（`force=False`），回 `total=0` 的空結果並在 `unmatched`／
+      `skipped_fresh` 說明，不會偷偷擴大成全量。
 
     回 `{"total","ok","failed","failed_items","backend","clips_dir","mode"}`，
+    另附 `requested`（keys 命中的段數）與 `unmatched`（沒有命中的 key）。
     失敗一律回在 `failed_items`，不吞掉。`backend` 固定是 `cpu`：GPU 路徑已於
     2026-12-09 移除，欄位留著是為了不改呼叫方的輸出契約。
     """
@@ -554,11 +604,32 @@ def render_clips(save_paths: dict, *, force: bool = False, limit: Optional[int] 
     clips_dir = info["clips_dir"]
     os.makedirs(clips_dir, exist_ok=True)
     pending = info["pending"]
+    only_names, unmatched = None, []
+    if keys is not None:
+        requested_keys = [keys] if isinstance(keys, str) else list(keys or [])
+        only_names, unmatched = _names_for_keys(info["ordered"], requested_keys)
+        if not only_names:
+            raise CoreError(
+                "export_keys_not_found",
+                "指定的片段在這份剪輯配置裡找不到："
+                + "、".join(str(k) for k in requested_keys[:6])
+                + "（可用 plan()[\"items\"] 的 name，例如 "
+                + (info["ordered"][0]["name"] if info["ordered"] else "0_intro_1.mp4") + "）")
+        if unmatched:
+            print(f"[export_ops] {len(unmatched)} 個 key 對不上任何片段（已跳過）："
+                  + "、".join(str(k) for k in unmatched[:6]))
+        pending = [item for item in pending if item["name"] in only_names]
     targets = pending if limit is None else pending[:limit]
+    requested = len(only_names) if only_names is not None else 0
     if not targets:
-        _notify(on_progress, "render", 0, 0, "沒有片段需要渲染")
+        message = "沒有片段需要渲染"
+        if only_names is not None:
+            message = f"選中的 {requested} 段都已是最新（沒有需要重渲的段），本次不渲染任何片段"
+        _notify(on_progress, "render", 0, 0, message)
         return {"total": 0, "ok": 0, "failed": 0, "failed_items": [],
-                "backend": "none", "clips_dir": clips_dir, "mode": info["mode"]}
+                "backend": "none", "clips_dir": clips_dir, "mode": info["mode"],
+                "requested": requested, "unmatched": unmatched,
+                "skipped_fresh": requested if only_names is not None else 0}
     if limit is not None:
         print(f"[export_ops] 指定了 --limit {limit}：本場只渲前 {limit} 個待渲片段")
 
@@ -568,7 +639,8 @@ def render_clips(save_paths: dict, *, force: bool = False, limit: Optional[int] 
     backend, failures = "cpu", []
     try:
         backend, failures = _render_cpu_clips(info, targets, limit=limit,
-                                              on_progress=on_progress)
+                                              on_progress=on_progress,
+                                              only_names=only_names)
     except RenderCancelled as exc:
         if limit is None:
             save_state.end_run(paths, summary={"kind": RENDER_KIND, "step": "render",
@@ -593,7 +665,8 @@ def render_clips(save_paths: dict, *, force: bool = False, limit: Optional[int] 
             f"渲染完成 {ok}/{len(targets)}（{backend}）")
     return {"total": len(targets), "ok": ok, "failed": len(failed_items),
             "failed_items": failed_items, "backend": backend,
-            "clips_dir": clips_dir, "mode": info["mode"]}
+            "clips_dir": clips_dir, "mode": info["mode"],
+            "requested": requested, "unmatched": unmatched}
 
 
 # ============================================================================

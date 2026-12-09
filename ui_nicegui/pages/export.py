@@ -41,7 +41,7 @@ def register(session) -> None:
                     plan = loaded["result"] or {}
                     state["plan"] = plan
                 _plan_card(plan)
-                _items_block(state, plan, plan_block)
+                _items_block(session, state, plan, plan_block, result_block)
 
             @ui.refreshable
             def result_block() -> None:
@@ -91,10 +91,9 @@ def _plan_card(plan: dict) -> None:
         widgets.todo_placeholder(
             "改畫面參數（亮度／比例／碼率／編碼器／過渡）",
             "core 只有 export_ops.plan 的讀取，缺寫回渲染參數的入口")
-        widgets.todo_placeholder("覆蓋已存在／只渲染片段", "core 缺對應開關，render_clips 只吃 force／limit")
 
 
-def _items_block(state: dict, plan: dict, refresher) -> None:
+def _items_block(session, state: dict, plan: dict, refresher, result_block) -> None:
     items = list(plan.get("items") or [])
     with widgets.card():
         with ui.row().classes("items-center gap-2 flex-wrap"):
@@ -105,13 +104,32 @@ def _items_block(state: dict, plan: dict, refresher) -> None:
                              _filter_picker(state, name, refresher))
             ui.label(f"顯示 {len(_filtered(state, plan))}／{len(items)}").classes(
                 "text-xs wb-muted")
-        ui.table(columns=[
+        table = ui.table(columns=[
             {"name": "name", "label": "片段", "field": "name", "align": "left"},
             {"name": "section", "label": "段落", "field": "section", "align": "left"},
             {"name": "duration", "label": "時長", "field": "duration", "align": "right"},
             {"name": "status", "label": "狀態", "field": "status", "align": "left"},
-        ], rows=_filtered(state, plan), row_key="name", pagination=12).props(
-            "dense flat").classes("w-full")
+        ], rows=_filtered(state, plan), row_key="name", selection="multiple",
+            pagination=12).props("dense flat").classes("w-full")
+        with ui.row().classes("items-center gap-2 flex-wrap"):
+            force_selected = ui.switch("覆蓋已存在的選中片段", value=False)
+            ui.button("渲染選中片段",
+                      on_click=_render_selected(session, state, table, force_selected,
+                                                refresher, result_block)).props("outline")
+            widgets.note("在上面勾選要（重）渲的段落，可多選；只渲勾中的，編號與背景起點照完整順序。")
+
+
+def _render_selected(session, state: dict, table, force_switch, refresher, result_block):
+    """「渲染選中片段」：把勾選列的 name 清單交給 `render_clips(keys=...)`。"""
+    async def on_render_selected() -> None:
+        names = [str((row or {}).get("name") or "") for row in (table.selected or [])]
+        names = [name for name in names if name]
+        if not names:
+            ui.notify("先在表裡勾選要渲染的片段", type="warning")
+            return
+        await _run(session, state, f"渲染選中 {len(names)} 段", export_ops.render_clips,
+                   refresher, result_block, force=bool(force_switch.value), keys=names)
+    return on_render_selected
 
 
 def _filtered(state: dict, plan: dict | None = None) -> list:

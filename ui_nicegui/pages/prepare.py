@@ -20,6 +20,12 @@ from ui_nicegui import shell, status, widgets
 from ui_nicegui.pages import prepare_sources
 
 FILTERS = ("全部", "缺卡片", "缺影片", "無來源", "已就緒")
+# 「只重跑失敗項」的兩段（順序同產出流程：卡片先、素材後，素材判定看卡片結果）。
+# `force=False` 是刻意的：卡片沒產出才會被判失敗，不需要用它去覆蓋已畫好的。
+_RERUN_STEPS = (
+    ("cards", "重跑失敗卡片", prepare_ops.run_cards, {"force": False}),
+    ("videos", "重跑失敗素材", prepare_ops.run_videos, {}),
+)
 
 
 def register(session) -> None:
@@ -156,13 +162,58 @@ def _produce_card(session, state: dict, body) -> None:
             await _run_prepare(session, "下載譜面影片", prepare_ops.run_videos,
                                body=body, plan_block=plan_block)
 
+        async def on_failed() -> None:
+            await _rerun_failed(session, body=body, plan_block=plan_block)
+
         with ui.row().classes("items-center gap-2 flex-wrap"):
             ui.button("一鍵產出（續跑）", on_click=on_all).props(
                 "unelevated color=primary")
             ui.button("只生成卡片", on_click=on_cards).props("outline")
             ui.button("只下載影片", on_click=on_videos).props("outline")
-            widgets.todo_placeholder("只重跑失敗項", "core 缺「只重跑上次失敗」入口")
+            ui.button("只重跑失敗項", on_click=on_failed).props("outline")
         widgets.note("按每首現況補：缺卡片就畫、有配源沒下載就抓、已快取就跳過。")
+
+
+def _failed_keys(paths: dict) -> dict:
+    """一次讀出兩類失敗項（core 只讀入口；UI 不做 I/O）。"""
+    return {"cards": prepare_ops.failed_keys(paths, "cards"),
+            "videos": prepare_ops.failed_keys(paths, "videos")}
+
+
+async def _rerun_failed(session, *, body, plan_block) -> None:
+    """只重跑上次失敗的曲目：先讀失敗清單，空就提示，有就分兩類傳 `keys=` 重跑。
+
+    兩類分開跑（卡片／素材是不同的產出與下載器），任何一類沒有失敗項就整段跳過，
+    絕不把 `keys=[]` 傳下去（core 對空集合回 total=0，不會誤跑全量）。
+    """
+    paths = session.paths()
+    if not paths:
+        ui.notify("尚未選擇存檔", type="warning")
+        return
+    scan = await widgets.run_task(session, "檢查失敗項", _failed_keys, dict(paths))
+    if not scan["ok"]:
+        return
+    found = scan["result"] or {}
+    if not (found.get("cards") or found.get("videos")):
+        widgets.notify_safe("目前沒有失敗項", type="info")
+        return
+    for kind, label, fn, extra in _RERUN_STEPS:
+        keys = list(found.get(kind) or [])
+        if not keys:
+            continue
+        done = await widgets.run_task(session, label, fn, dict(paths), keys=keys, **extra)
+        if not widgets.ui_alive():
+            return
+        if done["ok"]:
+            payload = done["result"] or {}
+            counts = payload.get("counts") or {}
+            session.log(f"{label}：ok {counts.get('ok', 0)}／{payload.get('total', 0)}", "ok")
+            widgets.notify_safe(f"{label}完成（{len(keys)} 首）", type="positive")
+    status.forget(session)
+    if not widgets.ui_alive():
+        return
+    plan_block.refresh()
+    await body.refresh()
 
 
 async def _run_prepare(session, label: str, fn, *, force=None, body, plan_block) -> None:

@@ -556,6 +556,277 @@ class ExportAllTest(_EnvMixin, unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# render_clips(keys=...)：只渲染選中片段
+# ---------------------------------------------------------------------------
+
+
+def _fake_keyed_renderer(record=None, fail_ids=()):
+    """假的 render_all_video_clips：接受 only_names，只寫出被選中的段。
+
+    與真渲染器的契約一致：`resources` 永遠是完整的，被過濾掉的只是「這次不寫檔」。
+    """
+
+    def fake(resources, final_clips_dir, trans_param, encoder_param, style_config,
+             force_render=False, bake_fades=True, progress=None, only_names=None):
+        pairs = _clip_pairs(resources)
+        if record is not None:
+            record.append({"only_names": None if only_names is None else set(only_names),
+                           "force": force_render,
+                           "clips": [name for name, _ in pairs]})
+        wanted = None if only_names is None else {str(name) for name in only_names}
+        failed = []
+        for index, (name, config) in enumerate(pairs):
+            if wanted is not None and name not in wanted:
+                continue
+            if progress is not None:
+                progress(index, len(pairs), name)
+            if config.get("id") in fail_ids:
+                failed.append(name[:-4])
+                continue
+            _write_clip(final_clips_dir, name)
+        return failed
+
+    return fake
+
+
+class RenderClipsKeysTest(_EnvMixin, unittest.TestCase):
+    def test_keys_none_keeps_old_behaviour(self):
+        paths, config, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.env()
+        record = []
+        with mock.patch("core.render_cpu.render_all_video_clips",
+                        _fake_keyed_renderer(record=record)):
+            result = export_ops.render_clips(paths)
+        self.assertEqual(result["total"], 4)
+        self.assertEqual(result["ok"], 4)
+        self.assertIsNone(record[0]["only_names"])   # 沒帶 keys 就不該帶這個參數
+        self.assertEqual(result["requested"], 0)
+        self.assertEqual(result["unmatched"], [])
+
+    def test_keys_by_filename_renders_only_that_segment(self):
+        paths, _config, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.env()
+        record = []
+        with mock.patch("core.render_cpu.render_all_video_clips",
+                        _fake_keyed_renderer(record=record)):
+            result = export_ops.render_clips(paths, keys=["1_101.mp4"])
+        self.assertEqual(record[0]["only_names"], {"1_101.mp4"})
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["ok"], 1)
+        self.assertEqual(result["requested"], 1)
+        self.assertEqual(result["unmatched"], [])
+        clips_dir = paths["output_video_dir"]
+        self.assertTrue(os.path.isfile(os.path.join(clips_dir, "1_101.mp4")))
+        for other in ("0_intro_1.mp4", "2_102.mp4", "3_ending_1.mp4"):
+            self.assertFalse(os.path.isfile(os.path.join(clips_dir, other)))
+
+    def test_keys_accept_clip_id_stem_and_section_id(self):
+        """UI 給 name、cli 可能給 clip_id／去附檔名的 name，三者都必須命中同一段。"""
+        # _video_config 的 main 段：id=101→clip_id Best_0、id=102→clip_id Best_1
+        for key, expected in (("Best_1", "2_102.mp4"),        # clip_id
+                              ("2_102", "2_102.mp4"),         # 去附檔名
+                              ("102", "2_102.mp4"),           # 段 id
+                              ("intro_1", "0_intro_1.mp4"),   # 片頭 id
+                              ("ending_1", "3_ending_1.mp4")):  # 片尾 id
+            with self.subTest(key=key):
+                paths, _config, root = _fake_save()
+                self.addCleanup(shutil.rmtree, root, True)
+                self.env()
+                record = []
+                with mock.patch("core.render_cpu.render_all_video_clips",
+                                _fake_keyed_renderer(record=record)):
+                    result = export_ops.render_clips(paths, keys=[key])
+                self.assertEqual(record[0]["only_names"], {expected})
+                self.assertEqual(result["total"], 1)
+
+    def test_empty_keys_is_core_error(self):
+        paths, _config, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.env()
+        with self.assertRaises(CoreError) as ctx:
+            export_ops.render_clips(paths, keys=[])
+        self.assertEqual(ctx.exception.code, "export_keys_not_found")
+
+    def test_unknown_keys_is_core_error_and_renders_nothing(self):
+        paths, _config, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.env()
+        record = []
+        with mock.patch("core.render_cpu.render_all_video_clips",
+                        _fake_keyed_renderer(record=record)):
+            with self.assertRaises(CoreError) as ctx:
+                export_ops.render_clips(paths, keys=["9_999.mp4", "Nope"])
+        self.assertEqual(ctx.exception.code, "export_keys_not_found")
+        self.assertIn("9_999.mp4", ctx.exception.message)
+        self.assertEqual(record, [])
+
+    def test_partially_unknown_keys_render_the_hits_and_report_rest(self):
+        paths, _config, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.env()
+        with mock.patch("core.render_cpu.render_all_video_clips",
+                        _fake_keyed_renderer()):
+            result = export_ops.render_clips(paths, keys=["1_101.mp4", "Nope"])
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(result["ok"], 1)
+        self.assertEqual(result["unmatched"], ["Nope"])
+
+    def test_keys_with_force_passes_force_through(self):
+        paths, _config, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.env()
+        record = []
+        with mock.patch("core.render_cpu.render_all_video_clips",
+                        _fake_keyed_renderer(record=record)):
+            result = export_ops.render_clips(paths, keys=["1_101.mp4"], force=True)
+        self.assertTrue(record[0]["force"])
+        self.assertEqual(result["total"], 1)
+
+    def test_keys_that_are_all_fresh_do_not_expand_to_full_render(self):
+        paths, _config, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.env()
+        record = []
+        with mock.patch("core.render_cpu.clip_is_fresh", return_value=True), \
+                mock.patch("core.render_cpu.render_all_video_clips",
+                           _fake_keyed_renderer(record=record)):
+            result = export_ops.render_clips(paths, keys=["1_101.mp4"])
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["backend"], "none")
+        self.assertEqual(result["skipped_fresh"], 1)
+        self.assertEqual(record, [])      # 沒有偷偷退回全量渲染
+
+
+# ---------------------------------------------------------------------------
+# render_all_video_clips(only_names=...)：暗雷三的回歸測試（真的渲染器）
+# ---------------------------------------------------------------------------
+
+_AUDIO = ("audio.mp4", 0.0)
+
+
+class _RecordingGenerator:
+    """假的片段生成器：只記錄「這一段用什麼檔名、背景從第幾秒起播」，寫一個非零檔案。"""
+
+    records: list = []
+    last_error = ""
+
+    def __init__(self, encoder_param, style_config, timestamp):
+        self.last_error = ""
+
+    def get_audio_source(self, config):
+        return _AUDIO
+
+    def generate(self, config, out_path, fade_duration, gain_db):
+        _RecordingGenerator.records.append({
+            "name": os.path.basename(out_path),
+            "bg_offset": config.get("bg_offset"),
+            "id": config.get("id"),
+        })
+        with open(out_path, "wb") as fh:
+            fh.write(b"fake-clip")
+        return True
+
+
+class OnlyNamesRenderTest(unittest.TestCase):
+    """字幕編號與背景起點都依賴完整 ordered 的累計位置：只渲子集時不許偏移。
+
+    這裡刻意**不**替換 `render_all_video_clips`（那正是被測對象），只換掉真正會叫
+    ffmpeg 的生成器與音訊測量，讓片段檔案由記錄型替身寫出。
+    """
+
+    def setUp(self):
+        from core import render_cpu
+
+        self.render_cpu = render_cpu
+        self.root = tempfile.mkdtemp(prefix="only_names_ut_")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.clips_dir = os.path.join(self.root, "videos")
+        os.makedirs(self.clips_dir, exist_ok=True)
+        self.black_bg = os.path.join(self.root, "black_bg.mp4")
+        with open(self.black_bg, "wb") as fh:
+            fh.write(b"bg")
+        self.config = _video_config()      # intro 2s + main 3s + main 4s + ending 2s
+        self.style = {"themes": "LUMINOUS", "darkness": 0.0,
+                      "position": {"video": {"overlay": [0.5, 0.9], "height": 0.3}}}
+        self.encoder = {"hwaccel": False, "brand": None, "bitrate": 5000,
+                        "resolution": (1920, 1080)}
+        self.trans = {"enabled": False, "duration": 0}
+        _RecordingGenerator.records = []
+
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch("core.ffmpeg.resolve_encoder",
+                                       return_value="libx264"))
+        stack.enter_context(mock.patch("core.render_cpu.resolve_app_path",
+                                       side_effect=lambda path: self.black_bg))
+        stack.enter_context(mock.patch("core.render_cpu.gen_black_video",
+                                       side_effect=AssertionError("不該真的造底板")))
+        stack.enter_context(mock.patch("core.render_cpu.measure_audio_gain_db",
+                                       return_value=0.0))
+        stack.enter_context(mock.patch("core.render_cpu.VideoSegmentGenerator",
+                                       _RecordingGenerator))
+        stack.enter_context(mock.patch("core.render_cpu.InfoSegmentGenerator",
+                                       _RecordingGenerator))
+
+    def _render(self, only_names):
+        return self.render_cpu.render_all_video_clips(
+            self.config, self.clips_dir, self.trans, self.encoder, self.style,
+            force_render=False, bake_fades=True, only_names=only_names)
+
+    def test_full_render_numbering_and_bg_offsets(self):
+        self.assertEqual(self._render(None), [])
+        self.assertEqual(_RecordingGenerator.records, [
+            {"name": "0_intro_1.mp4", "bg_offset": 0.0, "id": "intro_1"},
+            {"name": "1_101.mp4", "bg_offset": 2.0, "id": 101},
+            {"name": "2_102.mp4", "bg_offset": 5.0, "id": 102},
+            {"name": "3_ending_1.mp4", "bg_offset": 9.0, "id": "ending_1"},
+        ])
+
+    def test_subset_keeps_numbering_and_bg_offset(self):
+        """只渲中間那段：檔名仍是 2_102.mp4（不是 0_102.mp4），背景仍從第 5 秒起播。"""
+        self.assertEqual(self._render({"2_102.mp4"}), [])
+        self.assertEqual(_RecordingGenerator.records,
+                         [{"name": "2_102.mp4", "bg_offset": 5.0, "id": 102}])
+        for other in ("0_intro_1.mp4", "1_101.mp4", "3_ending_1.mp4"):
+            self.assertFalse(os.path.isfile(os.path.join(self.clips_dir, other)))
+
+    def test_subset_of_ending_keeps_accumulated_offset(self):
+        self.assertEqual(self._render({"3_ending_1.mp4"}), [])
+        self.assertEqual(_RecordingGenerator.records,
+                         [{"name": "3_ending_1.mp4", "bg_offset": 9.0, "id": "ending_1"}])
+
+    def test_subset_with_force_still_only_renders_selected(self):
+        self.render_cpu.render_all_video_clips(
+            self.config, self.clips_dir, self.trans, self.encoder, self.style,
+            force_render=True, bake_fades=True, only_names={"1_101.mp4"})
+        self.assertEqual(_RecordingGenerator.records,
+                         [{"name": "1_101.mp4", "bg_offset": 2.0, "id": 101}])
+
+    def test_unrendered_segments_keep_their_manifest_signatures(self):
+        """未渲染段的既有指紋記錄不許被清掉或改記成別人的。"""
+        for name in ("0_intro_1.mp4", "1_101.mp4", "3_ending_1.mp4"):
+            _write_clip(self.clips_dir, name)
+        global_sig = self.render_cpu.global_render_signature(
+            self.encoder, self.style, self.trans, bake_fades=True)
+        before = {"0_intro_1.mp4": "sig-intro", "1_101.mp4": "sig-101",
+                  "3_ending_1.mp4": "sig-ending"}
+        self.render_cpu.write_render_manifest(self.clips_dir, global_sig, dict(before))
+
+        self.assertEqual(self._render({"2_102.mp4"}), [])
+
+        manifest = self.render_cpu.read_render_manifest(self.clips_dir)
+        self.assertIsNotNone(manifest)
+        clips = manifest["clips"]
+        for name, sig in before.items():
+            self.assertEqual(clips.get(name), sig)
+        # 真渲的那段記的是本次算出來的指紋，不是 legacy
+        self.assertIn("2_102.mp4", clips)
+        self.assertNotEqual(clips["2_102.mp4"], self.render_cpu.LEGACY_SIGNATURE)
+
+
+# ---------------------------------------------------------------------------
 # 邊界守門：AST 掃 import
 # ---------------------------------------------------------------------------
 

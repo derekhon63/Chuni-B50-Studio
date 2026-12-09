@@ -17,7 +17,7 @@ APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
-from core import card_jobs, prepare_jobs, prepare_ops, save_state  # noqa: E402
+from core import card_jobs, fetch_settings, prepare_jobs, prepare_ops, save_state  # noqa: E402
 from core.contracts import CoreError, NotReady  # noqa: E402
 
 
@@ -168,6 +168,172 @@ class RunVideosTest(unittest.TestCase):
         self.assertEqual(captured["settings"], settings)
         self.assertEqual(result["counts"]["skipped"], 2)
         self.assertEqual(save_state.load_manifest(paths)["last_run"]["kind"], "videos")
+
+
+# ---------------------------------------------------------------------------
+# failed_keys：只讀，且非法 kind 必須擋
+# ---------------------------------------------------------------------------
+
+
+def _write_card(paths, key: str) -> None:
+    """造一張「有效」卡片檔（is_artifact_valid 只要求非零位元組）。"""
+    folder = os.path.join(paths["image_dir"], "background")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, f"{key}.png"), "wb") as fh:
+        fh.write(b"png")
+
+
+def _write_match_config(paths, clip_ids) -> None:
+    """寫抓片索引（b30_config_youtube.json）：有 video_info_match 但沒有實際檔案
+    → derive 判 missing（不是 no_source），也就是「該抓沒抓到」。"""
+    entries = [{"clip_id": clip_id, "id": 1000 + index, "level_index": 3,
+                "video_info_match": {"id": f"vid{index}", "title": "t"}}
+               for index, clip_id in enumerate(clip_ids)]
+    with open(paths["config_yt"], "w", encoding="utf-8") as fh:
+        json.dump(entries, fh, ensure_ascii=False)
+
+
+class FailedKeysTest(unittest.TestCase):
+    def test_invalid_kind_raises_core_error(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        for bad in ("", "card", "video", "songs", None):
+            with self.subTest(kind=bad):
+                with self.assertRaises(CoreError):
+                    prepare_ops.failed_keys(paths, bad)
+
+    def test_missing_cards_are_reported(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.assertEqual(prepare_ops.failed_keys(paths, "cards"), ["Best_1", "New_1"])
+
+    def test_all_cards_ok_is_empty(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        _write_card(paths, "Best_1")
+        _write_card(paths, "New_1")
+        self.assertEqual(prepare_ops.failed_keys(paths, "cards"), [])
+
+    def test_no_source_videos_are_not_failures(self):
+        """沒指定來源是「等著人補來源」，重跑抓片救不回來，不算失敗項。"""
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        self.assertEqual(prepare_ops.failed_keys(paths, "videos"), [])
+
+    def test_missing_videos_are_reported(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        _write_match_config(paths, ["Best_1", "New_1"])
+        self.assertEqual(prepare_ops.failed_keys(paths, "videos"), ["Best_1", "New_1"])
+
+    def test_manifest_recorded_failure_survives_derive(self):
+        """derive 只看磁碟（卡片在＝ok），manifest 記的 failed 才是「上次怎麼失敗的」。"""
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        _write_card(paths, "Best_1")
+        _write_card(paths, "New_1")
+        save_state.record_song_results(
+            paths, {"New_1": {"status": "failed", "reason": "模板壞了"}}, "card")
+        self.assertEqual(prepare_ops.failed_keys(paths, "cards"), ["New_1"])
+
+    def test_failed_keys_is_read_only(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        manifest_file = save_state.manifest_path(paths)
+        before = os.path.exists(manifest_file)
+        prepare_ops.failed_keys(paths, "cards")
+        self.assertEqual(os.path.exists(manifest_file), before)
+
+
+# ---------------------------------------------------------------------------
+# keys：[None]／[]／子集 三種情況
+# ---------------------------------------------------------------------------
+
+
+class RunCardsKeysTest(unittest.TestCase):
+    def _run(self, paths, **kwargs):
+        seen = []
+
+        def fake_run(save_paths, songs, *, force=False, version_columns=None,
+                     threads=8, progress_cb=None):
+            seen.append([s["clip_id"] for s in songs])
+            return [{"key": s["clip_id"], "status": "ok"} for s in songs]
+
+        with mock.patch.object(card_jobs, "run_card_jobs", fake_run):
+            result = prepare_ops.run_cards(paths, **kwargs)
+        return result, seen
+
+    def test_keys_none_runs_everything(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        result, seen = self._run(paths, keys=None)
+        self.assertEqual(seen, [["Best_1", "New_1"]])
+        self.assertEqual(result["total"], 2)
+
+    def test_keys_empty_does_not_fall_back_to_full_run(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        result, seen = self._run(paths, keys=[])
+        self.assertEqual(seen, [])
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["counts"], {"ok": 0, "skipped": 0, "failed": 0})
+        self.assertEqual(result["reason"], "keys_empty")
+        # 沒有真的開跑，就不該在 manifest 留下 run 記錄
+        self.assertFalse(save_state.is_running(paths))
+
+    def test_keys_subset_runs_only_matching_song(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        result, seen = self._run(paths, keys=["New_1"])
+        self.assertEqual(seen, [["New_1"]])
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(save_state.load_manifest(paths)["last_run"]["total"], 1)
+
+    def test_keys_with_limit_caps_matched_not_all(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        result, seen = self._run(paths, keys=["New_1", "Best_1"], limit=1)
+        self.assertEqual(seen, [["Best_1"]])
+        self.assertEqual(result["total"], 1)
+
+    def test_unknown_keys_are_reported_not_run(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        result, seen = self._run(paths, keys=["Nope_1"])
+        self.assertEqual(seen, [])
+        self.assertEqual(result["reason"], "keys_unmatched")
+        self.assertEqual(result["unmatched"], ["Nope_1"])
+
+
+class RunVideosKeysTest(unittest.TestCase):
+    def test_keys_empty_skips_downloader_init(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+
+        def boom(*a, **k):
+            raise AssertionError("0 首要處理時不該初始化下載器")
+
+        with mock.patch.object(fetch_settings, "init_downloader", boom), \
+                mock.patch.object(prepare_jobs, "run_video_jobs", boom):
+            result = prepare_ops.run_videos(paths, keys=[])
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["reason"], "keys_empty")
+
+    def test_keys_subset_runs_only_matching_song(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        seen = []
+
+        def fake_run(save_paths, songs, *, dl_instance, settings, downloads_dir=None,
+                     threads=4, progress_cb=None):
+            seen.append([s["clip_id"] for s in songs])
+            return [{"key": s["clip_id"], "status": "ok"} for s in songs]
+
+        with mock.patch.object(prepare_jobs, "run_video_jobs", fake_run):
+            result = prepare_ops.run_videos(paths, keys=["Best_1"],
+                                            downloader=object(), settings={})
+        self.assertEqual(seen, [["Best_1"]])
+        self.assertEqual(result["total"], 1)
 
 
 if __name__ == "__main__":
