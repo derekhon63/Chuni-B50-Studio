@@ -10,6 +10,8 @@
 - `build_video_config(save_paths, ...)`：成績＋卡片／素材 → `video_configs.json`；
   缺圖／缺影片改成回傳 `warnings`，不再印 UI。
 - `save_from_text(...)`：parse + create +（可選）build 一條龍。
+- `create_save_from_pool(...)`：國服查分器候選池（`data_utils.build_cn_pool` 的回傳）
+  收斂成存檔；去重／排序／截斷的口徑只此一份，UI 與 cli 不再各寫一套。
 
 刻意沒搬（都是 UI／舊 session 的事，見 HANDOFF_20261209_wave1.md 第 3 節）：
 OAuth 授權與查分器取數（水魚／落雪）、`st.session_state` 導頁、`st.toast`／`st.error`、
@@ -68,6 +70,7 @@ __all__ = [
     "create_save",
     "build_video_config",
     "save_from_text",
+    "create_save_from_pool",
 ]
 
 SOURCES = ("csv", "monkey")
@@ -185,6 +188,20 @@ def _coerce_int(value) -> Optional[int]:
         except (TypeError, ValueError):
             return None
         return int(number) if number.is_integer() else None
+
+
+def _coerce_float(value) -> Optional[float]:
+    """把 15 / "15.2" / "16,8543" 收成 float；收不了回 None。
+
+    候選池的單曲 Rating 帶小數（`16.8543`），`_coerce_int` 會把它判成 None，
+    排序與去重就全部退化成 0 —— 另開一個浮點版本，不改變既有整數欄位的口徑。
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(str(value).strip().replace(",", ""))
+    except (TypeError, ValueError):
+        return None
 
 
 def _level_index_from(value, default: Optional[int] = None) -> Optional[int]:
@@ -826,6 +843,113 @@ def save_from_text(username, source, text, *, save_id=None, region="CN", server=
         "save_id": created["save_id"],
         "paths": created["paths"],
         "source": str(source or "").strip().lower(),
+        "record_count": len(records),
+    }
+    if make_config:
+        result["video_config"] = build_video_config(created["paths"])
+    return result
+
+
+# --------------------------------------------------------------------- 候選池建檔
+def _pool_item_to_record(item: dict) -> Optional[B30Record]:
+    """候選池的規範化記錄 → `create_save` 吃的半成品成績；缺曲名／分數回 None。
+
+    欄位只從 `core.filter_utils.CANON_KEYS` 那套底線鍵取（`_id`／`_title`／`_level_index`
+    ／`_score`／`_fc`／`_chain`），那是兩家查分器 join 過曲庫之後的唯一共同形狀；
+    不去讀 provider 原始欄位名，否則水魚與落雪各要一套、遲早漏一邊。
+    """
+    if not isinstance(item, dict):
+        return None
+    title = str(item.get("_title") or "").strip()
+    score = _coerce_int(item.get("_score"))
+    if not title or score is None or score < 0 or score > _SCORE_MAX:
+        return None
+    record: B30Record = {
+        "song_name": title,
+        "level_index": _level_index_from(item.get("_level_index"), default=3) or 3,
+        "score": score,
+        # 池裡的達成狀態已是存檔用的字串（fullcombo／alljustice／None），走同一支收斂器
+        "full_combo": _normalize_combo({"full_combo": item.get("_fc")}),
+        "full_chain": _chain_label({"full_chain": item.get("_chain")}),
+        "play_count": None,  # 兩家候選池都不帶遊玩次數（不是漏抄）
+    }
+    song_id = item.get("_id")
+    if song_id not in (None, ""):
+        record["id"] = song_id
+    return record
+
+
+def _pool_rank(item: dict) -> tuple:
+    """候選池的比大小度量：(單曲 Rating, 分數)，與 `filter_utils.cap_parts` 同一口徑。
+
+    同曲同難度取 Rating 高的那條、截斷也按 Rating 降序；Rating 缺值時才退回分數，
+    兩者都沒有就是 0 —— 這種記錄下一步會被剔掉，不影響排序結果。
+    """
+    rating = _coerce_float(item.get("_rating"))
+    score = _coerce_float(item.get("_score"))
+    return (rating if rating is not None else 0.0, score if score is not None else 0.0)
+
+
+def _pool_records(hits, limit: int) -> list:
+    """命中記錄 → 去重（同曲同難度留高 Rating）→ Rating 降序取前 limit 筆。
+
+    去重鍵用「換出來的記錄」而不是原始池記錄：`id` 缺了會退回曲名，這一步同時就是
+    存檔實際寫下去的身分。同一首曲子的同一難度在完整歷史池裡本來就只會留一條。
+    """
+    best: dict = {}
+    for item in hits:
+        record = _pool_item_to_record(item)
+        if record is None:
+            continue
+        key = (str(record.get("id") or record.get("song_name") or "").strip(),
+               record.get("level_index"))
+        current = best.get(key)
+        if current is None or _pool_rank(item) > _pool_rank(current[0]):
+            best[key] = (item, record)
+    ordered = sorted(best.values(), key=lambda pair: _pool_rank(pair[0]), reverse=True)
+    return [record for _, record in ordered[:limit]]
+
+
+def create_save_from_pool(username, server, pool_result, *, save_id=None, limit=50,
+                          make_config=True, root=None) -> dict:
+    """國服查分器候選池 → 一份新存檔（`build_cn_pool` 的回傳直接餵進來）。
+
+    為什麼要有這一層：候選池是「按條件篩過的候選」，不是存檔格式 —— `build_cn_pool`
+    回 raw／hits／prefixes，`create_save` 只吃成績記錄。兩者之間那段「同曲同難度收斂、
+    按 Rating 降序截斷、換成記錄欄位」是國服建檔獨有的口徑，放進 UI 會讓 cli 與 UI
+    各寫一份而慢慢分叉，所以收在這裡。
+
+    邊界：不取數（OAuth 授權與 HTTP 都在 `core.data_utils`）、不自己寫檔（落盤與失敗
+    自清都在 `create_save`）、不猜欄位（只讀候選池的規範化鍵）。`limit` 是「最多建幾首」，
+    小於 1 是呼叫方的錯，直接 `CoreError`；池是空的則是 `NotReady`（條件太窄，不是故障）。
+
+    回傳鍵集合與 `save_from_text` 一致（`source` 固定為 `pool`），呼叫方不必為國服
+    另寫一套結果處理。存檔建好後 `build_video_config` 才可能丟 `NotReady`（缺卡片圖），
+    那時存檔本身是好的 —— 與 `save_from_text` 的既有契約相同。
+    """
+    count = _coerce_int(limit)
+    if count is None or count < 1:
+        raise CoreError("limit_invalid", f"取前幾首必須是 ≥1 的整數（收到 {limit!r}）。")
+    if not isinstance(pool_result, dict):
+        raise CoreError("pool_result_invalid",
+                        "pool_result 應該是 build_cn_pool 回傳的 dict。")
+    hits = list(pool_result.get("hits") or [])
+    if not hits:
+        raise NotReady("候選池是空的：沒有符合條件的成績",
+                       hint="到 ① 存檔放寬篩選條件（難度／定數／評級）後再建立")
+
+    records = _pool_records(hits, count)
+    if not records:
+        raise CoreError("records_invalid",
+                        "候選池裡沒有可建檔的成績：曲名或分數讀不出來。")
+
+    created = create_save(username, records, save_id=save_id, region="CN",
+                          server=server, root=root)
+    result = {
+        "username": created["username"],
+        "save_id": created["save_id"],
+        "paths": created["paths"],
+        "source": "pool",
         "record_count": len(records),
     }
     if make_config:

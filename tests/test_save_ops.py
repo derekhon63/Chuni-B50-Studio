@@ -23,6 +23,7 @@ if APP_ROOT not in sys.path:
 
 from core import save_index, save_ops  # noqa: E402
 from core.contracts import CoreError, NotReady  # noqa: E402
+from core.filter_utils import PART_BEST, canon  # noqa: E402
 from core.paths import get_data_paths, load_config, save_config  # noqa: E402
 
 CSV_SAMPLE = (
@@ -403,6 +404,201 @@ class BuildVideoConfigTest(unittest.TestCase):
             result = save_ops.build_video_config(self.paths, clip_start_interval=(1, 2),
                                                  clip_play_time=5)
         self.assertEqual(result, {"created": False, "warnings": [], "main_count": 0})
+
+
+class CreateSaveFromPoolTest(unittest.TestCase):
+    """`create_save_from_pool`：候選池 → 去重／截斷 → 建立存檔。
+
+    池的形狀照 `data_utils.build_cn_pool` 的真實回傳（`hits` 是
+    `core.filter_utils.canon` 的規範化記錄），所以 fixture 直接用 `canon()` 造，
+    不手寫欄位名。落盤走 `TemporaryDirectory` + `root=`，不碰真實 `_data` 存檔。
+    """
+
+    def setUp(self) -> None:
+        self._root = tempfile.mkdtemp(prefix="save_ops_pool_ut_")
+        self.addCleanup(shutil.rmtree, self._root, ignore_errors=True)
+
+    @staticmethod
+    def _item(song_id=None, title=None, level_index=3, score=1000000, rating=15.0,
+              fc=None, chain=None):
+        if title is None and song_id is not None:
+            title = f"Song{song_id}"  # 真實池的 `_title` 一定有值（join 過 provider 欄位）
+        return canon(_id=song_id, _title=title, _level_index=level_index, _score=score,
+                     _rating=rating, _fc=fc, _chain=chain, _part=PART_BEST)
+
+    @staticmethod
+    def _pool(*items):
+        return {"raw": {}, "prefixes": [PART_BEST] * len(items), "hits": list(items),
+                "data_field": "data.bests", "stats": {}, "params": {}, "dropped": [],
+                "assets": {}}
+
+    def _capture(self, pool_result, **kwargs):
+        """把 `create_save` 換掉，只驗「交給存檔層的記錄」與呼叫參數。"""
+        captured = {}
+        created = {"username": "tester", "save_id": "20260101_000000",
+                   "paths": {"data_file": "x", "raw_file": "y"}}
+
+        def fake_create(username, records, **params):
+            captured["username"] = username
+            captured["records"] = list(records)
+            captured["params"] = params
+            return created
+
+        with mock.patch.object(save_ops, "create_save", side_effect=fake_create):
+            result = save_ops.create_save_from_pool(
+                "tester", "lxns", pool_result, make_config=False, root=self._root, **kwargs)
+        return captured, result, created
+
+    def test_empty_pool_is_not_ready(self):
+        for pool_result in ({}, {"hits": []}, {"hits": None}):
+            with self.subTest(pool_result=pool_result):
+                with mock.patch.object(save_ops, "create_save") as create:
+                    with self.assertRaises(NotReady):
+                        save_ops.create_save_from_pool("tester", "fish", pool_result,
+                                                       root=self._root)
+                create.assert_not_called()
+
+    def test_non_dict_pool_result_is_core_error(self):
+        for bad in (None, [], "hits"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(CoreError) as caught:
+                    save_ops.create_save_from_pool("tester", "fish", bad, root=self._root)
+                self.assertEqual(caught.exception.code, "pool_result_invalid")
+
+    def test_invalid_limit_raises_before_any_work(self):
+        pool_result = self._pool(self._item(1, level_index=3))
+        for bad in (0, -3, None, "abc"):
+            with self.subTest(limit=bad):
+                with mock.patch.object(save_ops, "create_save") as create:
+                    with self.assertRaises(CoreError) as caught:
+                        save_ops.create_save_from_pool("tester", "lxns", pool_result,
+                                                       limit=bad, root=self._root)
+                self.assertEqual(caught.exception.code, "limit_invalid")
+                create.assert_not_called()
+
+    def test_dedup_keeps_higher_rating_per_song_and_level(self):
+        pool_result = self._pool(
+            self._item(1, level_index=3, score=1000000, rating=15.0),
+            self._item(1, level_index=3, score=1009000, rating=16.0),   # 同曲同難度，留這條
+            self._item(1, level_index=2, score=990000, rating=14.0),   # 同曲不同難度，另算一條
+            self._item(2, level_index=3, score=995000, rating=12.0),
+            self._item(1, level_index=3, score=1005000, rating=15.5),  # 仍不如 16.0
+        )
+        captured, _, _ = self._capture(pool_result)
+        records = captured["records"]
+        self.assertEqual(len(records), 3)
+        best_1 = [r for r in records if r["id"] == 1 and r["level_index"] == 3]
+        self.assertEqual(len(best_1), 1)
+        self.assertEqual(best_1[0]["score"], 1009000)
+        self.assertEqual([r["id"] for r in records], [1, 1, 2])  # Rating 降序
+
+    def test_dedup_falls_back_to_song_name_when_id_missing(self):
+        pool_result = self._pool(
+            self._item(None, title="SongA", score=1000000, rating=15.0),
+            self._item(None, title="SongA", score=1008000, rating=15.4),
+        )
+        captured, _, _ = self._capture(pool_result)
+        self.assertEqual(len(captured["records"]), 1)
+        self.assertEqual(captured["records"][0]["song_name"], "SongA")
+        self.assertEqual(captured["records"][0]["score"], 1008000)
+
+    def test_limit_truncates_by_rating_desc(self):
+        pool_result = self._pool(*[
+            self._item(index, level_index=3, score=1000000 - index, rating=10.0 + index)
+            for index in range(1, 6)])
+        captured, _, _ = self._capture(pool_result, limit=3)
+        self.assertEqual([r["id"] for r in captured["records"]], [5, 4, 3])
+
+    def test_pool_fields_mapped_to_record_fields(self):
+        pool_result = self._pool(
+            self._item(11, title="FishSong", level_index=2, score=1007500, rating=15.3,
+                       fc="alljustice"),
+            self._item(12, title="LxnsSong", level_index=3, score=995000, rating=14.1,
+                       fc="fullcombo", chain="fullchain2"),
+        )
+        captured, _, _ = self._capture(pool_result)
+        by_id = {record["id"]: record for record in captured["records"]}
+        self.assertEqual(by_id[11]["song_name"], "FishSong")
+        self.assertEqual(by_id[11]["level_index"], 2)
+        self.assertEqual(by_id[11]["score"], 1007500)
+        self.assertEqual(by_id[11]["full_combo"], "alljustice")
+        self.assertIsNone(by_id[11]["full_chain"])
+        self.assertEqual(by_id[12]["full_combo"], "fullcombo")
+        self.assertEqual(by_id[12]["full_chain"], "fullchain2")
+        self.assertIsNone(by_id[12]["play_count"])
+        # 存檔一律是國服（region 固定 CN），查分器伺服器由呼叫方指定
+        self.assertEqual(captured["params"]["region"], "CN")
+        self.assertEqual(captured["params"]["server"], "lxns")
+        self.assertEqual(captured["params"]["root"], self._root)
+        self.assertIsNone(captured["params"]["save_id"])
+
+    def test_summary_keys_match_save_from_text(self):
+        pool_result = self._pool(self._item(1, level_index=3))
+        _, result, created = self._capture(pool_result, save_id="20260101_000000")
+        self.assertEqual(result["username"], created["username"])
+        self.assertEqual(result["save_id"], created["save_id"])
+        self.assertEqual(result["paths"], created["paths"])
+        self.assertEqual(result["source"], "pool")
+        self.assertEqual(result["record_count"], 1)
+        self.assertNotIn("video_config", result)
+        self.assertEqual(set(result), {"username", "save_id", "paths", "source",
+                                       "record_count"})
+
+    def test_full_save_with_video_config(self):
+        """真建目錄（`create_save` 未 mock），再把 `build_video_config` 也真跑一次。"""
+        pool_result = self._pool(
+            self._item(1001, title="SongA", level_index=3, score=1009000, rating=16.0),
+            self._item(1002, title="SongB", level_index=3, score=995000, rating=15.2),
+            self._item(1003, title="SongC", level_index=2, score=990000, rating=14.4),
+        )
+        processed = [
+            dict(ENRICHED_RECORDS[0], clip_id="Best_1", id=1001, song_name="SongA"),
+            dict(ENRICHED_RECORDS[0], clip_id="Best_2", id=1002, song_name="SongB"),
+            dict(ENRICHED_RECORDS[1], clip_id="New_1", id=1003, song_name="SongC"),
+        ]
+
+        def fake_process(raw, source_type, raw_file, data_file, best_or_new,
+                         clip_prefixes=None, data_field=None, region=None):
+            save_config(raw_file, raw)
+            return processed
+
+        with mock.patch.object(save_ops, "records_to_best_new",
+                               return_value={"best": processed[:2], "new": processed[2:]}), \
+                mock.patch.object(save_ops, "_process_b50_data", side_effect=fake_process):
+            result = save_ops.create_save_from_pool(
+                "tester", "lxns", pool_result, save_id="20260101_000000",
+                limit=3, make_config=True, root=self._root)
+
+        paths = get_data_paths("tester", "20260101_000000", self._root)
+        self.assertEqual(result["paths"], paths)
+        for key in ("data_file", "raw_file", "meta_file", "custom_style"):
+            self.assertTrue(os.path.isfile(paths[key]), f"{key} 沒寫出來")
+        self.assertEqual(len(load_config(paths["data_file"])), 3)
+        meta = load_config(paths["meta_file"])
+        self.assertEqual((meta["region"], meta["server"]), ("CN", "lxns"))
+
+        self.assertTrue(os.path.isfile(paths["video_config"]), "video_configs.json 沒寫出來")
+        config = load_config(paths["video_config"])
+        self.assertEqual(len(config["main"]), 3)
+        self.assertEqual(result["video_config"]["main_count"], 3)
+        self.assertEqual(result["video_config"]["created"], True)
+        self.assertEqual(result["record_count"], 3)
+        self.assertEqual(set(result), {"username", "save_id", "paths", "source",
+                                       "record_count", "video_config"})
+        json.dumps(result, default=str)
+
+    def test_failure_inside_create_save_leaves_no_half_dir(self):
+        pool_result = self._pool(self._item(1, level_index=3))
+        with mock.patch.object(save_ops, "_theme_style", side_effect=RuntimeError("boom")):
+            with mock.patch.object(save_ops, "records_to_best_new",
+                                   return_value={"best": [ENRICHED_RECORDS[0]], "new": []}), \
+                    mock.patch.object(save_ops, "_process_b50_data",
+                                      side_effect=lambda *a, **k: [ENRICHED_RECORDS[0]]):
+                with self.assertRaises(RuntimeError):
+                    save_ops.create_save_from_pool(
+                        "tester", "lxns", pool_result, save_id="20260101_000000",
+                        make_config=False, root=self._root)
+        self.assertFalse(os.path.exists(os.path.join(self._root, "tester", "20260101_000000")))
 
 
 class SaveFromTextTest(unittest.TestCase):
