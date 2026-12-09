@@ -27,8 +27,9 @@ STYLE = """
 .nicegui-content { padding:0; }
 .q-btn, .q-tab, .q-item { text-transform:none; }
 body { background:#0f1218; }
-.wb-main { max-width:1240px; margin:0 auto; padding:14px 18px 58px 18px; }
-.wb-card { background:#1a1f27; border:1px solid #2a3342; border-radius:10px; }
+.wb-main { width:100%; max-width:100%; margin:0; padding:14px 18px 58px 18px; min-width:0; }
+.nicegui-content { min-width:0; }
+.wb-card { background:#1a1f27; border:1px solid #2a3342; border-radius:10px; min-width:0; }
 .wb-muted { color:#93a1b5; }
 .wb-stat { background:#151a21; border:1px solid #27303d; border-radius:8px; min-width:96px; }
 .wb-chip { border:1px solid #2c3644; border-radius:999px; padding:0 10px; min-height:26px;

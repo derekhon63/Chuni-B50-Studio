@@ -43,9 +43,11 @@ def status_bar(session, state: dict, on_jump) -> None:
             else:
                 ui.label("這份存檔還沒有剪輯配置").classes("text-xs text-amber-300")
             ui.space()
-            widgets.todo_placeholder("保存", "改動已即時寫回 video_configs.json，core 無獨立保存入口")
+            ui.button("保存").props("dense disable").classes("text-xs")
             ui.button("下一步 生成影片", on_click=on_jump).props(
                 "dense outline").classes("text-xs")
+        ui.label("TODO：改動已即時寫回 video_configs.json，core 沒有獨立「保存」入口，"
+                 "所以這顆按鈕先停用。").classes("text-[11px] wb-muted")
 
 
 def jump_to_export() -> None:
@@ -82,12 +84,12 @@ async def monitor_card(session, state: dict, refresh) -> None:
             ui.label("當前軌道為空，請在下方時間軸添加片段。").classes("text-xs wb-muted")
             return
         title = f"{clip_id or '—'} · {item.get('label') or ''}"
-        with ui.row().classes("w-full items-center gap-2"):
-            ui.label(f"{title} [{item.get('diff') or '—'}]").classes("text-sm font-bold")
-            ui.space()
+        with ui.row().classes("w-full items-center gap-2 flex-nowrap"):
+            ui.label(f"{title} [{item.get('diff') or '—'}]").classes(
+                "text-sm font-bold truncate min-w-0 flex-1")
             options = _jump_options(session, state)
             pick = ui.select(options, value=state["idx"], label="快速跳轉").props(
-                "dense options-dense").classes("w-48")
+                "dense options-dense").classes("w-44 shrink-0")
 
             async def on_jump(event) -> None:
                 if event.value is None or int(event.value) == state["idx"]:
@@ -100,7 +102,7 @@ async def monitor_card(session, state: dict, refresh) -> None:
 
         with ui.tabs().classes("w-full") as tabs:
             prog = ui.tab(f"Program：合成預覽（{clip_id or '—'}）")
-            src = ui.tab(f"Source：{os.path.basename(str(item.get('_video') or '')) or '原素材'}")
+            src = ui.tab("Source：原素材")
         with ui.tab_panels(tabs, value=prog).classes("w-full"):
             with ui.tab_panel(prog):
                 await _player_tab(session, state, item, clip_id)
@@ -116,7 +118,7 @@ def _jump_options(session, state: dict) -> dict:
 
 
 def _ellipsis(session, state: dict, item: dict, clip_id: str, refresh) -> None:
-    with ui.button("⋯").props("dense flat no-caps").classes("w-10"):
+    with ui.button("⋯").props("dense flat no-caps").classes("w-9 shrink-0"):
         with ui.menu():
             ui.label("快速設定本段時長").classes("text-[11px] wb-muted px-2")
             with ui.row().classes("gap-1 px-2"):
@@ -154,7 +156,8 @@ def _open_video_dir(item: dict):
 
 async def _player_tab(session, state: dict, item: dict, clip_id: str) -> None:
     ui.image(f"/api/preview/frame?section={state['section']}&index={state['idx']}"
-             f"&max_w=880&_={time.time():.3f}").classes("w-full rounded")
+             f"&max_w=880&_={time.time():.3f}").classes("w-full rounded").style(
+        "max-height:32vh;object-fit:contain")
     ui.html('<video id="wb-player" controls preload="metadata" '
             'style="width:100%;display:none;background:#000;border-radius:8px"></video>'
             '<img id="wb-still" alt="片段畫面" style="width:100%;display:none;'
@@ -256,8 +259,11 @@ def timeline_card(session, state: dict) -> None:
                      ).classes("text-[11px] wb-muted")
             ui.space()
             ui.button("重新載入", on_click=_reload_timeline).props("dense flat no-caps")
-        ui.html('<div class="w-full overflow-x-auto"><div id="nle-host" '
-                'style="min-width:1200px"></div></div>')
+        host = ui.html('<div style="width:100%;max-width:100%;overflow-x:auto;overflow-y:hidden">'
+                       '<div id="nle-host" style="min-width:1200px"></div></div>')
+        # ui.html 的元素本身是 inline，會隨內容撐寬（時間軸 51 段 ~8400px）→ 明確改成 block 滿寬，
+        # 讓橫向捲動發生在內層 wrapper，而不是把整頁撐出橫向捲軸。
+        host.style("display:block;width:100%;max-width:100%")
 
 
 def _reload_timeline() -> None:

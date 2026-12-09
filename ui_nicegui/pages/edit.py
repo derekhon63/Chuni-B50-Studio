@@ -65,9 +65,9 @@ def register(session) -> None:
                 edit_panels.version_card(session)
                 refresh = _refresh(session, state, panels)
                 with ui.row().classes("w-full gap-3 items-start"):
-                    with ui.column().classes("w-[49%] gap-2"):
+                    with ui.column().classes("w-[48%] min-w-0 gap-2"):
                         await edit_panels.monitor_card(session, state, refresh)
-                    with ui.column().classes("w-[51%] gap-2"):
+                    with ui.column().classes("flex-1 min-w-0 gap-2"):
                         edit_panels.inspector_card(session, state, refresh)
 
             await panels()

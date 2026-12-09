@@ -146,9 +146,10 @@ def empty(text: str, hint: str = "") -> None:
 
 def todo_placeholder(what: str, why: str) -> None:
     """core 還沒有這個入口時的可見佔位：按鈕禁用 + 寫明缺什麼，不做假動作。"""
-    with ui.row().classes("items-center gap-2 wb-todo px-2 py-1"):
+    with ui.row().classes("items-center gap-2 wb-todo px-2 py-1 flex-wrap"):
         ui.button(f"{what}（待補）").props("dense disable no-caps")
-        ui.label(f"TODO：{why}").classes("text-[11px] wb-muted")
+        ui.label(f"TODO：{why}").classes(
+            "text-[11px] wb-muted whitespace-normal break-words min-w-0 flex-1")
 
 
 def watch_save(session, *refreshers) -> None:
