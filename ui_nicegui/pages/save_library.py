@@ -25,7 +25,7 @@ def library_card(session) -> None:
     async def on_update_jp() -> None:
         result = await widgets.run_task(session, "更新日/國際服曲庫", _sync_jp)
         if result["ok"]:
-            ui.notify("已同步日服／國際服曲庫與定數表", type="positive")
+            widgets.notify_safe("已同步日服／國際服曲庫與定數表", type="positive")
 
     with widgets.card():
         ui.label("曲庫（建檔與畫成績板的依據）").classes("text-sm font-bold")
@@ -50,4 +50,4 @@ def _sync_jp() -> dict:
     return sheet_constant_sync.sync_constants_from_sheet(refresh_jp_from_chunirec=True)
 
 
-__all__ = ["register"]
+__all__ = ["library_card"]

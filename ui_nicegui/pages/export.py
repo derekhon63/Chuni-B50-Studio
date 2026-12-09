@@ -196,14 +196,18 @@ async def _run(session, state: dict, label: str, fn, plan_block, result_block,
         return
     session.log(f"{label}：開始", "run")
     result = await widgets.run_task(session, label, fn, dict(paths), **kwargs)
+    alive = widgets.ui_alive()
     if result["ok"]:
         state["lines"] = _lines(label, result["result"] or {})
         session.log(f"{label}：完成", "ok")
-        ui.notify(f"{label}完成", type="positive")
+        if alive:
+            ui.notify(f"{label}完成", type="positive")
     else:
         state["lines"] = [f"{label}失敗：{result['error']}"]
     status.forget(session)
     state["plan"] = {}
+    if not alive:
+        return
     result_block.refresh()
     await plan_block.refresh()
 

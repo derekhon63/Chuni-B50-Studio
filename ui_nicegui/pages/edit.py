@@ -61,6 +61,8 @@ def register(session) -> None:
                     widgets.empty("尚未選擇存檔", "先到「① 存檔」建立或載入一份")
                     return
                 await _load_clips(session, state)
+                if not widgets.ui_alive():
+                    return
                 edit_panels.status_bar(session, state, edit_panels.jump_to_export)
                 edit_panels.version_card(session)
                 refresh = _refresh(session, state, panels)

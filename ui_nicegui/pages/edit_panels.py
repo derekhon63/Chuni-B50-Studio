@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import time
@@ -94,7 +95,7 @@ async def monitor_card(session, state: dict, refresh) -> None:
                 if event.value is None or int(event.value) == state["idx"]:
                     return
                 state["idx"] = int(event.value)
-                refresh_selection(session, state, refresh)
+                await refresh_selection(session, state, refresh)
 
             pick.on_value_change(on_jump)
             _ellipsis(session, state, item, clip_id, refresh)
@@ -139,9 +140,9 @@ def _quick_duration(session, state: dict, clip_id: str, duration: int, refresh):
             session, f"設為 {duration}s", clip_edit_ops.set_range,
             dict(session.paths() or {}), "main", clip_id, duration=duration)
         if result["ok"]:
-            ui.notify(f"{clip_id} → {duration} 秒", type="positive")
             status.forget(session)
-            await refresh()
+            if widgets.notify_safe(f"{clip_id} → {duration} 秒", type="positive"):
+                await refresh()
     return on_quick
 
 
@@ -332,11 +333,20 @@ def _video_of(session, state: dict) -> str:
     return ""
 
 
-def refresh_selection(session, state: dict, refresher) -> None:
+async def refresh_selection(session, state: dict, refresher) -> None:
+    """換段後清片段快取、同步選取，再重畫面版。
+
+    `refresher` 可能是 async（`edit.py` 的 `_refresh`）或同步 callable：
+    一律接收回傳值，是 awaitable 就 await，避免留下沒被 await 的 coroutine
+    （那會讓面板要等 0.6 秒輪詢才更新，甚至不更新）。
+    """
     state["clips"] = []
     session.section, session.idx = state["section"], state["idx"]
-    if callable(refresher):
-        refresher()
+    if not callable(refresher):
+        return
+    result = refresher()
+    if inspect.isawaitable(result):
+        await result
 
 
 __all__ = [

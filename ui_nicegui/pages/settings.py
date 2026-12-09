@@ -89,8 +89,8 @@ def _library(session, panel) -> None:
 
         async def on_update_jp() -> None:
             result = await widgets.run_task(session, "更新日／國際服", _sync_jp)
-            if result["ok"]:
-                ui.notify("已同步日服／國際服曲庫", type="positive")
+            if result["ok"] and widgets.notify_safe("已同步日服／國際服曲庫",
+                                                    type="positive"):
                 panel.refresh()
 
         with ui.row().classes("gap-2"):
@@ -159,8 +159,7 @@ def _theme(session, panel) -> None:
             result = await widgets.run_task(session, "套用模板", settings_ops.apply_theme,
                                            dict(paths), chosen["name"],
                                            regen=bool(regen.value))
-            if result["ok"]:
-                ui.notify("模板已套用", type="positive")
+            if result["ok"] and widgets.notify_safe("模板已套用", type="positive"):
                 panel.refresh()
 
         ui.button("套用此模板", on_click=on_apply_async).props(
@@ -199,8 +198,7 @@ def _versions(session, panel) -> None:
                     session, "套用版本", settings_ops.apply_versions, dict(paths),
                     {"version_ref": ref.value, "version_cmp1": cmp1.value,
                      "version_cmp2": cmp2.value})
-                if result["ok"]:
-                    ui.notify("版本已更新", type="positive")
+                if result["ok"] and widgets.notify_safe("版本已更新", type="positive"):
                     panel.refresh()
 
             ui.button("套用", on_click=on_apply).props("dense")
@@ -246,8 +244,8 @@ def _regen(session, panel) -> None:
             if result["ok"]:
                 payload = result["result"] or {}
                 session.log(f"重畫 ok {payload.get('ok', 0)}／{payload.get('total', 0)}", "ok")
-                ui.notify("素材重生成完成", type="positive")
-                panel.refresh()
+                if widgets.notify_safe("素材重生成完成", type="positive"):
+                    panel.refresh()
 
         ui.button("重新生成卡片", on_click=on_regen).props("dense unelevated color=primary")
         widgets.note("只畫成績板，不動文字圖；進度在底部活動列。")

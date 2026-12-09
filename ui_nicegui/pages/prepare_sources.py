@@ -24,6 +24,8 @@ async def sources_block(session, state: dict, body) -> None:
             if not state["rows"]:
                 loaded = await widgets.run_task(session, "讀逐首狀態", _load_rows,
                                                dict(paths))
+                if not widgets.ui_alive():
+                    return
                 if not loaded["ok"]:
                     ui.label(f"讀取失敗：{loaded['error']}").classes("text-xs text-red-300")
                     return
@@ -230,9 +232,9 @@ async def _inspector(session, state: dict, refresher) -> None:
             result = await widgets.run_task(session, "重畫卡片",
                                            card_jobs.generate_one, dict(paths), song)
             if result["ok"]:
-                ui.notify("卡片已重畫", type="positive")
                 state["rows"] = []
-                await refresher.refresh()
+                if widgets.notify_safe("卡片已重畫", type="positive"):
+                    await refresher.refresh()
 
         with ui.row().classes("gap-2"):
             ui.button("下載並換源", on_click=on_url).props("dense")
@@ -250,10 +252,12 @@ async def _apply_source(session, state: dict, row: dict, label: str, fn, value,
                                     row["clip_id"], value)
     if not result["ok"]:
         return
-    ui.notify(f"{label}完成", type="positive")
+    alive = widgets.notify_safe(f"{label}完成", type="positive")
     state["rows"] = []
     status.forget(session)
+    if not alive:
+        return
     await refresher.refresh()
 
 
-__all__ = ["register"]
+__all__ = ["sources_block"]

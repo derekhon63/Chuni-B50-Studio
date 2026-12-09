@@ -40,8 +40,13 @@ def register(session) -> None:
                 _produce_card(session, state, body)
                 await prepare_sources.sources_block(session, state, body)
 
+            def forget_save_status() -> None:
+                """切存檔時只清當前存檔的徽章快取（watch_save 對無 .refresh 的
+                callable 是無參呼叫，不能直接傳 status.forget）。"""
+                status.forget(session)
+
             await body()
-            widgets.watch_save(session, status.forget, body)
+            widgets.watch_save(session, forget_save_status, body)
 
 
 # ---------------------------------------------------------------- 模板與分數
@@ -106,7 +111,8 @@ def _apply_theme(session, chosen: dict, regen_switch, refresher, body):
         regen = payload.get("regen") or {}
         session.log(f"模板 {payload.get('theme')} 已套用；重畫 {regen.get('regen', 0)} 張",
                     "ok")
-        ui.notify("模板已套用", type="positive")
+        if not widgets.notify_safe("模板已套用", type="positive"):
+            return
         refresher.refresh()
         await body.refresh()
     return on_apply
@@ -166,12 +172,16 @@ async def _run_prepare(session, label: str, fn, *, force=None, body, plan_block)
         return
     kwargs = {} if force is None else {"force": bool(force)}
     result = await widgets.run_task(session, label, fn, dict(paths), **kwargs)
+    alive = widgets.ui_alive()
     if result["ok"]:
         payload = result["result"] or {}
         counts = payload.get("counts") or payload
         session.log(f"{label}：ok {counts.get('ok', 0)}／{counts.get('total', payload.get('total', 0))}",
                     "ok")
-        ui.notify(f"{label}完成", type="positive")
+        if alive:
+            ui.notify(f"{label}完成", type="positive")
     status.forget(session)
+    if not alive:
+        return
     plan_block.refresh()
     await body.refresh()

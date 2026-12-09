@@ -8,9 +8,10 @@
 """
 from __future__ import annotations
 
+import inspect
 from typing import Any, Callable
 
-from nicegui import run, ui
+from nicegui import context, run, ui
 
 from core import save_state
 from core.contracts import CoreError, NotReady
@@ -45,6 +46,33 @@ def notify_exception(exc: BaseException) -> None:
         ui.notify(exc.message, type="negative")
     else:
         ui.notify(f"未預期錯誤：{exc}", type="negative")
+
+
+# ---------------------------------------------------------------- 安全更新
+def ui_alive() -> bool:
+    """這條回呼所在的頁面還在不在：頁面被釋放（slot 的父元素被回收）→ False。
+
+    長任務跑完才回主執行緒更新畫面時，使用者可能已經離開該頁；那時建立元素／
+    跳通知都會拋 `RuntimeError: The parent element this slot belongs to has been
+    deleted.`。判準只看畫面：客戶端本身被刪、或 slot 的父元素已被回收，都算離開。
+    """
+    try:
+        parent = context.slot.parent
+    except RuntimeError:
+        return False
+    return not bool(getattr(parent.client, "is_deleted", False))
+
+
+def notify_safe(text: str, *, type: str = "info") -> bool:
+    """跳通知，但頁面已釋放就安靜跳過（活動記錄由呼叫端照寫，不經過這裡）。
+
+    頁面還在 → 與 `ui.notify` 完全一樣（同樣文字、同樣 type）。回傳頁面是否還在，
+    呼叫端據此一併跳過後面的 refresh／rebuild，免得同一個例外換個地方爆。
+    """
+    if not ui_alive():
+        return False
+    ui.notify(text, type=type)
+    return True
 
 
 # ---------------------------------------------------------------- 長任務
@@ -153,20 +181,27 @@ def todo_placeholder(what: str, why: str) -> None:
 
 
 def watch_save(session, *refreshers) -> None:
-    """① 頁換存檔時重畫各頁的子面板（1 秒比對一次，沒變就不動 DOM）。"""
+    """① 頁換存檔時重畫各頁的子面板（1 秒比對一次，沒變就不動 DOM）。
+
+    refresher 可能是同步函式、async 函式，或帶 `.refresh` 的 refreshable（其 refresh
+    本身也可能是 async）。一律先呼叫，回傳可 await 的才 await：只判斷 `callable`
+    會讓 async 函式變成沒人 await 的 coroutine，畫面就不會重畫。
+    """
     state = {"key": (session.username, session.save_id)}
 
-    def tick() -> None:
+    async def tick() -> None:
         key = (session.username, session.save_id)
         if key == state["key"]:
             return
         state["key"] = key
         for refresher in refreshers:
             refresh = getattr(refresher, "refresh", None)
-            if callable(refresh):
-                refresh()
-            elif callable(refresher):
-                refresher()
+            target = refresh if callable(refresh) else refresher
+            if not callable(target):
+                continue
+            result = target()
+            if inspect.isawaitable(result):
+                await result
 
     ui.timer(1.0, tick)
 
@@ -186,10 +221,12 @@ __all__ = [
     "last_run_text",
     "note",
     "notify_exception",
+    "notify_safe",
     "run_snapshot",
     "run_task",
     "stat",
     "stat_row",
+    "ui_alive",
     "watch_save",
     "todo_placeholder",
 ]

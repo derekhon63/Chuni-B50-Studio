@@ -65,6 +65,8 @@ def register(session) -> None:
                         return
                     metas = await widgets.run_task(
                         session, "讀存檔摘要", _metas_of, rows, session.root)
+                    if not widgets.ui_alive():
+                        return
                     infos = metas["result"] if metas["ok"] else {}
                     for row in rows:
                         await _save_row(session, row, infos.get(row["text"], {}), save_list)
@@ -183,15 +185,18 @@ def _build_picker(session, view: dict, name_input, id_input, refresher):
         result = await widgets.run_task(
             session, "建立存檔", _create, username, source, view["text"], region,
             view["server"], (id_input.value or "").strip() or None, session.root)
+        alive = widgets.ui_alive()
         if not result["ok"]:
             view["note"] = f"建檔失敗：{result['error']}"
-            refresher.refresh()
+            if alive:
+                refresher.refresh()
             return
         created = result["result"]
         _select(session, created["username"], created["save_id"])
         view["note"] = (f"已建立 {created['save_id']}：{created['count']} 首（{created['region']}）")
         session.log(view["note"], "ok")
-        await refresher.refresh()
+        if alive:
+            await refresher.refresh()
     return on_build
 
 
@@ -254,12 +259,14 @@ def _cn_form(session, view: dict, form) -> None:
         raw, error = await _fetch_pool(session, view)
         if error:
             view["note"] = f"拉取失敗：{error}"
-            form.refresh()
+            if widgets.ui_alive():
+                form.refresh()
             return
         stats = await _pool_stats(session, view, raw)
         view["note"] = (f"候選池：{stats}" if stats
                         else "候選池已取得，但沒有命中任何曲目")
-        form.refresh()
+        if widgets.ui_alive():
+            form.refresh()
 
     with ui.row().classes("items-center gap-2"):
         ui.button("拉取候選池（預覽）", on_click=on_fetch_pool).props("dense")
@@ -328,8 +335,11 @@ def _upload_form(session, view: dict, form) -> None:
     async def on_upload(event) -> None:
         raw = event.content.read()
         view["filename"] = getattr(event, "name", "") or ""
-        view["text"] = await widgets.run_task(
-            session, "解碼上傳檔案", data_utils.safe_decode, raw)["result"] or ""
+        decoded = await widgets.run_task(
+            session, "解碼上傳檔案", data_utils.safe_decode, raw)
+        view["text"] = (decoded["result"] if decoded["ok"] else "") or ""
+        if not widgets.ui_alive():
+            return
         await _parse(session, view, form)
 
     async def on_parse() -> None:
@@ -376,4 +386,5 @@ async def _parse(session, view: dict, form) -> None:
         records = list(result["result"] or [])
         view["records"] = records
         view["note"] = f"解析到 {len(records)} 筆" if records else "沒有解析到任何成績"
-    form.refresh()
+    if widgets.ui_alive():
+        form.refresh()
