@@ -17,6 +17,8 @@
 """
 from __future__ import annotations
 
+import re
+
 from nicegui import ui
 
 from core import clip_edit_ops, paths
@@ -139,11 +141,30 @@ def _append_snippet(area, snippet: str):
     return on_insert
 
 
+# 渲染器的對齊是「逐行行首前綴」：core/text_render.py 用
+# `re.match(r'^\[(left|center|right)\]\s*', raw_para)` 逐行剝前綴，剝完那行為空就直接記一條
+# 「空的置中行」再 continue。所以早期寫成 `[center]\n正文` 只會多一個空行，正文完全不置中。
+_ALIGN_PREFIX_RE = re.compile(r"^\s*\[(left|center|right)\]\s*", re.IGNORECASE)
+
+
+def _center_lines(text) -> str:
+    """把每行非空文字改寫成 `[center] ...`（行首前綴、不換行）。
+
+    逐行加而不是整段加：對齊是逐行的屬性，只給第一行加前綴，後面幾行仍按預設對齊。
+    行首已有的 `[left]`／`[right]`／`[center]` 一律換成 `[center]`，避免疊成兩層前綴。
+    """
+    lines = []
+    for line in str(text or "").splitlines():
+        if not line.strip():
+            lines.append(line)
+            continue
+        lines.append("[center] " + _ALIGN_PREFIX_RE.sub("", line).lstrip())
+    return "\n".join(lines)
+
+
 def _center_text(area):
     def on_center() -> None:
-        text = str(area.value or "")
-        if not text.lstrip().lower().startswith("[center]"):
-            area.value = f"[center]\n{text}"
+        area.value = _center_lines(area.value)
     return on_center
 
 
