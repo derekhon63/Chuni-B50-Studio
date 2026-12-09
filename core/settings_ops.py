@@ -23,6 +23,18 @@
 - 重活（`prepare_ops`／`prepare_jobs`／`image_utils`）在函式內延遲 import：`settings show`
   這種唯讀 CLI 不該為了看一行設定而背 numpy／PIL／bilibili_api。
 
+## 畫面渲染參數（第 7 節；④ 匯出「改畫面參數」的存檔層）
+
+`read_render_settings`／`apply_render_settings` 只碰 `global_config.yaml` 的六個鍵，逐鍵
+核對過 `core/export_ops.py::_render_params`（第 161～176 行）：
+
+- `VIDEO_RES`／`VIDEO_BITRATE`／`VIDEO_TRANS_ENABLE`／`VIDEO_TRANS_TIME`：渲染器真的會讀，
+  改完下一輪匯出計畫就換指紋。
+- `VIDEO_ENCODER`／`VIDEO_BRIGHTNESS`：本檔新增的鍵，`_render_params` 目前**不讀**
+  （編碼器一律由 `core.ffmpeg.resolve_encoder` 實探；亮度用的是存檔 `customization.json`
+  的 `darkness`，那是 T2-2 樣式寫入的職責）。所以本輪只保證「驗證＋落盤＋不丟別的鍵」，
+  UI 必須把「只記錄、還不影響輸出」寫在畫面上，見 `read_render_settings` 的說明。
+
 ## 已知限制（不是本檔能修的，P5 前要決策，見交接報告）
 
 1. `core.theme_jobs.themes_dir()` 內部仍是 `core.variables.root_path` 的相對路徑
@@ -41,8 +53,9 @@ from core.contracts import CoreError
 from core.fetch_settings import (SETTING_KEYS, apply_fetch_settings, credential_state,
                                  settings_from_config)
 from core.paths import (DOWNLOADS_DIR, load_config, read_global_config, resolve_app_path,
-                        resolve_data_path, save_config)
-from core.variables import REVERSE_LEVEL_LABELS
+                        resolve_data_path, save_config, write_global_config)
+from core.variables import (ENCODER_BY_CODEC, HW_ENCODERS, REVERSE_LEVEL_LABELS,
+                            SOFTWARE_ENCODERS)
 
 # 下載器名稱（與舊 3_Confirm_Videos.py 的 if/elif 同一口徑）；「下載器 → 抓片索引檔」
 # 的對應不在此重抄，統一由 `core.prepare_jobs.ensure_download_config` 決定。
@@ -694,10 +707,265 @@ def set_local_video(save_paths, clip_id, path, *, section="main") -> dict:
     return clip_edit_ops.set_video_file(save_paths, section, clip_id, path)
 
 
+# --------------------------------------------------------------------- 7. 畫面渲染參數
+#
+# 鍵的來源（2026-12-10 逐行核對 `core/export_ops.py`，不是猜的）：
+# - `VIDEO_RES`（第 161 行）、`VIDEO_BITRATE`（170）、`VIDEO_TRANS_ENABLE`（174）、
+#   `VIDEO_TRANS_TIME`（175）是 `_render_params()` 真的會讀的四個鍵，讀完交給
+#   `render_cpu.global_render_signature` 當「換了就要整批重渲」的判據。
+# - 編碼器：`_render_params()` 產的 `encoder_param` **刻意**不帶 codec、`hwaccel=False`
+#   （第 167～172 行），也就是說「一律由 `core.ffmpeg.resolve_encoder`／`detect_hw_encoder`
+#   實探」。舊 `st_pages/6_Compostie_Videos.py` 的「編碼器方案」下拉同樣只存在 session，
+#   該頁落盤的也只有 VIDEO_BITRATE／VIDEO_RES／VIDEO_TRANS_*（第 354～362 行）。
+# - 亮度：真正進成片的是存檔 `customization.json` 的 `darkness`
+#   （`export_ops._inspect` 第 293 行讀 `preview.load_style_config`，
+#   `render_cpu.global_render_signature` 第 170 行與各段 `eq=brightness=` 都用它），
+#   舊頁第 128 行的「背景亮度」也是寫回 styles（customization.json），不是 global_config。
+# 結論：`VIDEO_ENCODER`／`VIDEO_BRIGHTNESS` 是本檔新增的全域偏好鍵，本輪只負責
+# 「嚴格驗證＋落盤」，要真的改變輸出還得改 `export_ops._render_params`（不在 T2-1
+# 可動檔案清單內），UI 必須照實標示，不能假裝生效。
+
+# 碼率上限的理由：舊 `st_pages/6_Compostie_Videos.py` 的自訂碼率輸入框就是 1000～20000
+# （`st.number_input("输入自定义码率 (kbps)", 1000, 20000, None, 100)`）；1080p60 的來源
+# 再往上加只會讓成片暴肥，畫質差異已經看不出來，而過低的碼率一定糊掉。
+RENDER_BITRATE_RANGE = (1000, 20000)
+# 亮度範圍對齊 ffmpeg 的 `eq=brightness`（-1..1 對應 ±255 的加值）與舊頁的背景亮度輸入框；
+# 0 代表「不修改」。
+RENDER_BRIGHTNESS_RANGE = (-1.0, 1.0)
+# 空字串＝「自動」：交給渲染器自己實探，這也是 export_ops 目前唯一會走的分支。
+AUTO_ENCODER = ""
+
+DEFAULT_RENDER = {
+    "resolution": (1920, 1080),
+    "bitrate": 5000,
+    "trans_enabled": True,
+    "trans_duration": 0.0,
+    "encoder": AUTO_ENCODER,
+    "brightness": 0.0,
+}
+
+# 對外鍵 → global_config.yaml 的鍵（一對一；寫回只覆蓋這六個）
+_RENDER_CONFIG_KEYS = {
+    "resolution": "VIDEO_RES",
+    "bitrate": "VIDEO_BITRATE",
+    "trans_enabled": "VIDEO_TRANS_ENABLE",
+    "trans_duration": "VIDEO_TRANS_TIME",
+    "encoder": "VIDEO_ENCODER",
+    "brightness": "VIDEO_BRIGHTNESS",
+}
+
+
+def _render_fail(message: str) -> CoreError:
+    return CoreError("render_settings_invalid", message)
+
+
+def allowed_encoders() -> list[str]:
+    """可以寫進 `VIDEO_ENCODER` 的編碼器名（唯一真源：`core.variables` 的總表）。
+
+    這裡不另抄一份名單：`ENCODER_BY_CODEC`（＝`HW_ENCODERS` 的字典視圖，含兩個軟編檔）
+    為主，`SOFTWARE_ENCODERS` 補上表裡沒有的軟編碼器。換 ffmpeg 構建或加一個編碼器時
+    只需要改 `core/variables.py`，本檔與頁面都不用動。
+    """
+    codecs = list(ENCODER_BY_CODEC)
+    codecs += [codec for codec in SOFTWARE_ENCODERS if codec not in codecs]
+    return codecs
+
+
+def render_encoder_choices() -> list[dict]:
+    """④ 匯出頁「編碼器」下拉的選項：`[{"codec", "label"}]`，第一項恆為「自動」。
+
+    標籤照 `HW_ENCODERS` 的顯示名與品牌拼，不標「本機可不可用」——那要跑
+    `core.ffmpeg.probe_hw_encoders()` 實探（會叫 ffmpeg），不該在頁面構建時同步跑；
+    真的點名了用不動的編碼器，渲染時會由 `resolve_encoder` 的失敗路徑報出來。
+    """
+    choices = [{"codec": AUTO_ENCODER,
+                "label": "自動（渲染器實探；目前 export_ops 一律走這條）"}]
+    for row in HW_ENCODERS:
+        kind = "軟件" if row.get("software") else "硬件"
+        brand = f"，{row['brand']}" if row.get("brand") else ""
+        choices.append({
+            "codec": row["codec"],
+            "label": f"【{kind}】{row['name']}（{row['codec']}{brand}）",
+        })
+    return choices
+
+
+def _read_resolution(value) -> list[int]:
+    """`VIDEO_RES` 的讀取退讓與 `export_ops._render_params` 同一個（壞了就是 1920×1080）。
+
+    唯一刻意不一樣的地方：字串形式的 `VIDEO_RES`（例如手改成 `"1280x720"`）直接當壞值。
+    `export_ops` 的 `list(resolution)` 會把字串拆成字元，算出 (1, 2) 這種假分辨率；
+    這裡回退讓值，讓表單顯示一個能用的數字，而不是把 1×2 當成生效值。
+    """
+    if isinstance(value, (str, bytes)):
+        return list(DEFAULT_RENDER["resolution"])
+    try:
+        values = list(value)
+        return [int(values[0]), int(values[1])]
+    except (TypeError, ValueError, IndexError):
+        return list(DEFAULT_RENDER["resolution"])
+
+
+def _read_number(value, caster, fallback):
+    """讀數字欄位；`0`／空值／壞字串的退讓與 `export_ops` 的 `or 預設值` 同一個語義。"""
+    try:
+        return caster(value or fallback)
+    except (TypeError, ValueError):
+        return caster(fallback)
+
+
+def read_render_settings() -> dict:
+    """讀目前生效的畫面渲染參數（純讀，不寫檔）。
+
+    回傳（鍵名與型別可以直接餵回 `apply_render_settings`）：
+        {
+          "resolution": [1920, 1080],   # VIDEO_RES，兩個正整數
+          "bitrate": 5000,              # VIDEO_BITRATE（kbps）
+          "trans_enabled": True,        # VIDEO_TRANS_ENABLE
+          "trans_duration": 1.5,        # VIDEO_TRANS_TIME（秒，≥ 0）
+          "encoder": "",                # VIDEO_ENCODER；""＝自動（渲染器實探）
+          "brightness": 0.0,            # VIDEO_BRIGHTNESS（-1.0～1.0）
+        }
+
+    缺鍵／壞值的退讓值與 `export_ops._render_params()` 完全相同（1920×1080、5000 kbps、
+    過渡開、0 秒），因為本函式要回報的是「渲染器實際會用的值」，不是「檔案寫得多漂亮」。
+    擋壞值是 `apply_render_settings` 的事，讀不擋。
+
+    `encoder`／`brightness` 是新增的全域鍵，`export_ops` 目前不讀（原因見模組 docstring
+    第 7 節）；UI 顯示時要把這件事寫出來。
+    """
+    config = _read_config_guarded()
+    return {
+        "resolution": _read_resolution(config.get("VIDEO_RES")),
+        "bitrate": _read_number(config.get("VIDEO_BITRATE"), int, DEFAULT_RENDER["bitrate"]),
+        "trans_enabled": bool(config.get("VIDEO_TRANS_ENABLE", True)),
+        "trans_duration": _read_number(config.get("VIDEO_TRANS_TIME"), float,
+                                       DEFAULT_RENDER["trans_duration"]),
+        "encoder": str(config.get("VIDEO_ENCODER") or "").strip(),
+        "brightness": _read_number(config.get("VIDEO_BRIGHTNESS"), float,
+                                   DEFAULT_RENDER["brightness"]),
+    }
+
+
+def _require_int(value, label: str) -> int:
+    """整數欄位（bool 不算整數；1920.0 這種等值浮點收成 1920，1920.5 直接擋）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _render_fail(f"{label}必須是整數，讀到 {value!r}")
+    if float(value) != int(value):
+        raise _render_fail(f"{label}必須是整數，讀到 {value!r}")
+    return int(value)
+
+
+def _require_number(value, label: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _render_fail(f"{label}必須是數字，讀到 {value!r}")
+    return float(value)
+
+
+def _validate_render(params: dict) -> dict:
+    """驗證並正規化一份（可只含部分鍵的）畫面參數；不合法一律 CoreError，不靜默修正。"""
+    unknown = sorted(key for key in params if key not in _RENDER_CONFIG_KEYS)
+    if unknown:
+        raise _render_fail("不認識的畫面參數：" + "、".join(unknown)
+                           + "；可用的鍵是 " + "、".join(_RENDER_CONFIG_KEYS))
+    if not params:
+        raise _render_fail("沒有任何畫面參數要寫入")
+
+    normalized = {}
+    if "resolution" in params:
+        value = params["resolution"]
+        if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+            raise _render_fail(f"分辨率必須是（寬, 高）兩個正整數，讀到 {value!r}")
+        if len(value) != 2:
+            raise _render_fail(f"分辨率必須剛好兩個數字（寬、高），讀到 {len(value)} 個")
+        pair = [_require_int(item, "分辨率的寬高") for item in value]
+        for item in pair:
+            if item <= 0:
+                raise _render_fail(f"分辨率必須是正整數，讀到 {item}")
+        normalized["resolution"] = pair
+
+    if "bitrate" in params:
+        bitrate = _require_int(params["bitrate"], "碼率")
+        low, high = RENDER_BITRATE_RANGE
+        if not low <= bitrate <= high:
+            raise _render_fail(f"碼率必須介於 {low}～{high} kbps（讀到 {bitrate}）")
+        normalized["bitrate"] = bitrate
+
+    if "trans_enabled" in params:
+        if not isinstance(params["trans_enabled"], bool):
+            raise _render_fail("過渡開關必須是布林值（true／false），讀到 "
+                               f"{params['trans_enabled']!r}")
+        normalized["trans_enabled"] = params["trans_enabled"]
+
+    if "trans_duration" in params:
+        duration = _require_number(params["trans_duration"], "過渡時長")
+        if duration < 0:
+            raise _render_fail(f"過渡時長不可為負（讀到 {duration} 秒）")
+        normalized["trans_duration"] = duration
+
+    if "encoder" in params:
+        encoder = params["encoder"]
+        if not isinstance(encoder, str):
+            raise _render_fail(f"編碼器要寫編碼器名（字串），讀到 {type(encoder).__name__}")
+        encoder = encoder.strip()
+        allowed = allowed_encoders()
+        if encoder and encoder not in allowed:
+            raise _render_fail(f"不支援的編碼器【{encoder}】；可選：自動、"
+                               + "、".join(allowed))
+        normalized["encoder"] = encoder
+
+    if "brightness" in params:
+        brightness = _require_number(params["brightness"], "背景亮度")
+        low, high = RENDER_BRIGHTNESS_RANGE
+        if not low <= brightness <= high:
+            raise _render_fail(f"背景亮度必須介於 {low}～{high}（讀到 {brightness}）")
+        normalized["brightness"] = brightness
+
+    return normalized
+
+
+def apply_render_settings(params: dict) -> dict:
+    """驗證後把畫面渲染參數寫回 `global_config.yaml`，回傳寫入後的 `read_render_settings()`。
+
+    寫回方式（刻意不用「只寫自己的片段」）：先用 `core.paths.read_global_config` 讀整份，
+    只覆蓋 `_RENDER_CONFIG_KEYS` 這六個鍵，再整份交給 `core.paths.write_global_config`。
+    `DATA_ROOT`／`DOWNLOADER`／`SEARCH_*` 這些無關鍵因此一個都不會掉。
+    注意 `write_global_config` 是 yaml.dump 整份重寫，**既有註解不會保留**——那是
+    `core/paths.py` 的既有行為（本任務不可改 paths.py），不是本函式新引入的。
+
+    接受部分鍵：只給 `{"bitrate": 8000}` 就只改碼率。不合法（分辨率不是兩個正整數、
+    碼率超出 `RENDER_BITRATE_RANGE`、過渡時長 < 0、編碼器不在 `allowed_encoders()`、
+    亮度超出 `RENDER_BRIGHTNESS_RANGE`、`params` 不是映射、有不認識的鍵）一律
+    `CoreError("render_settings_invalid", 人話)`，且**一個字都不寫進檔案**。
+    寫檔失敗 → `CoreError("render_settings_write_failed", 人話)`。
+    """
+    if not isinstance(params, dict):
+        raise _render_fail(f"畫面參數必須是一個映射（dict），讀到 {type(params).__name__}")
+    normalized = _validate_render(params)
+
+    config = _read_config_guarded()
+    updated = dict(config)
+    for key, value in normalized.items():
+        updated[_RENDER_CONFIG_KEYS[key]] = value
+    try:
+        write_global_config(updated)
+    except (OSError, ValueError) as exc:
+        raise CoreError("render_settings_write_failed", f"畫面參數寫回失敗：{exc}") from exc
+    # 回傳重新從檔案讀回來的值：寫入是否真的落盤，這裡再看一次（不是回傳入參）。
+    return read_render_settings()
+
+
 __all__ = [
     "DOWNLOADER_NAMES",
     "SEARCH_MAX_RESULTS_RANGE",
     "SEARCH_SCAN_PAGES_RANGE",
+    "RENDER_BITRATE_RANGE",
+    "RENDER_BRIGHTNESS_RANGE",
+    "AUTO_ENCODER",
+    "allowed_encoders",
+    "render_encoder_choices",
+    "read_render_settings",
+    "apply_render_settings",
     "read_settings",
     "apply_settings",
     "downloader_state",

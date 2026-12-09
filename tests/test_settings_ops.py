@@ -9,6 +9,10 @@
 - `list_videos`／`set_video_source`：改完再讀一致、未知 clip_id 丟 CoreError、快取標記清除。
 - `regen_resources`：委派 `prepare_ops.run_cards` 與回傳形狀。
 - `apply_theme`：套模板（含 `custom_` 解鎖）與 regen 時的 manifest run 收尾。
+- `read_render_settings`／`apply_render_settings`：預設值、合法更新、各類非法參數
+  （CoreError 且原檔一字不動）、無關配置鍵完整保留、read／apply 往返一致。
+  這批測試一律把 `core.paths.GLOBAL_CONFIG_PATH` 指到臨時檔，並在每個測試前後比對
+  真 `global_config.yaml` 的位元組（那是使用者的真實設定，測試不准碰）。
 - 架構守門：AST 掃 `core/settings_ops.py` 禁 import streamlit／nicegui／utils。
 """
 from __future__ import annotations
@@ -508,6 +512,227 @@ class ApplyThemeTest(unittest.TestCase):
         with self.assertRaises(CoreError) as ctx:
             settings_ops.apply_theme({}, "default")
         self.assertEqual(ctx.exception.code, "save_paths_invalid")
+
+
+# --------------------------------------------------------------------- 畫面渲染參數
+
+REAL_CONFIG_PATH = os.path.join(ROOT, "global_config.yaml")
+
+
+def _write_yaml(path: str, data) -> None:
+    import yaml
+
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        yaml.dump(data, handle)
+
+
+def _read_yaml(path: str):
+    import yaml
+
+    with open(path, "r", encoding="utf-8") as handle:
+        return yaml.load(handle, Loader=yaml.FullLoader)
+
+
+def _file_bytes(path: str) -> bytes:
+    with open(path, "rb") as handle:
+        return handle.read()
+
+
+def _render_config() -> dict:
+    """一份像真的 global_config.yaml：四個渲染鍵 + 一堆無關鍵（apply 不准丟）。"""
+    return {
+        "VIDEO_RES": (1920, 1080),  # 真檔存的就是 !!python/tuple
+        "VIDEO_BITRATE": 5000,
+        "VIDEO_TRANS_ENABLE": True,
+        "VIDEO_TRANS_TIME": 1.5,
+        "DATA_ROOT": "../chu-gen",
+        "DOWNLOADER": "yt-dlp",
+        "CLIP_PLAY_TIME": 10,
+        "SEARCH_WAIT_TIME": [1, 10],
+        "CUSTOMER_PO_TOKEN": {"po_token": "", "visitor_data": ""},
+    }
+
+
+class RenderSettingsTest(unittest.TestCase):
+    """④ 匯出「改畫面參數」的存檔層契約（`global_config.yaml`）。
+
+    全程只碰臨時檔：`core.paths.GLOBAL_CONFIG_PATH` 被指到 TemporaryDirectory，
+    真檔則在 setUp／tearDown 兩端比對位元組（測試若誤寫真檔就會紅在 tearDown）。
+    """
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = os.path.join(tmp.name, "global_config.yaml")
+        _write_yaml(self.path, _render_config())
+        real_before = _file_bytes(REAL_CONFIG_PATH)
+        patcher = mock.patch("core.paths.GLOBAL_CONFIG_PATH", self.path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(lambda: self.assertEqual(
+            _file_bytes(REAL_CONFIG_PATH), real_before, "測試動到了真的 global_config.yaml"))
+
+    def test_patched_path_is_not_the_real_file(self):
+        self.assertEqual(paths.GLOBAL_CONFIG_PATH, self.path)
+        self.assertNotEqual(paths.GLOBAL_CONFIG_PATH, REAL_CONFIG_PATH)
+
+    def test_read_returns_what_the_renderer_would_use(self):
+        self.assertEqual(settings_ops.read_render_settings(), {
+            "resolution": [1920, 1080],  # yaml tuple 收成 JSON 友善的 list
+            "bitrate": 5000,
+            "trans_enabled": True,
+            "trans_duration": 1.5,
+            "encoder": "",
+            "brightness": 0.0,
+        })
+
+    def test_read_falls_back_like_export_ops_when_keys_are_missing(self):
+        _write_yaml(self.path, {"DATA_ROOT": "../chu-gen"})
+        values = settings_ops.read_render_settings()
+        self.assertEqual(values["resolution"], [1920, 1080])
+        self.assertEqual(values["bitrate"], 5000)
+        self.assertTrue(values["trans_enabled"])
+        self.assertEqual(values["trans_duration"], 0.0)
+        self.assertEqual(values["encoder"], "")
+        self.assertEqual(values["brightness"], 0.0)
+
+    def test_read_tolerates_broken_resolution(self):
+        _write_yaml(self.path, dict(_render_config(), VIDEO_RES="1280x720"))
+        # 字串會被 list() 拆成字元（export_ops 會算出 1×2 的假分辨率），這裡一律退讓
+        self.assertEqual(settings_ops.read_render_settings()["resolution"], [1920, 1080])
+        _write_yaml(self.path, dict(_render_config(), VIDEO_RES=1920))
+        self.assertEqual(settings_ops.read_render_settings()["resolution"], [1920, 1080])
+
+    def test_apply_writes_values_and_round_trips(self):
+        applied = settings_ops.apply_render_settings({
+            "resolution": [1280, 720],
+            "bitrate": 8000,
+            "trans_enabled": False,
+            "trans_duration": 2.5,
+            "encoder": "h264_nvenc",
+            "brightness": -0.3,
+        })
+        self.assertEqual(applied["resolution"], [1280, 720])
+        self.assertEqual(applied["bitrate"], 8000)
+        self.assertFalse(applied["trans_enabled"])
+        self.assertEqual(applied["trans_duration"], 2.5)
+        self.assertEqual(applied["encoder"], "h264_nvenc")
+        self.assertEqual(applied["brightness"], -0.3)
+
+        on_disk = _read_yaml(self.path)  # 真的落盤了，不是只回傳
+        self.assertEqual(on_disk["VIDEO_RES"], [1280, 720])
+        self.assertEqual(on_disk["VIDEO_BITRATE"], 8000)
+        self.assertFalse(on_disk["VIDEO_TRANS_ENABLE"])
+        self.assertEqual(on_disk["VIDEO_TRANS_TIME"], 2.5)
+        self.assertEqual(on_disk["VIDEO_ENCODER"], "h264_nvenc")
+        self.assertEqual(on_disk["VIDEO_BRIGHTNESS"], -0.3)
+        self.assertEqual(settings_ops.read_render_settings(), applied, "read／apply 往返要一致")
+
+    def test_apply_keeps_unrelated_config_keys(self):
+        original = _render_config()
+        settings_ops.apply_render_settings({"bitrate": 6000})
+        on_disk = _read_yaml(self.path)
+        for key, value in original.items():
+            if key.startswith("VIDEO_"):
+                continue
+            self.assertEqual(on_disk[key], value, f"無關的配置鍵【{key}】被丟掉了")
+        self.assertEqual(on_disk["VIDEO_BITRATE"], 6000)
+        # 沒給的渲染鍵原樣留著（真檔的 VIDEO_RES 本來就是 yaml tuple，這裡不強行改型別）
+        self.assertEqual(list(on_disk["VIDEO_RES"]), [1920, 1080])
+
+    def test_apply_partial_only_touches_given_keys(self):
+        settings_ops.apply_render_settings({"trans_duration": 3})
+        on_disk = _read_yaml(self.path)
+        self.assertEqual(on_disk["VIDEO_TRANS_TIME"], 3.0)
+        self.assertEqual(on_disk["VIDEO_BITRATE"], 5000)
+        self.assertTrue(on_disk["VIDEO_TRANS_ENABLE"])
+
+    def test_apply_accepts_every_encoder_in_the_variables_table(self):
+        for codec in settings_ops.allowed_encoders():
+            with self.subTest(codec=codec):
+                self.assertEqual(
+                    settings_ops.apply_render_settings({"encoder": codec})["encoder"], codec)
+        self.assertEqual(settings_ops.apply_render_settings({"encoder": ""})["encoder"], "")
+
+    def test_encoder_list_comes_from_core_variables(self):
+        from core import variables
+
+        expected = list(variables.ENCODER_BY_CODEC)
+        expected += [codec for codec in variables.SOFTWARE_ENCODERS
+                     if codec not in variables.ENCODER_BY_CODEC]
+        self.assertEqual(settings_ops.allowed_encoders(), expected)
+        choices = settings_ops.render_encoder_choices()
+        self.assertEqual(choices[0]["codec"], "")
+        self.assertEqual([item["codec"] for item in choices[1:]],
+                         [row["codec"] for row in variables.HW_ENCODERS])
+        for item in choices:
+            self.assertEqual(set(item), {"codec", "label"})
+            self.assertTrue(str(item["label"]).strip())
+
+    def _invalid(self, params) -> CoreError:
+        """不合法參數：丟 CoreError("render_settings_invalid")，且原檔一個字都不動。"""
+        before = _file_bytes(self.path)
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.apply_render_settings(params)
+        self.assertEqual(ctx.exception.code, "render_settings_invalid")
+        self.assertTrue(ctx.exception.message)
+        self.assertEqual(_file_bytes(self.path), before, "不合法參數不准覆蓋原檔")
+        return ctx.exception
+
+    def test_rejects_resolution_that_is_not_two_positive_ints(self):
+        for bad in ([0, 1080], [-1920, 1080], [1920, -1080], [1920, 1080, 0],
+                    [True, 1080], [1920.5, 1080], ["1920", "1080"], "1920x1080",
+                    [1920], None):
+            with self.subTest(resolution=bad):
+                self._invalid({"resolution": bad})
+
+    def test_rejects_illegal_bitrate(self):
+        for bad in (0, -1, 999, 20001, 100000, "fast", True, None):
+            with self.subTest(bitrate=bad):
+                self._invalid({"bitrate": bad})
+
+    def test_rejects_negative_transition_duration(self):
+        for bad in (-0.1, -5, "1.5", True, None):
+            with self.subTest(duration=bad):
+                self._invalid({"trans_duration": bad})
+
+    def test_rejects_non_boolean_transition_switch(self):
+        self._invalid({"trans_enabled": "yes"})
+
+    def test_rejects_encoder_outside_the_allowed_list(self):
+        for bad in ("h264_foo", "nvenc", 123):
+            with self.subTest(encoder=bad):
+                self._invalid({"encoder": bad})
+
+    def test_rejects_brightness_out_of_range(self):
+        for bad in (-1.5, 1.5, "0.2", True, None):
+            with self.subTest(brightness=bad):
+                self._invalid({"brightness": bad})
+
+    def test_rejects_params_that_are_not_a_mapping(self):
+        for bad in ([("bitrate", 8000)], "bitrate=8000", None, 42):
+            with self.subTest(params=bad):
+                self._invalid(bad)
+
+    def test_rejects_unknown_or_empty_params(self):
+        self.assertIn("VIDEO_FPS", self._invalid({"VIDEO_FPS": 60}).message)
+        self._invalid({})
+
+    def test_write_failure_becomes_core_error_and_keeps_old_file(self):
+        before = _file_bytes(self.path)
+        with mock.patch.object(settings_ops, "write_global_config",
+                               side_effect=OSError("disk full")):
+            with self.assertRaises(CoreError) as ctx:
+                settings_ops.apply_render_settings({"bitrate": 8000})
+        self.assertEqual(ctx.exception.code, "render_settings_write_failed")
+        self.assertEqual(_file_bytes(self.path), before)
+
+    def test_unreadable_config_becomes_core_error(self):
+        os.remove(self.path)
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.read_render_settings()
+        self.assertEqual(ctx.exception.code, "settings_unreadable")
 
 
 # --------------------------------------------------------------------- 架構守門
