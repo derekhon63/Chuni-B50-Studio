@@ -25,15 +25,18 @@
 
 ## 畫面渲染參數（第 7 節；④ 匯出「改畫面參數」的存檔層）
 
-`read_render_settings`／`apply_render_settings` 只碰 `global_config.yaml` 的六個鍵，逐鍵
-核對過 `core/export_ops.py::_render_params`（第 161～176 行）：
+`read_render_settings`／`apply_render_settings` 只碰 `global_config.yaml` 的五個鍵，逐鍵
+核對過 `core/export_ops.py::_render_params`：
 
 - `VIDEO_RES`／`VIDEO_BITRATE`／`VIDEO_TRANS_ENABLE`／`VIDEO_TRANS_TIME`：渲染器真的會讀，
   改完下一輪匯出計畫就換指紋。
-- `VIDEO_ENCODER`／`VIDEO_BRIGHTNESS`：本檔新增的鍵，`_render_params` 目前**不讀**
-  （編碼器一律由 `core.ffmpeg.resolve_encoder` 實探；亮度用的是存檔 `customization.json`
-  的 `darkness`，那是 T2-2 樣式寫入的職責）。所以本輪只保證「驗證＋落盤＋不丟別的鍵」，
-  UI 必須把「只記錄、還不影響輸出」寫在畫面上，見 `read_render_settings` 的說明。
+- `VIDEO_ENCODER`：`_render_params` 現在真的會讀——strip 後非空且落在 `allowed_encoders()`
+  之內才算「使用者點名」，寫成 `{"hwaccel": True, "codec": <name>, "brand": …}`；空字串／
+  不認識的名字＝自動，仍由 `core.ffmpeg.detect_hw_encoder()` 實探。軟編（libx264／libx265）
+  也走同一支，`brand` 為 `None`。
+- `VIDEO_BRIGHTNESS` **已刪除**（死鍵：渲染器從來不讀 `global_config` 的亮度）。背景亮度
+  的唯一真源是存檔 `customization.json` 的 `darkness`，見第 8 節 `update_customization`；
+  `apply_render_settings` 寫回時會順手把舊存檔殘留的這個鍵清掉。
 
 ## 樣式／文本渲染參數（第 8 節；③ 剪輯「樣式」tab 的存檔層）
 
@@ -47,6 +50,10 @@
   `core.theme_jobs.update_customization_file`（沿用 `apply_preset_theme` 的寫檔慣例，
   不另創第二種寫法）。
 - 字體列舉在此封裝（`available_fonts`），UI 不准掃目錄。
+- **背景亮度**（`customization.json` 的 `darkness`，渲染器用它算 `eq=brightness`）也走
+  `update_customization`：`darkness` 必須是 `[-1.0, 1.0]` 內的數字，寫入仍由
+  `theme_jobs.update_customization_file` 做（`.bak`＋`custom_`＋schema 校驗＋原子寫）。
+  ④ 匯出頁的「背景亮度」控件就綁這個鍵；沒有 `customization.json` 的存檔不能調（先套模板）。
 
 ## 已知限制（不是本檔能修的，P5 前要決策，見交接報告）
 
@@ -723,29 +730,25 @@ def set_local_video(save_paths, clip_id, path, *, section="main") -> dict:
 # --------------------------------------------------------------------- 7. 畫面渲染參數
 #
 # 鍵的來源（2026-12-10 逐行核對 `core/export_ops.py`，不是猜的）：
-# - `VIDEO_RES`（第 161 行）、`VIDEO_BITRATE`（170）、`VIDEO_TRANS_ENABLE`（174）、
-#   `VIDEO_TRANS_TIME`（175）是 `_render_params()` 真的會讀的四個鍵，讀完交給
-#   `render_cpu.global_render_signature` 當「換了就要整批重渲」的判據。
-# - 編碼器：`_render_params()` 產的 `encoder_param` **刻意**不帶 codec、`hwaccel=False`
-#   （第 167～172 行），也就是說「一律由 `core.ffmpeg.resolve_encoder`／`detect_hw_encoder`
-#   實探」。舊 `st_pages/6_Compostie_Videos.py` 的「編碼器方案」下拉同樣只存在 session，
-#   該頁落盤的也只有 VIDEO_BITRATE／VIDEO_RES／VIDEO_TRANS_*（第 354～362 行）。
-# - 亮度：真正進成片的是存檔 `customization.json` 的 `darkness`
-#   （`export_ops._inspect` 第 293 行讀 `preview.load_style_config`，
-#   `render_cpu.global_render_signature` 第 170 行與各段 `eq=brightness=` 都用它），
-#   舊頁第 128 行的「背景亮度」也是寫回 styles（customization.json），不是 global_config。
-# 結論：`VIDEO_ENCODER`／`VIDEO_BRIGHTNESS` 是本檔新增的全域偏好鍵，本輪只負責
-# 「嚴格驗證＋落盤」，要真的改變輸出還得改 `export_ops._render_params`（不在 T2-1
-# 可動檔案清單內），UI 必須照實標示，不能假裝生效。
+# - `VIDEO_RES`／`VIDEO_BITRATE`／`VIDEO_TRANS_ENABLE`／`VIDEO_TRANS_TIME` 是
+#   `_render_params()` 真的會讀的四個鍵，讀完交給 `render_cpu.global_render_signature`
+#   當「換了就要整批重渲」的判據。
+# - 編碼器：`_render_params()` 現在會讀 `VIDEO_ENCODER`——strip 後非空、且落在
+#   `allowed_encoders()` 內才算「使用者點名」，此時它產的 `encoder_param` 是
+#   `{"hwaccel": True, "codec": <名>, "brand": …}`；空字串／不認識的名字＝自動，
+#   `encoder_param` 只有 `hwaccel=False`、沒有 codec，交給 `detect_hw_encoder()` 實探。
+#   判據在 `core.ffmpeg.resolve_encoder`（`hwaccel and codec` 兩個都給才生效）。
+# - 亮度：**`global_config.yaml` 沒有亮度鍵**（`VIDEO_BRIGHTNESS` 是死鍵，已刪）。
+#   真正進成片的是存檔 `customization.json` 的 `darkness`（`export_ops._inspect` 讀
+#   `preview.load_style_config`，`render_cpu.global_render_signature` 與各段
+#   `eq=brightness=` 都用它），所以它歸第 8 節的 `update_customization`，不在這裡。
+# 結論：本節只負責「嚴格驗證＋落盤＋不丟別的鍵」，一個鍵都不多抄。
 
 # 碼率上限的理由：舊 `st_pages/6_Compostie_Videos.py` 的自訂碼率輸入框就是 1000～20000
 # （`st.number_input("输入自定义码率 (kbps)", 1000, 20000, None, 100)`）；1080p60 的來源
 # 再往上加只會讓成片暴肥，畫質差異已經看不出來，而過低的碼率一定糊掉。
 RENDER_BITRATE_RANGE = (1000, 20000)
-# 亮度範圍對齊 ffmpeg 的 `eq=brightness`（-1..1 對應 ±255 的加值）與舊頁的背景亮度輸入框；
-# 0 代表「不修改」。
-RENDER_BRIGHTNESS_RANGE = (-1.0, 1.0)
-# 空字串＝「自動」：交給渲染器自己實探，這也是 export_ops 目前唯一會走的分支。
+# 空字串＝「自動」：交給渲染器自己實探（`detect_hw_encoder` 依 `HW_ENCODERS` 的優先序）。
 AUTO_ENCODER = ""
 
 DEFAULT_RENDER = {
@@ -754,17 +757,17 @@ DEFAULT_RENDER = {
     "trans_enabled": True,
     "trans_duration": 0.0,
     "encoder": AUTO_ENCODER,
-    "brightness": 0.0,
 }
 
-# 對外鍵 → global_config.yaml 的鍵（一對一；寫回只覆蓋這六個）
+# 對外鍵 → global_config.yaml 的鍵（一對一；寫回只覆蓋這五個）。
+# `brightness`／`VIDEO_BRIGHTNESS` 刻意不在這裡：背景亮度是存檔 `customization.json`
+# 的 `darkness`（第 8 節），寫進 global_config 只會被渲染器忽略，等於騙人。
 _RENDER_CONFIG_KEYS = {
     "resolution": "VIDEO_RES",
     "bitrate": "VIDEO_BITRATE",
     "trans_enabled": "VIDEO_TRANS_ENABLE",
     "trans_duration": "VIDEO_TRANS_TIME",
     "encoder": "VIDEO_ENCODER",
-    "brightness": "VIDEO_BRIGHTNESS",
 }
 
 
@@ -778,28 +781,62 @@ def allowed_encoders() -> list[str]:
     這裡不另抄一份名單：`ENCODER_BY_CODEC`（＝`HW_ENCODERS` 的字典視圖，含兩個軟編檔）
     為主，`SOFTWARE_ENCODERS` 補上表裡沒有的軟編碼器。換 ffmpeg 構建或加一個編碼器時
     只需要改 `core/variables.py`，本檔與頁面都不用動。
+
+    注意這是「**認得**的名字」，不是「本機現在跑得動的名字」：後者要實探（見
+    `render_encoder_choices`）。校驗用前者，避免使用者在沒有該顯卡的機器上存了一個
+    名字就被擋下來（存檔可以帶著走，渲染時 `ffmpeg` 會自己報錯到失敗清單）。
     """
     codecs = list(ENCODER_BY_CODEC)
     codecs += [codec for codec in SOFTWARE_ENCODERS if codec not in codecs]
     return codecs
 
 
-def render_encoder_choices() -> list[dict]:
+def _encoder_label(codec: str, name: str, *, kind: str) -> str:
+    """編碼器選項的顯示文字（硬件帶品牌；軟件不帶）。"""
+    brand = (ENCODER_BY_CODEC.get(codec) or {}).get("brand")
+    suffix = f"，{brand}" if brand else ""
+    return f"【{kind}】{name}（{codec}{suffix}）"
+
+
+def render_encoder_choices(saved: str = "") -> list[dict]:
     """④ 匯出頁「編碼器」下拉的選項：`[{"codec", "label"}]`，第一項恆為「自動」。
 
-    標籤照 `HW_ENCODERS` 的顯示名與品牌拼，不標「本機可不可用」——那要跑
-    `core.ffmpeg.probe_hw_encoders()` 實探（會叫 ffmpeg），不該在頁面構建時同步跑；
-    真的點名了用不動的編碼器，渲染時會由 `resolve_encoder` 的失敗路徑報出來。
+    **呼叫契約（重要）**：本函式會叫 `core.ffmpeg.probe_hw_encoders()`——它對每個候選
+    真的編一幀（進程級快取，但第一次仍會 spawn ffmpeg）。所以 UI 只能在
+    `await widgets.run_task(...)` 裡呼叫，**嚴禁**在頁面構建期同步跑。
+
+    選項只有三類：
+    1. `""`＝「自動（按本機實探最優）」；
+    2. `probe_hw_encoders()` 實探通過的硬體編碼器（沒裝的顯卡、macOS 專屬的
+       VideoToolbox 在 Windows 上都不會出現）；
+    3. `HW_ENCODERS` 裡 `software=True` 的軟體編碼器（libx264／libx265，永遠在列）。
+
+    `saved` 是「目前存檔裡已保存的編碼器名」（呼叫端傳 `read_render_settings()["encoder"]`）：
+    它若不在本機可用清單裡（換了機器、拔了顯卡、存檔來自別台），仍會保留一項並標註
+    「（本機目前不可用）」，避免下拉因為值沒有對應選項而整條變空、也讓使用者看得出
+    自己存了什麼。`saved` 留空＝不需要這個補位項。
     """
-    choices = [{"codec": AUTO_ENCODER,
-                "label": "自動（渲染器實探；目前 export_ops 一律走這條）"}]
+    from core.ffmpeg import probe_hw_encoders  # 延遲 import：這裡會 spawn ffmpeg
+
+    choices = [{"codec": AUTO_ENCODER, "label": "自動（按本機實探最優）"}]
+    listed = {AUTO_ENCODER}
+    for codec, name in list(probe_hw_encoders() or []):
+        codec = str(codec or "").strip()
+        if not codec or codec in listed:
+            continue
+        listed.add(codec)
+        choices.append({"codec": codec, "label": _encoder_label(codec, name, kind="硬件")})
     for row in HW_ENCODERS:
-        kind = "軟件" if row.get("software") else "硬件"
-        brand = f"，{row['brand']}" if row.get("brand") else ""
-        choices.append({
-            "codec": row["codec"],
-            "label": f"【{kind}】{row['name']}（{row['codec']}{brand}）",
-        })
+        if not row.get("software") or row["codec"] in listed:
+            continue
+        listed.add(row["codec"])
+        choices.append({"codec": row["codec"],
+                        "label": _encoder_label(row["codec"], row["name"], kind="軟件")})
+    leftover = str(saved or "").strip()
+    if leftover and leftover not in listed:
+        name = (ENCODER_BY_CODEC.get(leftover) or {}).get("name") or leftover
+        choices.append({"codec": leftover,
+                        "label": f"【已保存】{name}（{leftover}）——（本機目前不可用）"})
     return choices
 
 
@@ -837,15 +874,14 @@ def read_render_settings() -> dict:
           "trans_enabled": True,        # VIDEO_TRANS_ENABLE
           "trans_duration": 1.5,        # VIDEO_TRANS_TIME（秒，≥ 0）
           "encoder": "",                # VIDEO_ENCODER；""＝自動（渲染器實探）
-          "brightness": 0.0,            # VIDEO_BRIGHTNESS（-1.0～1.0）
         }
 
     缺鍵／壞值的退讓值與 `export_ops._render_params()` 完全相同（1920×1080、5000 kbps、
     過渡開、0 秒），因為本函式要回報的是「渲染器實際會用的值」，不是「檔案寫得多漂亮」。
     擋壞值是 `apply_render_settings` 的事，讀不擋。
 
-    `encoder`／`brightness` 是新增的全域鍵，`export_ops` 目前不讀（原因見模組 docstring
-    第 7 節）；UI 顯示時要把這件事寫出來。
+    這裡**沒有亮度**：背景亮度的唯一真源是存檔 `customization.json` 的 `darkness`
+    （`read_customization`／`update_customization`）。`VIDEO_BRIGHTNESS` 是已刪除的死鍵。
     """
     config = _read_config_guarded()
     return {
@@ -855,8 +891,6 @@ def read_render_settings() -> dict:
         "trans_duration": _read_number(config.get("VIDEO_TRANS_TIME"), float,
                                        DEFAULT_RENDER["trans_duration"]),
         "encoder": str(config.get("VIDEO_ENCODER") or "").strip(),
-        "brightness": _read_number(config.get("VIDEO_BRIGHTNESS"), float,
-                                   DEFAULT_RENDER["brightness"]),
     }
 
 
@@ -927,13 +961,6 @@ def _validate_render(params: dict) -> dict:
                                + "、".join(allowed))
         normalized["encoder"] = encoder
 
-    if "brightness" in params:
-        brightness = _require_number(params["brightness"], "背景亮度")
-        low, high = RENDER_BRIGHTNESS_RANGE
-        if not low <= brightness <= high:
-            raise _render_fail(f"背景亮度必須介於 {low}～{high}（讀到 {brightness}）")
-        normalized["brightness"] = brightness
-
     return normalized
 
 
@@ -941,16 +968,22 @@ def apply_render_settings(params: dict) -> dict:
     """驗證後把畫面渲染參數寫回 `global_config.yaml`，回傳寫入後的 `read_render_settings()`。
 
     寫回方式（刻意不用「只寫自己的片段」）：先用 `core.paths.read_global_config` 讀整份，
-    只覆蓋 `_RENDER_CONFIG_KEYS` 這六個鍵，再整份交給 `core.paths.write_global_config`。
+    只覆蓋 `_RENDER_CONFIG_KEYS` 這五個鍵，再整份交給 `core.paths.write_global_config`。
     `DATA_ROOT`／`DOWNLOADER`／`SEARCH_*` 這些無關鍵因此一個都不會掉。
     注意 `write_global_config` 是 yaml.dump 整份重寫，**既有註解不會保留**——那是
     `core/paths.py` 的既有行為（本任務不可改 paths.py），不是本函式新引入的。
 
+    寫回前順手 `updated.pop("VIDEO_BRIGHTNESS", None)`：這個鍵是已刪除的死鍵（渲染器從
+    來不讀它），舊存檔／舊版本殘留下來只會讓人以為亮度在這裡調，所以一次寫回就清乾淨。
+
     接受部分鍵：只給 `{"bitrate": 8000}` 就只改碼率。不合法（分辨率不是兩個正整數、
     碼率超出 `RENDER_BITRATE_RANGE`、過渡時長 < 0、編碼器不在 `allowed_encoders()`、
-    亮度超出 `RENDER_BRIGHTNESS_RANGE`、`params` 不是映射、有不認識的鍵）一律
+    `params` 不是映射、有不認識的鍵——含已刪除的 `brightness`）一律
     `CoreError("render_settings_invalid", 人話)`，且**一個字都不寫進檔案**。
     寫檔失敗 → `CoreError("render_settings_write_failed", 人話)`。
+
+    背景亮度不在這裡：它住在存檔 `customization.json` 的 `darkness`，入口是
+    `update_customization(save_paths, {"darkness": …})`（第 8 節）。
     """
     if not isinstance(params, dict):
         raise _render_fail(f"畫面參數必須是一個映射（dict），讀到 {type(params).__name__}")
@@ -960,6 +993,8 @@ def apply_render_settings(params: dict) -> dict:
     updated = dict(config)
     for key, value in normalized.items():
         updated[_RENDER_CONFIG_KEYS[key]] = value
+    # 死鍵清理：舊存檔殘留的 VIDEO_BRIGHTNESS 不再有任何消費者，寫回時一併移除。
+    updated.pop("VIDEO_BRIGHTNESS", None)
     try:
         write_global_config(updated)
     except (OSError, ValueError) as exc:
@@ -979,15 +1014,21 @@ def apply_render_settings(params: dict) -> dict:
 # 校驗區間刻意與 `core/text_render.resolve_text_style_params` 的夾取範圍對齊
 # （font_size 夾在 10～140、stroke_width 夾在 0～12）：超出範圍的值就算寫進存檔也不會生效，
 # 不如在寫入前擋下來，讓使用者知道真正會被畫出來的是什麼。
+#
+# 背景亮度（`darkness`）同一個入口：渲染器在 `preview`／`render_cpu` 用
+# `shift = int(round(darkness * 255))` 把它換成 `eq=brightness` 的加值，ffmpeg 的
+# `eq=brightness` 只吃 -1..1，所以區間就取 [-1.0, 1.0]，0 代表「不修改」。
 
 TEXT_FONT_SIZE_RANGE = (10, 140)
 TEXT_STROKE_WIDTH_RANGE = (0, 12)
+DARKNESS_RANGE = (-1.0, 1.0)
 TEXT_H_ALIGNS = ("left", "center", "right")
 TEXT_V_ALIGNS = ("top", "center", "bottom")
 # `section` 收存檔的軌道名（main／intro／ending），也接受已正規化過的段名（content／intro）。
 TEXT_SECTION_KEYS = {"main": "content", "content": "content", "intro": "intro", "ending": "intro"}
+# 可寫的 flat 鍵；`darkness` 是存檔根節點上的鍵（不屬於 styleConfig／layoutConfig）。
 TEXT_PATCH_KEYS = ("section", "font", "size", "stroke_enable", "stroke_width",
-                   "horizontal", "vertical")
+                   "horizontal", "vertical", "darkness")
 
 
 def _text_fail(message: str) -> CoreError:
@@ -1147,14 +1188,24 @@ def _validate_customization_patch(patch) -> dict:
             raise _text_fail(f"垂直對齊只能是 {'／'.join(TEXT_V_ALIGNS)}"
                              f"（讀到 {patch['vertical']!r}）")
         normalized["vertical"] = value
+    if "darkness" in patch:
+        raw = patch["darkness"]
+        # bool 是 int 的子類：不擋的話 True 會被寫成 1.0，亮度直接跳到上限
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise _text_fail(f"背景亮度必須是數字（-1.0～1.0），讀到 {raw!r}")
+        low, high = DARKNESS_RANGE
+        if not low <= float(raw) <= high:
+            raise _text_fail(f"背景亮度必須介於 {low}～{high}（讀到 {raw}）")
+        normalized["darkness"] = float(raw)
     return normalized
 
 
 def _customization_patch(normalized: dict) -> dict:
-    """flat 參數 → `customization.json` 的 `styleConfig`／`layoutConfig` 片段。
+    """flat 參數 → `customization.json` 的 `styleConfig`／`layoutConfig` 片段（＋`darkness`）。
 
     只帶「有給的鍵」：`stroke` 只在使用者有改開關／線寬時才出現，讓深度合併保留原來的
-    `stroke.color`；沒改的字體／字號也一樣不會被覆寫。
+    `stroke.color`；沒改的字體／字號也一樣不會被覆寫。`darkness` 是存檔根節點上的鍵，
+    直接放在 patch 頂層（`preview`／`render_cpu` 就是從根節點讀它）。
     """
     section = normalized["section"]
     style, align = {}, {}
@@ -1178,6 +1229,8 @@ def _customization_patch(normalized: dict) -> dict:
         patch["styleConfig"] = {section: style}
     if align:
         patch["layoutConfig"] = {section: {"AlignConfig": align}}
+    if "darkness" in normalized:
+        patch["darkness"] = normalized["darkness"]
     return patch
 
 
@@ -1185,11 +1238,12 @@ def update_customization(save_paths, patch) -> dict:
     """把文本渲染參數寫進存檔的 `customization.json`，回傳寫入後的完整樣式 dict。
 
     `patch` 是 flat 映射，可用的鍵：`section`（main／intro／ending，省略＝main）、
-    `font`、`size`、`stroke_enable`、`stroke_width`、`horizontal`、`vertical`。
-    只給 `{"size": 32}` 就只改主片字號；`darkness`、`position`、沒 patch 到的
-    `styleConfig`／`layoutConfig` 欄位（含深層的 `stroke.color`、`AlignConfig` 其他鍵）
-    一個都不動。`section` 會映射到 `styleConfig.content`（main）或 `styleConfig.intro`
-    （片頭片尾），與 `core/preview.base_render_config` 同一個映射。
+    `font`、`size`、`stroke_enable`、`stroke_width`、`horizontal`、`vertical`、`darkness`。
+    只給 `{"size": 32}` 就只改主片字號；只給 `{"darkness": -0.2}` 就只改背景亮度。
+    `position` 與沒 patch 到的 `styleConfig`／`layoutConfig` 欄位（含深層的
+    `stroke.color`、`AlignConfig` 其他鍵）一個都不動。`section` 會映射到
+    `styleConfig.content`（main）或 `styleConfig.intro`（片頭片尾），與
+    `core/preview.base_render_config` 同一個映射；`darkness` 是存檔根節點上的鍵。
 
     合併／`themes` 的 `custom_` 前綴／`.bak` 備份／原子寫入全部委派
     `theme_jobs.update_customization_file`（本函式不重寫合併邏輯，也不自己開檔）。
@@ -1202,6 +1256,7 @@ def update_customization(save_paths, patch) -> dict:
     - 描邊線寬不是 `TEXT_STROKE_WIDTH_RANGE`（0～12）內的整數
     - 水平對齊不在 left／center／right、垂直對齊不在 top／center／bottom
     - 描邊開關不是布林值
+    - `darkness` 不是數字或超出 `DARKNESS_RANGE`（-1.0～1.0）
 
     檔案層錯誤碼與 `read_customization`／`theme_jobs.update_customization_file` 相同
     （`save_paths_invalid`／`customization_missing`／`customization_unreadable`／
@@ -1219,7 +1274,6 @@ __all__ = [
     "SEARCH_MAX_RESULTS_RANGE",
     "SEARCH_SCAN_PAGES_RANGE",
     "RENDER_BITRATE_RANGE",
-    "RENDER_BRIGHTNESS_RANGE",
     "AUTO_ENCODER",
     "allowed_encoders",
     "render_encoder_choices",
@@ -1227,6 +1281,7 @@ __all__ = [
     "apply_render_settings",
     "TEXT_FONT_SIZE_RANGE",
     "TEXT_STROKE_WIDTH_RANGE",
+    "DARKNESS_RANGE",
     "TEXT_H_ALIGNS",
     "TEXT_V_ALIGNS",
     "TEXT_SECTION_KEYS",

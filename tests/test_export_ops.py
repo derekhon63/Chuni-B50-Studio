@@ -827,6 +827,75 @@ class OnlyNamesRenderTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# _render_params：VIDEO_ENCODER 的「使用者指定」vs「自動」
+# ---------------------------------------------------------------------------
+
+
+class RenderParamsTest(unittest.TestCase):
+    """`VIDEO_ENCODER` 是「使用者點名編碼器」的唯一入口（真的走 `_render_params` 分支）。
+
+    判據在 `core.ffmpeg.resolve_encoder`：`if encoder_param.get('hwaccel') and
+    encoder_param.get('codec')`——只給 codec 不給 hwaccel 不會生效，所以這裡斷言的是
+    「兩個都給」，不是「有 codec 就好」。config 一律經 `core.paths.read_global_config`
+    餵進去（真的 `global_config.yaml` 一個位元組都不碰）。
+    """
+
+    def _params(self, **config) -> dict:
+        base = {"VIDEO_RES": (1920, 1080), "VIDEO_BITRATE": 5000,
+                "VIDEO_TRANS_ENABLE": True, "VIDEO_TRANS_TIME": 1.0}
+        base.update(config)
+        with mock.patch("core.paths.read_global_config", return_value=base):
+            encoder_param, trans_param = export_ops._render_params()
+        return {"encoder": encoder_param, "trans": trans_param}
+
+    def test_empty_encoder_means_auto(self):
+        encoder = self._params(VIDEO_ENCODER="")["encoder"]
+        self.assertFalse(encoder["hwaccel"])
+        self.assertIsNone(encoder["brand"])
+        self.assertNotIn("codec", encoder, "自動分支不准帶 codec，否則會蓋掉實探")
+        self.assertEqual(encoder["bitrate"], 5000)
+        self.assertEqual(encoder["resolution"], (1920, 1080))
+
+    def test_whitespace_and_missing_key_mean_auto(self):
+        self.assertNotIn("codec", self._params(VIDEO_ENCODER="   ")["encoder"])
+        self.assertFalse(self._params(VIDEO_ENCODER="   ")["encoder"]["hwaccel"])
+        missing = self._params()["encoder"]      # 完全沒有 VIDEO_ENCODER 這個鍵
+        self.assertFalse(missing["hwaccel"])
+        self.assertNotIn("codec", missing)
+
+    def test_software_encoder_is_honoured(self):
+        encoder = self._params(VIDEO_ENCODER="libx264")["encoder"]
+        self.assertTrue(encoder["hwaccel"], "只給 codec 不算指定，hwaccel 必須一起給")
+        self.assertEqual(encoder["codec"], "libx264")
+        self.assertIsNone(encoder["brand"], "軟編沒有品牌")
+
+    def test_software_encoder_is_stripped_and_x265_works(self):
+        encoder = self._params(VIDEO_ENCODER="  libx265  ")["encoder"]
+        self.assertTrue(encoder["hwaccel"])
+        self.assertEqual(encoder["codec"], "libx265")
+        self.assertIsNone(encoder["brand"])
+
+    def test_hardware_encoder_carries_its_brand(self):
+        encoder = self._params(VIDEO_ENCODER="h264_qsv")["encoder"]
+        self.assertTrue(encoder["hwaccel"])
+        self.assertEqual(encoder["codec"], "h264_qsv")
+        self.assertEqual(encoder["brand"], "Intel")
+
+    def test_unknown_encoder_falls_back_to_auto(self):
+        encoder = self._params(VIDEO_ENCODER="不存在")["encoder"]
+        self.assertFalse(encoder["hwaccel"])
+        self.assertIsNone(encoder["brand"])
+        self.assertNotIn("codec", encoder)
+
+    def test_transition_and_resolution_are_untouched(self):
+        params = self._params(VIDEO_TRANS_ENABLE=False, VIDEO_TRANS_TIME=2.5,
+                              VIDEO_RES=(1280, 720), VIDEO_ENCODER="h264_nvenc")
+        self.assertEqual(params["trans"], {"enabled": False, "duration": 2.5})
+        self.assertEqual(params["encoder"]["resolution"], (1280, 720))
+        self.assertEqual(params["encoder"]["brand"], "NVIDIA")
+
+
+# ---------------------------------------------------------------------------
 # 邊界守門：AST 掃 import
 # ---------------------------------------------------------------------------
 

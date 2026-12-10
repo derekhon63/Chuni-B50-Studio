@@ -22,6 +22,9 @@ from typing import Callable, Optional, Sequence
 from core import paths as core_paths
 from core import preview, save_state
 from core.contracts import CoreError, NotReady
+# 編碼器總表只有一份（`core.variables`）：`VIDEO_ENCODER` 要填的 `brand` 從這裡查，
+# 不在本檔另抄一張「codec → 品牌」的表。`core.variables` 只 import os，沒有額外重量。
+from core.variables import ENCODER_BY_CODEC
 
 # 進度寫進 manifest 的 kind：與 prepare_ops 一樣用「步驟名」而不是「頁碼」，
 # derive／UI 看到 run.kind 就知道現在在哪一頁跑。
@@ -154,9 +157,24 @@ def _clean_failures(messages, limit: int = 8) -> list:
 def _render_params() -> tuple[dict, dict]:
     """從 `global_config.yaml` 取本次渲染參數（與舊頁 6 同一組鍵、同一組預設值）。
 
-    `encoder_param` 刻意只給「使用者沒點名」的形狀（hwaccel=False）：編碼器由渲染器內的
-    `resolve_encoder`／`detect_hw_encoder` 實探決定，指紋記的與實際用的是同一個值。
+    `VIDEO_ENCODER` 是「使用者點名編碼器」的唯一入口：
+
+    - strip 後非空、且落在 `core.settings_ops.allowed_encoders()`（唯一真源是
+      `core.variables` 的總表）之內 → 視為指定，`encoder_param` 必須**同時**帶
+      `hwaccel=True` 與 `codec`：`core.ffmpeg.resolve_encoder` 的判據是
+      `if encoder_param.get('hwaccel') and encoder_param.get('codec'):`，只塞 codec
+      不會生效（會退回自動實探）。`brand` 照 `ENCODER_BY_CODEC` 填；軟編
+      （libx264／libx265）也在表裡，同樣走這支，`brand` 給 `None`。
+    - 空字串／不認識的名字 → 自動：`hwaccel=False`、`brand=None`、**不設 codec**，
+      交給 `detect_hw_encoder()` 依 `HW_ENCODERS` 的優先序實探，指紋記的與實際用的是
+      同一個值。
+
+    `settings_ops` 在函式內延遲 import：`core.settings_ops` → `core.fetch_settings` →
+    `core.crawler` 這條鏈會背下載器與網路套件，而匯出（含 CLI）只需要一份編碼器名單；
+    順便也讓「日後 settings_ops 反向 import export_ops」不會變成循環 import。
     """
+    from core import settings_ops  # 延遲 import：避免把抓取／下載器那條鏈拉進渲染路徑
+
     config = core_paths.read_global_config() or {}
     resolution = config.get("VIDEO_RES") or (1920, 1080)
     try:
@@ -170,6 +188,11 @@ def _render_params() -> tuple[dict, dict]:
         "bitrate": int(config.get("VIDEO_BITRATE") or 5000),
         "resolution": resolution,
     }
+    encoder = str(config.get("VIDEO_ENCODER") or "").strip()
+    if encoder and encoder in settings_ops.allowed_encoders():
+        encoder_param["hwaccel"] = True
+        encoder_param["codec"] = encoder
+        encoder_param["brand"] = ENCODER_BY_CODEC.get(encoder, {}).get("brand") or None
     trans_param = {
         "enabled": bool(config.get("VIDEO_TRANS_ENABLE", True)),
         "duration": float(config.get("VIDEO_TRANS_TIME") or 0),

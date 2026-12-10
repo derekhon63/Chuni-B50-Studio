@@ -2,19 +2,28 @@
 
 對照舊版 `st_pages/6_Compostie_Videos.py`：覆蓋／只渲染片段／碼率／編碼器／過渡這些
 渲染參數，存檔層入口在 `core.settings_ops.read_render_settings`／`apply_render_settings`
-（寫回 `global_config.yaml`，無關的鍵原樣保留）。表單初值一律來自 core，不在此寫死；
-其中編碼器與亮度是新增的全域鍵，渲染器端還沒接（`export_ops._render_params` 仍實探
-編碼器、亮度仍以存檔 `customization.json` 的 `darkness` 為準），卡片上照實標示。
+（寫回 `global_config.yaml`，無關的鍵原樣保留）。表單初值一律來自 core，不在此寫死。
+兩件事分開存，別再混在一起：
+
+- 分辨率／碼率／過渡／**編碼器** → `global_config.yaml`，`export_ops._render_params`
+  真的會讀（編碼器非空且合法時以 `hwaccel+codec` 指定，空字串＝自動實探）。
+- **背景亮度** → 當前存檔的 `customization.json["darkness"]`
+  （`settings_ops.update_customization`），那是渲染器 `eq=brightness` 的唯一真源；
+  沒有樣式檔的存檔不能調（先在 ② 準備套用模板）。
+
+表單本身在 `export_params_panel`（避免本檔超過 400 行守門線；下拉選項與亮度讀值都在
+`await widgets.run_task(...)` 裡完成，不在頁面構建期同步跑 ffmpeg）。
 真正能跑的是烘焙、渲染、拼接與一鍵出片（全部 core 入口）。
 """
 from __future__ import annotations
 
 from nicegui import ui
 
-from core import export_ops, settings_ops
+from core import export_ops
 from core.contracts import CoreError, NotReady
 from core.paths import open_file_explorer
 from ui_nicegui import shell, status, widgets
+from ui_nicegui.pages import export_params_panel
 
 FILTERS = ("全部", "要渲染", "可沿用", "缺檔")
 
@@ -24,7 +33,7 @@ def register(session) -> None:
     async def export_page():
         with shell.frame("④ 匯出", session=session, active="/export"):
             state = {"plan": {}, "filter": "全部", "force": False, "limit": None,
-                     "threads": 4, "lines": [], "params": {}, "params_error": ""}
+                     "threads": 4, "lines": [], "form": {}, "form_error": ""}
 
             @ui.refreshable
             async def plan_block() -> None:
@@ -55,17 +64,27 @@ def register(session) -> None:
                     for line in state["lines"]:
                         ui.label(line).classes("text-xs")
 
+            @ui.refreshable
+            async def form_block() -> None:
+                """畫面參數＋背景亮度表單：一次後台讀完（編碼器選項會實探 ffmpeg）。
+
+                讀值全部在 `widgets.run_task` 裡：`render_encoder_choices` 會 spawn ffmpeg，
+                不准在事件迴圈同步跑。換存檔時重讀（亮度是「這份存檔」的屬性，不能沿用）。
+                """
+                loaded = await widgets.run_task(session, "讀匯出表單",
+                                                export_params_panel.read_form,
+                                                dict(session.paths() or {}))
+                if loaded["ok"]:
+                    state["form"] = loaded["result"] or {}
+                else:
+                    state["form_error"] = loaded["error"]
+                export_params_panel.params_card(session, state, plan_block, result_block)
+
             await plan_block()
-            loaded = await widgets.run_task(session, "讀畫面參數",
-                                           settings_ops.read_render_settings)
-            if loaded["ok"]:
-                state["params"] = loaded["result"] or {}
-            else:
-                state["params_error"] = loaded["error"]
-            _params_card(session, state, plan_block, result_block)
+            await form_block()
             _actions(session, state, plan_block, result_block)
             result_block()
-            widgets.watch_save(session, _reset(state, plan_block, result_block))
+            widgets.watch_save(session, _reset(state, plan_block, result_block), form_block)
 
 
 def _plan_card(plan: dict) -> None:
@@ -98,87 +117,6 @@ def _plan_card(plan: dict) -> None:
         ui.label(f"輸出：{plan.get('output') or '（還沒有成片）'}").classes("text-[11px] wb-muted")
         for line in (plan.get("details") or [])[:4]:
             ui.label(f"· {line}").classes("text-[11px] wb-muted")
-
-
-def _params_card(session, state: dict, plan_block, result_block) -> None:
-    """「改畫面參數」表單：初值全部來自 `settings_ops.read_render_settings()`。
-
-    保存成功 → 清掉 `state["plan"]` 再 refresh `plan_block`（只重畫計畫與逐段表，不整頁重繪）；
-    失敗 → CoreError 的人話由 `widgets.run_task` 直接跳通知，同時留一行在結果卡上。
-    """
-    values = state["params"]
-    with widgets.card():
-        ui.label("畫面參數（存進 global_config.yaml）").classes("text-sm font-bold")
-        if not values:
-            ui.label(f"讀不到目前的畫面參數：{state.get('params_error') or '內容不完整'}"
-                     ).classes("text-xs text-red-300")
-            return
-        low, high = settings_ops.RENDER_BITRATE_RANGE
-        dim, bright = settings_ops.RENDER_BRIGHTNESS_RANGE
-        choices = {item["codec"]: item["label"]
-                   for item in settings_ops.render_encoder_choices()}
-        resolution = list(values.get("resolution") or [])
-        with ui.row().classes("items-center gap-3 flex-wrap"):
-            width = ui.number("寬", value=resolution[0] if resolution else None,
-                              min=16, step=2, precision=0).classes("w-24")
-            height = ui.number("高", value=resolution[1] if len(resolution) > 1 else None,
-                               min=16, step=2, precision=0).classes("w-24")
-            bitrate = ui.number("碼率 (kbps)", value=values.get("bitrate"), min=low,
-                                max=high, step=100, precision=0).classes("w-32")
-            brightness = ui.number("背景亮度", value=values.get("brightness"), min=dim,
-                                   max=bright, step=0.05).classes("w-32")
-        with ui.row().classes("items-center gap-3 flex-wrap"):
-            trans_on = ui.switch("啟用過渡", value=bool(values.get("trans_enabled")))
-            trans_time = ui.number("過渡時長 (秒)", value=values.get("trans_duration"),
-                                   min=0, step=0.1).classes("w-32")
-            encoder = ui.select(choices, value=str(values.get("encoder") or ""),
-                                label="編碼器").classes("w-96")
-
-        async def on_save_params() -> None:
-            result = await widgets.run_task(
-                session, "保存畫面參數", settings_ops.apply_render_settings,
-                _param_payload(width, height, bitrate, trans_on, trans_time, encoder,
-                               brightness))
-            if not result["ok"]:
-                state["lines"] = [f"保存畫面參數失敗：{result['error']}"]
-            else:
-                state["params"] = result["result"] or {}
-                state["plan"] = {}  # 參數變了，計畫要重讀（指紋會跟著變）
-                state["lines"] = [_params_line(state["params"])]
-                if widgets.ui_alive():
-                    ui.notify("畫面參數已保存", type="positive")
-            if not widgets.ui_alive():
-                return
-            result_block.refresh()
-            await plan_block.refresh()
-
-        with ui.row().classes("items-center gap-2 flex-wrap"):
-            ui.button("保存畫面參數", on_click=on_save_params).props("outline")
-        widgets.note("分辨率／碼率／過渡存檔後立刻進匯出計畫；編碼器與亮度目前只記錄"
-                     "（渲染器仍實探編碼器，亮度以存檔 customization.json 的 darkness 為準）。")
-        widgets.note("保存會由 core 整份重寫 global_config.yaml（鍵值保留，既有註解不保留）。")
-
-
-def _param_payload(width, height, bitrate, trans_on, trans_time, encoder,
-                   brightness) -> dict:
-    """控件值 → `apply_render_settings` 的入參（型別不在此收斂：驗證與人話由 core 出）。"""
-    return {
-        "resolution": [width.value, height.value],
-        "bitrate": bitrate.value,
-        "trans_enabled": bool(trans_on.value),
-        "trans_duration": trans_time.value,
-        "encoder": str(encoder.value or ""),
-        "brightness": brightness.value,
-    }
-
-
-def _params_line(values: dict) -> str:
-    resolution = "×".join(str(value) for value in (values.get("resolution") or []))
-    return (f"畫面參數已保存：{resolution or '—'}｜碼率 {values.get('bitrate')} kbps"
-            f"｜過渡 {'開' if values.get('trans_enabled') else '關'} "
-            f"{values.get('trans_duration')} 秒"
-            f"｜編碼器 {values.get('encoder') or '自動'}"
-            f"｜亮度 {values.get('brightness')}")
 
 
 def _items_block(session, state: dict, plan: dict, refresher, result_block) -> None:

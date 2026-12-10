@@ -16,8 +16,15 @@
 - `update_customization_file`／`read_customization`／`update_customization`：樣式檔
   （`customization.json`）的深度合併（未 patch 的深層鍵完整保留）、`.bak` 備份、
   `custom_` 前綴（只加一次、`mark_custom=False` 不加）、字體／字號／線寬／對齊的校驗
-  （CoreError 且原檔位元組不變、不留 `.bak`）、缺檔／壞檔／非映射的錯誤碼、缺檔時不代建、
-  往返一致、寫檔失敗保舊檔。全部用 TemporaryDirectory，不碰真實 `_data` 存檔。
+  （CoreError 且原檔位元組不變、不留 `.bak`）、**背景亮度 `darkness`**（-1.0～1.0，
+  寫對值＋`.bak`＋`custom_`，越界／非數字一律拒絕且原檔不動）、缺檔／壞檔／非映射的
+  錯誤碼、缺檔時不代建、往返一致、寫檔失敗保舊檔。全部用 TemporaryDirectory，不碰真實
+  `_data` 存檔。
+- 已刪除的死鍵 `VIDEO_BRIGHTNESS`：`read_render_settings` 不再回 `brightness`、
+  `apply_render_settings` 收 `brightness` 一律擋（當成不認識的鍵）、舊存檔殘留的鍵在
+  寫回時被清掉。
+- `render_encoder_choices`：只列「自動＋本機實探可用的硬體＋軟編」，
+  已保存但本機不可用的編碼器保留一項並標註；`allowed_encoders()` 仍是 variable 總表。
 - 架構守門：AST 掃 `core/settings_ops.py` 禁 import streamlit／nicegui／utils。
 """
 from __future__ import annotations
@@ -589,7 +596,6 @@ class RenderSettingsTest(unittest.TestCase):
             "trans_enabled": True,
             "trans_duration": 1.5,
             "encoder": "",
-            "brightness": 0.0,
         })
 
     def test_read_falls_back_like_export_ops_when_keys_are_missing(self):
@@ -600,7 +606,13 @@ class RenderSettingsTest(unittest.TestCase):
         self.assertTrue(values["trans_enabled"])
         self.assertEqual(values["trans_duration"], 0.0)
         self.assertEqual(values["encoder"], "")
-        self.assertEqual(values["brightness"], 0.0)
+
+    def test_brightness_is_gone_from_the_render_settings_contract(self):
+        """`VIDEO_BRIGHTNESS` 是死鍵：契約、預設值、校驗常數裡都不准再出現。"""
+        self.assertNotIn("brightness", settings_ops.read_render_settings())
+        self.assertNotIn("brightness", settings_ops.DEFAULT_RENDER)
+        self.assertFalse(hasattr(settings_ops, "RENDER_BRIGHTNESS_RANGE"),
+                         "RENDER_BRIGHTNESS_RANGE 應該隨死鍵一起刪掉")
 
     def test_read_tolerates_broken_resolution(self):
         _write_yaml(self.path, dict(_render_config(), VIDEO_RES="1280x720"))
@@ -616,14 +628,12 @@ class RenderSettingsTest(unittest.TestCase):
             "trans_enabled": False,
             "trans_duration": 2.5,
             "encoder": "h264_nvenc",
-            "brightness": -0.3,
         })
         self.assertEqual(applied["resolution"], [1280, 720])
         self.assertEqual(applied["bitrate"], 8000)
         self.assertFalse(applied["trans_enabled"])
         self.assertEqual(applied["trans_duration"], 2.5)
         self.assertEqual(applied["encoder"], "h264_nvenc")
-        self.assertEqual(applied["brightness"], -0.3)
 
         on_disk = _read_yaml(self.path)  # 真的落盤了，不是只回傳
         self.assertEqual(on_disk["VIDEO_RES"], [1280, 720])
@@ -631,8 +641,16 @@ class RenderSettingsTest(unittest.TestCase):
         self.assertFalse(on_disk["VIDEO_TRANS_ENABLE"])
         self.assertEqual(on_disk["VIDEO_TRANS_TIME"], 2.5)
         self.assertEqual(on_disk["VIDEO_ENCODER"], "h264_nvenc")
-        self.assertEqual(on_disk["VIDEO_BRIGHTNESS"], -0.3)
+        self.assertNotIn("VIDEO_BRIGHTNESS", on_disk, "亮度不住 global_config")
         self.assertEqual(settings_ops.read_render_settings(), applied, "read／apply 往返要一致")
+
+    def test_apply_drops_legacy_video_brightness_key(self):
+        """舊存檔殘留的 `VIDEO_BRIGHTNESS`：一次寫回就清掉，不再有消費者。"""
+        _write_yaml(self.path, dict(_render_config(), VIDEO_BRIGHTNESS=-0.3))
+        settings_ops.apply_render_settings({"bitrate": 6000})
+        on_disk = _read_yaml(self.path)
+        self.assertNotIn("VIDEO_BRIGHTNESS", on_disk)
+        self.assertEqual(on_disk["VIDEO_BITRATE"], 6000)
 
     def test_apply_keeps_unrelated_config_keys(self):
         original = _render_config()
@@ -660,20 +678,60 @@ class RenderSettingsTest(unittest.TestCase):
                     settings_ops.apply_render_settings({"encoder": codec})["encoder"], codec)
         self.assertEqual(settings_ops.apply_render_settings({"encoder": ""})["encoder"], "")
 
-    def test_encoder_list_comes_from_core_variables(self):
+    def test_allowed_encoders_comes_from_core_variables(self):
+        """「認得」的名字（校驗用）仍然是 `core.variables` 的整份總表，不因實探而縮水。"""
         from core import variables
 
         expected = list(variables.ENCODER_BY_CODEC)
         expected += [codec for codec in variables.SOFTWARE_ENCODERS
                      if codec not in variables.ENCODER_BY_CODEC]
         self.assertEqual(settings_ops.allowed_encoders(), expected)
-        choices = settings_ops.render_encoder_choices()
-        self.assertEqual(choices[0]["codec"], "")
-        self.assertEqual([item["codec"] for item in choices[1:]],
-                         [row["codec"] for row in variables.HW_ENCODERS])
+
+    def test_encoder_choices_only_list_what_this_machine_can_run(self):
+        """本機沒裝／跑不動的編碼器不准出現在下拉（實探只回 h264_nvenc 的機器為例）。"""
+        with mock.patch("core.ffmpeg.probe_hw_encoders",
+                        return_value=[("h264_nvenc", "NVIDIA NVENC")]):
+            choices = settings_ops.render_encoder_choices()
+        self.assertEqual([item["codec"] for item in choices],
+                         ["", "h264_nvenc", "libx264", "libx265"])
+        labels = " ".join(str(item["label"]) for item in choices)
+        for not_here in ("h264_videotoolbox", "VideoToolbox", "h264_amf", "h264_qsv"):
+            self.assertNotIn(not_here, labels, f"{not_here} 不在本機可用清單裡，不准列")
         for item in choices:
             self.assertEqual(set(item), {"codec", "label"})
             self.assertTrue(str(item["label"]).strip())
+
+    def test_auto_choice_is_first_and_has_no_stale_note(self):
+        with mock.patch("core.ffmpeg.probe_hw_encoders", return_value=[]):
+            choices = settings_ops.render_encoder_choices()
+        self.assertEqual(choices[0]["codec"], "")
+        self.assertIn("自動", choices[0]["label"])
+        # 舊文案「目前 export_ops 一律走這條」已經不成立（VIDEO_ENCODER 現在真的會生效）
+        self.assertNotIn("export_ops", choices[0]["label"])
+        self.assertNotIn("一律走這條", choices[0]["label"])
+
+    def test_software_choices_come_from_the_variables_table(self):
+        from core import variables
+
+        software = [row["codec"] for row in variables.HW_ENCODERS if row.get("software")]
+        self.assertEqual(software, ["libx264", "libx265"])
+        with mock.patch("core.ffmpeg.probe_hw_encoders", return_value=[]):
+            choices = settings_ops.render_encoder_choices()
+        self.assertEqual([item["codec"] for item in choices[1:]], software)
+
+    def test_saved_but_unavailable_encoder_stays_listed(self):
+        """已保存但目前不可用：保留一項並標註，避免下拉因為值沒有選項而變空。"""
+        with mock.patch("core.ffmpeg.probe_hw_encoders",
+                        return_value=[("h264_nvenc", "NVIDIA NVENC")]):
+            choices = settings_ops.render_encoder_choices("h264_amf")
+        labels = {item["codec"]: item["label"] for item in choices}
+        self.assertIn("h264_amf", labels)
+        self.assertIn("本機目前不可用", labels["h264_amf"])
+        # 已保存且本機可用時不重複列一項
+        with mock.patch("core.ffmpeg.probe_hw_encoders",
+                        return_value=[("h264_nvenc", "NVIDIA NVENC")]):
+            dup = settings_ops.render_encoder_choices("h264_nvenc")
+        self.assertEqual([item["codec"] for item in dup].count("h264_nvenc"), 1)
 
     def _invalid(self, params) -> CoreError:
         """不合法參數：丟 CoreError("render_settings_invalid")，且原檔一個字都不動。"""
@@ -710,10 +768,11 @@ class RenderSettingsTest(unittest.TestCase):
             with self.subTest(encoder=bad):
                 self._invalid({"encoder": bad})
 
-    def test_rejects_brightness_out_of_range(self):
-        for bad in (-1.5, 1.5, "0.2", True, None):
-            with self.subTest(brightness=bad):
-                self._invalid({"brightness": bad})
+    def test_rejects_removed_brightness_key(self):
+        """`VIDEO_BRIGHTNESS` 已刪除：再送 `brightness` 就是「不認識的畫面參數」。"""
+        self.assertIn("brightness", self._invalid({"brightness": 0.2}).message)
+        self.assertIn("brightness", self._invalid({"brightness": -1.5}).message)
+        self.assertIn("brightness", self._invalid({"brightness": "0.2"}).message)
 
     def test_rejects_params_that_are_not_a_mapping(self):
         for bad in ([("bitrate", 8000)], "bitrate=8000", None, 42):
@@ -963,6 +1022,40 @@ class CustomizationOpsTest(unittest.TestCase):
                 settings_ops.update_customization(self.paths, {"size": 30})
         self.assertEqual(ctx.exception.code, "customization_write_failed")
         self.assertEqual(_file_bytes(self.style_path), before)
+
+    # ------------------------------------------------ 背景亮度（darkness：唯一真源）
+    def test_darkness_is_written_to_the_save_style_file(self):
+        before = _file_bytes(self.style_path)
+        result = settings_ops.update_customization(self.paths, {"darkness": -0.35})
+        self.assertEqual(result["darkness"], -0.35)
+        on_disk = _read_json(self.style_path)
+        self.assertEqual(on_disk["darkness"], -0.35)
+        self.assertEqual(on_disk["themes"], "custom_mmj", "寫入仍走 custom_ 語義")
+        self.assertEqual(on_disk["position"], _customization()["position"],
+                         "只改亮度，其他鍵一個都不准動")
+        self.assertEqual(_file_bytes(self.bak_path), before, ".bak 要是寫入前的原檔")
+
+    def test_darkness_round_trips_through_read_customization(self):
+        settings_ops.update_customization(self.paths, {"darkness": 0.5})
+        self.assertEqual(settings_ops.read_customization(self.paths)["darkness"], 0.5)
+
+    def test_darkness_can_be_saved_together_with_style_keys(self):
+        result = settings_ops.update_customization(self.paths, {"size": 31, "darkness": 0.1})
+        self.assertEqual(result["styleConfig"]["content"]["size"], 31)
+        self.assertEqual(result["darkness"], 0.1)
+
+    def test_darkness_accepts_the_range_bounds(self):
+        for edge in (-1.0, 1.0, 0, 0.0):
+            with self.subTest(darkness=edge):
+                result = settings_ops.update_customization(self.paths, {"darkness": edge})
+                self.assertEqual(result["darkness"], float(edge))
+
+    def test_darkness_rejects_out_of_range_and_non_numbers(self):
+        for bad in (-1.5, 1.5, "0.2", True, None, [0.1]):
+            with self.subTest(darkness=bad):
+                self._invalid({"darkness": bad})
+        self.assertIn("-1.0", self._invalid({"darkness": -1.5}).message)
+        self.assertIn("1.0", self._invalid({"darkness": 1.5}).message)
 
     # ------------------------------------------------ 校驗失敗
     def _invalid(self, patch) -> CoreError:
