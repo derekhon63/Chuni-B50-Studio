@@ -86,14 +86,15 @@
   pointer-events: none;
 }
 
-/* 底部緊湊控制條：播放／暫停、進度、入出點。高度固定，不隨內容長高。 */
+/* 底部緊湊控制條：播放／連播、原片進度條（含入出點高亮）、時間、設點。 */
 .wb-controls {
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 6px auto 0;
   max-width: calc(46vh * 16 / 9);
-  height: 24px;
+  min-height: 24px;
+  flex-wrap: nowrap;
 }
 
 .wb-controls .wb-play {
@@ -114,12 +115,78 @@
   background: rgba(255, 255, 255, 0.14);
 }
 
-.wb-controls .wb-seek {
+.wb-controls .wb-seq {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid rgba(96, 165, 250, 0.45);
+  border-radius: 4px;
+  background: rgba(96, 165, 250, 0.12);
+  color: #dbeafe;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wb-controls .wb-seq:hover {
+  background: rgba(96, 165, 250, 0.24);
+}
+
+/* 進度條外框：range 本身畫不動「入出點區間」，所以疊一條 #wb-band 當高亮帶。 */
+.wb-controls .wb-seekwrap {
+  position: relative;
   flex: 1 1 auto;
-  min-width: 80px;
+  min-width: 70px;
+  height: 12px;
+  display: flex;
+  align-items: center;
+}
+
+.wb-controls .wb-seek {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  margin: 0;
   height: 4px;
   accent-color: #60a5fa;
+  background: transparent;
   cursor: pointer;
+}
+
+.wb-controls .wb-band {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 0;
+  height: 6px;
+  transform: translateY(-50%);
+  border-left: 2px solid #60a5fa;
+  border-right: 2px solid #60a5fa;
+  border-radius: 3px;
+  background: rgba(96, 165, 250, 0.42);
+  pointer-events: none;
+  display: none;
+  z-index: 1;
+}
+
+.wb-controls .wb-trim {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #e5e7eb;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wb-controls .wb-trim:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .wb-controls .wb-time {

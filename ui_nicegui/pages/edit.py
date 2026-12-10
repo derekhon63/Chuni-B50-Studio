@@ -5,34 +5,56 @@
 
 為什麼不照 Streamlit 的交互：舊頁每次改動都 `st.rerun()` 整頁重畫；這裡
 - 拖曳／剪開時間軸 → JS 直接 POST `/api/edit/event`（core 判定＋寫檔），元件就地更新；
-- 選取變化由 0.6 秒輪詢同步到監視器與檢查器（只重畫上半塊，時間軸不動，不會掉掛載）；
+- 選取變化由 0.6 秒輪詢同步到監視器標題列與檢查器；
 - 改時長／換來源直接呼叫 core 存檔層入口，寫回後只重畫需要的區塊。
 
-Program 監視器是「一個 16:9 叠加舞台」：前端資產 `web/components/player.{css,js}` 經
-`core.frontend_assets.read_asset` 注入，圖層全部照 `/api/player/payload` 既有欄位疊；
-入出點、播放控制、刷新都在 `player.js`，頁面這邊只渲染骨架與下 `load(section, idx)`。
+**舞台為什麼不在 `panels.refresh()` 裡（SOP P2／暗雷一）**：
+`<video id="wb-player">` 一旦被 refreshable 包住，每次選取變化（含連播自動換段）
+都會砍掉重建，影片在換段瞬間黑屏中斷。現在版面骨架只在頁面建構時搭一次
+（`edit_player.monitor_card`），輪詢只刷新四個「可刷新把手」：
+`top_panels`（狀態條／版本）、`monitor.header`（標題列）、`monitor.source`（Source tab）、
+`inspector_panel`（右檢查器）。舞台元素從頭到尾只有一個。
+
+Program 監視器的圖層全部照 `/api/player/payload` 既有欄位疊，入出點與播放控制都在
+`web/components/player.js`；頁面這邊只渲染骨架並在選取變化時叫播放器換段
+（`chugenSelectIfChanged` 會比對頁面側最後一次載入的段落，同一段不重複 load）。
 """
 from __future__ import annotations
 
+import inspect
 import json
 
 from nicegui import ui
 
 from core import clip_edit_ops, frontend_assets
-from ui_nicegui import shell, status, widgets
-from ui_nicegui.pages import edit_panels
+from ui_nicegui import shell, widgets
+from ui_nicegui.pages import edit_panels, edit_player
 
 TIMELINE_JS = r"""
 window.chugenUpdateTimeline = async function (payload) {
   if (window.chugenTimeline && payload) window.chugenTimeline.update(payload);
 };
+// 選取同步：先用「播放器目前正在哪一段」比對，同一段不重複 load。
+// 少了這道比對，連播自動換段後 0.6 秒輪詢會把剛換好的影片再重載一次，播放當場中斷。
+window.chugenSelectIfChanged = function (section, idx) {
+  var wantSection = String(section || 'main');
+  var wantIdx = Number(idx == null ? 0 : idx);
+  var player = window.chugenPlayer;
+  if (player && player.current) {
+    var cur = player.current();
+    if (cur && cur.section === wantSection && Number(cur.idx) === wantIdx) return false;
+  }
+  window.__chugenSelKey = wantSection + ':' + wantIdx;
+  if (player && player.load) player.load(wantSection, wantIdx);
+  return true;
+};
 """
 
 
 def _install_assets() -> None:
-    """注入前端資產（CSS＋JS），必須在 `panels()` 之前呼叫。
+    """注入前端資產（CSS＋JS），必須在舞台骨架之前呼叫。
 
-    監視器在 `panels()` 建構時就會 fire-and-forget 叫 `window.chugenPlayer.load(...)`；
+    監視器一建好就會 fire-and-forget 叫 `chugenSelectIfChanged`／`chugenPlayer.load`；
     NiceGUI 的下行訊息有順序，資產先送才不會出現「函式還沒定義就呼叫」而整個舞台空白。
     """
     for name in ("player.css", "timeline.css"):
@@ -49,9 +71,11 @@ def register(session) -> None:
             state = {"section": "main", "idx": 0, "text_seg": 0, "clips": [],
                      "clips_key": None, "mounted": False}
             _install_assets()
+            targets: list = []
 
             @ui.refreshable
-            async def panels() -> None:
+            async def top_panels() -> None:
+                """狀態條＋B50 版本：換存檔／改片段後重畫，不含舞台。"""
                 if not session.paths():
                     widgets.empty("尚未選擇存檔", "先到「① 存檔」建立或載入一份")
                     return
@@ -60,19 +84,27 @@ def register(session) -> None:
                     return
                 edit_panels.status_bar(session, state, edit_panels.jump_to_export)
                 edit_panels.version_card(session)
-                refresh = _refresh(session, state, panels)
+
+            await top_panels()
+
+            if session.paths():
+                refresh = _refresh(session, state, targets)
                 with ui.row().classes("w-full gap-3 items-start"):
                     with ui.column().classes("w-[48%] min-w-0 gap-2"):
-                        await edit_panels.monitor_card(session, state, refresh)
+                        monitor = edit_player.monitor_card(session, state, refresh)
                     with ui.column().classes("flex-1 min-w-0 gap-2"):
-                        edit_panels.inspector_card(session, state, refresh)
 
-            await panels()
-            if session.paths():
+                        @ui.refreshable
+                        def inspector_panel() -> None:
+                            edit_panels.inspector_card(session, state, refresh)
+
+                        inspector_panel()
+                targets.extend((top_panels, monitor["header"], monitor["source"],
+                                inspector_panel))
                 edit_panels.timeline_card(session, state)
                 edit_panels.advanced_card(session)
                 _mount_timeline(session, state)
-                ui.timer(0.6, _poll(session, state, panels))
+                ui.timer(0.6, _poll(session, state, targets))
 
 
 async def _load_clips(session, state: dict) -> None:
@@ -80,7 +112,7 @@ async def _load_clips(session, state: dict) -> None:
     if state["clips_key"] == key and state["clips"]:
         return
     result = await widgets.run_task(session, "讀片段清單", clip_edit_ops.list_clips,
-                                   dict(session.paths() or {}), state["section"])
+                                    dict(session.paths() or {}), state["section"])
     state["clips"] = list(result["result"] or []) if result["ok"] else []
     state["clips_key"] = key
 
@@ -102,20 +134,51 @@ def _mount_timeline(session, state: dict) -> None:
         % json.dumps(payload, ensure_ascii=False))
 
 
-def _refresh(session, state: dict, panels):
-    """子面板的重畫入口：把選取同步到 session、推新 payload 給時間軸，再重畫上半塊。"""
+def _push_timeline(session) -> None:
+    payload = edit_panels.safe_payload(session)
+    if payload is not None:
+        ui.run_javascript(
+            "window.chugenUpdateTimeline(%s);" % json.dumps(payload, ensure_ascii=False))
+
+
+def _push_selection(state: dict) -> None:
+    """叫播放器換到目前選取的段落；頁面側去重，同一段不重載。"""
+    ui.run_javascript(
+        "window.chugenSelectIfChanged && window.chugenSelectIfChanged(%s, %d);"
+        % (json.dumps(state["section"]), int(state["idx"])))
+
+
+async def _refresh_targets(targets) -> None:
+    """逐一呼叫 refreshable 的 `.refresh()`（可能是 async，一律等它跑完）。"""
+    if not widgets.ui_alive():
+        return
+    for target in targets:
+        refresher = getattr(target, "refresh", None)
+        if not callable(refresher):
+            continue
+        result = refresher()
+        if inspect.isawaitable(result):
+            await result
+
+
+async def _sync_panels(session, state: dict, targets) -> None:
+    """選取同步的唯一出口：重讀片段清單 → 推時間軸 → 叫播放器換段 → 刷新可刷新區塊。"""
+    await _load_clips(session, state)
+    _push_timeline(session)
+    _push_selection(state)
+    await _refresh_targets(targets)
+
+
+def _refresh(session, state: dict, targets):
+    """子面板的重畫入口：把選取同步到 session，再走同一個同步出口。"""
     async def on_refresh() -> None:
         session.section, session.idx = state["section"], state["idx"]
-        payload = edit_panels.safe_payload(session)
-        if payload is not None:
-            ui.run_javascript(
-                "window.chugenUpdateTimeline(%s);" % json.dumps(payload, ensure_ascii=False))
-        await panels.refresh()
+        await _sync_panels(session, state, targets)
     return on_refresh
 
 
-def _poll(session, state: dict, panels):
-    """時間軸（JS→core）改到的選取同步回監視器／檢查器；沒變就不動 DOM。"""
+def _poll(session, state: dict, targets):
+    """時間軸（JS→core）改到的選取同步回監視器標題列／Source／檢查器；沒變就不動 DOM。"""
     seen = {"key": (session.username, session.save_id, session.section, session.idx,
                     session.text_seg_idx)}
 
@@ -128,7 +191,8 @@ def _poll(session, state: dict, panels):
         state["section"] = session.section or "main"
         state["text_seg"] = int(session.text_seg_idx or 0)
         state["idx"] = int(session.idx or 0)
-        await panels.refresh()
+        state["clips"] = []
+        await _sync_panels(session, state, targets)
 
     return on_tick
 

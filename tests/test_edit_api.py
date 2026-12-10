@@ -272,6 +272,148 @@ class MutationTest(EditApiTestBase):
         self.assertEqual(data["payload"]["sel_idx"], 1)
 
 
+# ---------------------------------------------------------------- set_trim（播放器設點）
+
+
+class SetTrimTest(EditApiTestBase):
+    """`set_trim` 只動 main 的 start/end，整數秒寫回，且不重設文字分段選取。"""
+
+    def _main(self, idx: int) -> dict:
+        return self._read_config()["main"][idx]
+
+    def test_set_in_normal(self):
+        data = self._post({"type": "set_trim", "which": "in", "time": 4.4,
+                           "section": "main", "idx": 2})  # New_2: 0–10
+        self.assertTrue(data["ok"], data)
+        clip = self._main(2)
+        self.assertEqual((clip["start"], clip["end"], clip["duration"]), (4, 10, 6))
+        self.assertEqual(data["payload"]["main"][2]["duration"], 6)
+        self.assertEqual(data["payload"]["sel_section"], "main")
+        self.assertEqual(data["payload"]["sel_idx"], 2)
+
+    def test_set_out_normal(self):
+        data = self._post({"type": "set_trim", "which": "out", "time": 9.6,
+                           "section": "main", "idx": 1})  # New_1: 3–15
+        self.assertTrue(data["ok"], data)
+        clip = self._main(1)
+        self.assertEqual((clip["start"], clip["end"], clip["duration"]), (3, 10, 7))
+
+    def test_in_past_out_pushes_out_one_second(self):
+        data = self._post({"type": "set_trim", "which": "in", "time": 25,
+                           "section": "main", "idx": 2})  # New_2: 0–10
+        self.assertTrue(data["ok"], data)
+        clip = self._main(2)
+        self.assertEqual((clip["start"], clip["end"], clip["duration"]), (25, 26, 1))
+
+    def test_out_before_in_pulls_in_back(self):
+        data = self._post({"type": "set_trim", "which": "out", "time": 2,
+                           "section": "main", "idx": 1})  # New_1: 3–15
+        self.assertTrue(data["ok"], data)
+        clip = self._main(1)
+        self.assertEqual((clip["start"], clip["end"], clip["duration"]), (1, 2, 1))
+
+    def test_video_duration_caps_in_point(self):
+        # Best_1: 2–10；time 夾到 20 → 入點 20 推過出點 → 出點 21 超過片長 → 退成 19–20。
+        data = self._post({"type": "set_trim", "which": "in", "time": 99,
+                           "video_duration": 20, "section": "main", "idx": 0})
+        self.assertTrue(data["ok"], data)
+        clip = self._main(0)
+        self.assertEqual((clip["start"], clip["end"], clip["duration"]), (19, 20, 1))
+
+    def test_video_duration_caps_out_point(self):
+        data = self._post({"type": "set_trim", "which": "out", "time": 99,
+                           "video_duration": 6.4, "section": "main", "idx": 0})
+        self.assertTrue(data["ok"], data)
+        clip = self._main(0)
+        self.assertEqual((clip["start"], clip["end"], clip["duration"]), (2, 6, 4))
+
+    def test_out_at_video_end_rounds_down(self):
+        # Best_1: 2–10；time 夾到 119.699，四捨五入會變 120，必須收在 floor(119.699)=119。
+        data = self._post({"type": "set_trim", "which": "out", "time": 200,
+                           "video_duration": 119.699, "section": "main", "idx": 0})
+        self.assertTrue(data["ok"], data)
+        clip = self._main(0)
+        self.assertEqual((clip["start"], clip["end"], clip["duration"]), (2, 119, 117))
+        self.assertEqual(data["payload"]["main"][0]["duration"], 117)
+
+    def test_invalid_video_duration_is_ignored(self):
+        data = self._post({"type": "set_trim", "which": "in", "time": 25,
+                           "video_duration": "abc", "section": "main", "idx": 2})
+        self.assertTrue(data["ok"], data)
+        clip = self._main(2)
+        self.assertEqual((clip["start"], clip["end"]), (25, 26))
+
+    def test_zero_time_is_accepted(self):
+        data = self._post({"type": "set_trim", "which": "in", "time": 0,
+                           "section": "main", "idx": 1})  # New_1: 3–15
+        self.assertTrue(data["ok"], data)
+        clip = self._main(1)
+        self.assertEqual((clip["start"], clip["end"], clip["duration"]), (0, 15, 15))
+
+    def test_falls_back_to_current_selection(self):
+        self._post({"type": "select", "section": "main", "idx": 1})
+        data = self._post({"type": "set_trim", "which": "in", "time": 5})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(self._main(1)["start"], 5)
+
+    def test_keeps_text_segment_selection(self):
+        self._post({"type": "select", "section": "main", "idx": 1})
+        self._post({"type": "select_text_seg", "section": "main", "idx": 1, "seg_idx": 1})
+        data = self._post({"type": "set_trim", "which": "out", "time": 12})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["payload"]["sel_text_seg_idx"], 1)
+
+    def test_rejects_intro_and_ending(self):
+        before = self._read_config()
+        for section in ("intro", "ending"):
+            with self.subTest(section=section):
+                data = self._post({"type": "set_trim", "which": "in", "time": 3,
+                                   "section": section, "idx": 0})
+                self.assertFalse(data["ok"])
+                self.assertIn("不能設出入點", data["message"])
+        self.assertEqual(self._read_config(), before)
+
+    def test_rejects_bad_which_and_time(self):
+        before = self._read_config()
+        cases = (
+            ({"which": "middle", "time": 3}, "which"),
+            ({"which": "in"}, "time"),
+            ({"which": "in", "time": "abc"}, "time"),
+            ({"which": "in", "time": -1}, "time"),
+            ({"which": "in", "time": True}, "time"),
+        )
+        for patch, keyword in cases:
+            event = {"type": "set_trim", "section": "main", "idx": 0}
+            event.update(patch)
+            with self.subTest(patch=patch):
+                data = self._post(event)
+                self.assertFalse(data["ok"])
+                self.assertIn(keyword, data["message"])
+        self.assertEqual(self._read_config(), before)
+
+    def test_rejects_out_of_range_index(self):
+        before = self._read_config()
+        data = self._post({"type": "set_trim", "which": "in", "time": 3,
+                           "section": "main", "idx": 99})
+        self.assertFalse(data["ok"])
+        self.assertIn("超界", data["message"])
+        self.assertEqual(self._read_config(), before)
+
+
+class EventRosterTest(unittest.TestCase):
+    def test_all_eleven_original_events_plus_set_trim(self):
+        """事件表只新增 set_trim；既有的 9 種變更事件與 2 種選取事件一個都不能掉。"""
+        from core import timeline_commands
+
+        self.assertEqual(
+            set(timeline_commands.MUTATING_EVENTS),
+            {"move_left", "move_right", "delete", "resize", "reorder", "add_intro",
+             "add_ending", "sort_countdown", "split_clip", "set_trim"},
+        )
+        self.assertEqual(set(timeline_commands.SELECT_EVENTS),
+                         {"select", "select_text_seg"})
+
+
 # ---------------------------------------------------------------- 失敗路徑
 
 

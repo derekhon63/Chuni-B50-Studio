@@ -316,5 +316,107 @@ class FrontendAssetTest(unittest.TestCase):
                     frontend_assets.asset_path(bad)
 
 
+class PlayerStageIsolationTest(unittest.TestCase):
+    """P2／暗雷一：`<video id="wb-player">` 舞台不能被 0.6 秒輪詢的 refreshable 重建。
+
+    這一條不是測畫面，是把「舞台只掛一次」變成可執行的檢查：
+    - `edit.py` 任何 `@ui.refreshable` 的函式裡都不准再呼叫 `monitor_card`（那會重建舞台）；
+    - 舞台骨架只由 `edit_player.py` 提供，`edit_panels.py` 不再持有。
+    """
+
+    def _refreshable_names(self, tree) -> set:
+        names = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for decorator in node.decorator_list:
+                target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if isinstance(target, ast.Attribute) and target.attr == "refreshable":
+                    names.add(node.name)
+        return names
+
+    def _source(self, name: str) -> str:
+        with open(os.path.join(PAGES_DIR, name), "r", encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_stage_is_not_built_inside_a_refreshable(self):
+        tree = _parse(os.path.join(PAGES_DIR, "edit.py"))
+        refreshables = self._refreshable_names(tree)
+        self.assertTrue(refreshables, "edit.py 找不到任何 refreshable（結構改動後要更新這條測試）")
+        offenders = []
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            if node.name not in refreshables:
+                continue
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Call):
+                    target = _dotted(inner.func)
+                elif isinstance(inner, ast.Name):
+                    target = inner.id
+                else:
+                    continue
+                if target.endswith("monitor_card") or target == "PLAYER_STAGE_HTML":
+                    offenders.append(f"edit.py:{inner.lineno} 在 {node.name}() 內建立舞台")
+        self.assertEqual(offenders, [], "舞台要建在 refreshable 之外，否則輪詢會銷毀 <video>")
+
+    def test_stage_skeleton_lives_in_edit_player_only(self):
+        self.assertIn("PLAYER_STAGE_HTML", self._source("edit_player.py"))
+        self.assertIn('id="wb-player"', self._source("edit_player.py"))
+        self.assertNotIn("PLAYER_STAGE_HTML", self._source("edit_panels.py"))
+        self.assertTrue(os.path.isfile(os.path.join(PAGES_DIR, "edit_player.py")))
+
+    def test_poll_only_refreshes_handles(self):
+        """0.6 秒輪詢必須走 `_sync_panels` 的把手刷新，不准再呼叫 `.refresh()` 全部重來。"""
+        source = self._source("edit.py")
+        self.assertIn("ui.timer(0.6", source)
+        self.assertIn("monitor[\"header\"]", source)
+        self.assertIn("monitor[\"source\"]", source)
+
+
+class PlayerContractTest(unittest.TestCase):
+    """P3 的播放器契約（靜態檢查；互動行為由 `_tmp/smoke_player_goal.py` 實跑驗）。"""
+
+    def _asset(self, name: str) -> str:
+        with open(os.path.join(ROOT, "web", "components", name), "r", encoding="utf-8") as f:
+            return f.read()
+
+    def test_bug_b_single_playhead_exit(self):
+        js = self._asset("player.js")
+        self.assertIn("function pushPlayhead(", js)
+        self.assertIn("chugen-nle-playhead", js)
+        # 影片與靜態段都必須走同一個出口：loop 內只准呼叫 pushPlayhead，不准各自 dispatch。
+        self.assertEqual(js.count("new CustomEvent('chugen-nle-playhead'"), 1)
+
+    def test_bug_a_has_no_stop_playback_seek_back(self):
+        js = self._asset("player.js")
+        self.assertNotIn("stopPlayback", js)
+        self.assertIn("function pauseHere(", js)
+        # 暫停不得把時間寫回入點：pauseHere 本體不准出現 currentTime 或 clipIn。
+        start = js.index("function pauseHere(")
+        end = js.index("function settleAtEnd(")
+        body = js[start:end]
+        self.assertNotIn("currentTime", body)
+        self.assertNotIn("clipIn", body)
+
+    def test_three_zones_and_trim_controls(self):
+        js = self._asset("player.js")
+        for token in ("'PRE_IN'", "'IN_RANGE'", "'POST_OUT'", "var EPS = 0.05",
+                      "type: 'set_trim'", "video_duration", "function setTrim("):
+            self.assertIn(token, js)
+        from ui_nicegui.pages import edit_player
+
+        html = edit_player.PLAYER_STAGE_HTML
+        for element_id in ("wb-seq", "wb-set-in", "wb-set-out", "wb-band", "wb-seekwrap"):
+            self.assertIn(f'id="{element_id}"', html)
+        self.assertIn("id=\"wb-player\"", html)
+
+    def test_sequence_select_sync_compares_player_state(self):
+        with open(os.path.join(PAGES_DIR, "edit.py"), "r", encoding="utf-8") as f:
+            source = f.read()
+        self.assertIn("chugenPlayer", source)
+        self.assertIn("player.current()", source)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,9 +1,9 @@
-"""③ 剪輯頁的區塊：狀態條、B50 版本、監視器、檢查器、時間軸、進階。
+"""③ 剪輯頁的區塊：狀態條、B50 版本、檢查器、時間軸、進階。
 
 排版照舊版 `st_pages/4_Edit_Video_Content.py`：
 - 頂部緊湊狀態條（序列／總長／保存／下一步）
 - B50 版本切換（只有多版本時出現）
-- Zone 1&2：左監視器 [1.22]（標題列＋快速跳轉＋⋯，tab Program／Source）
+- Zone 1&2：左監視器 [1.22]（骨架在 `edit_player.py`，舞台只掛一次、不進 refreshable）
             右檢查器 [1.28]（tab 评论 & 贴图／样式／素材库）
 - Zone 3：底部全寬水平多軌時間軸
 - 進階設置／存檔遷移／危險區域（expander）
@@ -15,39 +15,16 @@
 from __future__ import annotations
 
 import inspect
-import json
 import os
 
 from nicegui import ui
 
-from core import card_library, clip_edit_ops, paths, settings_ops
+from core import card_library, paths, settings_ops
 from core.contracts import CoreError, NotReady
 from ui_nicegui import status, widgets
 from ui_nicegui.pages import edit_inspector
 
 SECTIONS = {"main": "主軌", "intro": "片頭", "ending": "片尾"}
-QUICK_DURATIONS = (8, 10, 12, 15)
-
-# 單一 16:9 叠加舞台＋底部緊湊控制條的骨架（樣式在 web/components/player.css，
-# 疊圖層與入出點邏輯在 web/components/player.js）。id 是兩支資產的契約，改名要同時改。
-PLAYER_STAGE_HTML = """
-<div id="wb-stage" class="wb-stage">
-  <img id="wb-stage-bg" class="wb-layer wb-cover" alt="" />
-  <img id="wb-stage-board" class="wb-layer wb-cover" alt="" />
-  <video id="wb-player" preload="metadata" playsinline></video>
-  <img id="wb-stage-still" class="wb-layer wb-contain" alt="" />
-  <img id="wb-stage-text" class="wb-layer wb-contain" alt="" />
-  <div id="wb-stage-overlays" class="wb-layer"></div>
-  <div id="wb-stage-empty" class="wb-stage-empty">這一段沒有可顯示的畫面（回 ② 準備換源）</div>
-</div>
-<div class="wb-controls">
-  <button id="wb-play" class="wb-play" type="button" aria-label="播放" title="播放">▶</button>
-  <input id="wb-seek" class="wb-seek" type="range" min="0" max="1000" step="1" value="0"
-         aria-label="播放進度" />
-  <span id="wb-time" class="wb-time">0.0 / 0.0s</span>
-  <span id="wb-range" class="wb-range">入 — ｜ 出 —</span>
-</div>
-"""
 
 
 # ---------------------------------------------------------------- 頂部狀態條
@@ -98,116 +75,12 @@ def version_card(session) -> None:
         _ = pick
 
 
-# ---------------------------------------------------------------- 左：監視器
-async def monitor_card(session, state: dict, refresh) -> None:
-    item, clip_id = current_item(session, state)
-    with widgets.card(padding="px-3 py-2"):
-        if item is None:
-            ui.label("當前軌道為空，請在下方時間軸添加片段。").classes("text-xs wb-muted")
-            return
-        title = f"{clip_id or '—'} · {item.get('label') or ''}"
-        ui.label(f"{title} [{item.get('diff') or '—'}]").classes("text-sm font-bold")
-        with ui.row().classes("w-full items-center gap-2 flex-nowrap"):
-            options = _jump_options(session, state)
-            pick = ui.select(options, value=state["idx"], label="快速跳轉").props(
-                "dense options-dense").classes("w-52 shrink-0")
-
-            async def on_jump(event) -> None:
-                if event.value is None or int(event.value) == state["idx"]:
-                    return
-                state["idx"] = int(event.value)
-                await refresh_selection(session, state, refresh)
-
-            pick.on_value_change(on_jump)
-            _ellipsis(session, state, item, clip_id, refresh)
-
-        with ui.tabs().classes("w-full") as tabs:
-            prog = ui.tab(f"Program：合成預覽（{clip_id or '—'}）")
-            src = ui.tab("Source：原素材")
-        with ui.tab_panels(tabs, value=prog).classes("w-full"):
-            with ui.tab_panel(prog):
-                _player_tab(session, state)
-            with ui.tab_panel(src):
-                _source_tab(session, item)
-
-
-def _jump_options(session, state: dict) -> dict:
-    payload = safe_payload(session) or {}
-    items = payload.get(state["section"]) or []
-    return {index: f"{index + 1:02d}｜{item.get('label') or ''}"
-            for index, item in enumerate(items[:200])}
-
-
-def _ellipsis(session, state: dict, item: dict, clip_id: str, refresh) -> None:
-    with ui.button("⋯").props("dense flat no-caps").classes("w-9 shrink-0"):
-        with ui.menu():
-            ui.label("快速設定本段時長").classes("text-[11px] wb-muted px-2")
-            with ui.row().classes("gap-1 px-2"):
-                for duration in QUICK_DURATIONS:
-                    ui.button(f"{duration}s", on_click=_quick_duration(
-                        session, state, clip_id, duration, refresh)).props("dense flat")
-            ui.separator()
-            ui.button("打開影片目錄", on_click=_open_video_dir(item)).props(
-                "dense flat no-caps align=left w-full")
-            widgets.todo_placeholder("刪除本地視頻", "core 沒有刪除素材檔的入口")
-
-
-def _quick_duration(session, state: dict, clip_id: str, duration: int, refresh):
-    async def on_quick() -> None:
-        section = state["section"]
-        if not clip_id:
-            ui.notify("請先在下方時間軸選定一段", type="warning")
-            return
-        result = await widgets.run_task(
-            session, f"設為 {duration}s", clip_edit_ops.set_range,
-            dict(session.paths() or {}), section, clip_id, duration=duration)
-        if result["ok"]:
-            status.forget(session)
-            if widgets.notify_safe(f"{clip_id} → {duration} 秒", type="positive"):
-                await refresh()
-    return on_quick
-
-
-def _open_video_dir(item: dict):
-    def on_open() -> None:
-        raw = str(item.get("_video") or "")
-        target = paths.resolve_data_path(raw) if raw else ""
-        paths.open_file_explorer(os.path.dirname(target) if target else paths.DATA_ROOT)
-    return on_open
-
-
-def _player_tab(session, state: dict) -> None:
-    """一個 16:9 叠加舞台：圖層由 `player.js` 按 `/api/player/payload` 疊，不畫服務端靜態圖。
-
-    先前這裡同時放了 `/api/preview/frame` 的靜態合成圖與裸 `<video>`，兩塊畫面上下疊，
-    影片一跑就頂出畫布、把底部時間軸擠出視口；靜態圖本身也停在入點那一幀，跟播放對不上。
-    現在只留舞台＋控制條，`chugenPlayer.load` 依 payload 的 kind 決定怎麼疊。
-    """
-    stage = ui.html(PLAYER_STAGE_HTML)
-    stage.style("display:block;width:100%")
-    ui.run_javascript(
-        "window.chugenPlayer && window.chugenPlayer.load(%s, %d);"
-        % (json.dumps(state["section"]), int(state["idx"])))
-
-
-def _source_tab(session, item: dict) -> None:
-    raw = str(item.get("_video") or "")
-    target = paths.resolve_data_path(raw) if raw else ""
-    url = session.media_url(target) if target else ""
-    if url:
-        ui.html(f'<video controls preload="metadata" style="width:100%;background:#000;'
-                f'border-radius:8px" src="{url}"></video>')
-        ui.label(os.path.basename(target)).classes("text-[11px] wb-muted")
-    else:
-        ui.label("這一段沒有指定影片來源（回 ② 準備換源）。").classes("text-xs wb-muted")
-
-
 # ---------------------------------------------------------------- 右：檢查器
 def inspector_card(session, state: dict, refresh) -> None:
     """委託 `edit_inspector`（文案／分段／評論圖／貼圖）；這裡只保留選取解析。
 
     三個 tab（评论 & 贴图／样式／素材库）本身也在 `edit_inspector.inspector_card` 內，
-    原位不動；拆出來是因為本檔已 361 行，塞不進 400 行守門線。
+    原位不動；拆出來是因為本檔塞不進 400 行守門線。
     """
     item, clip_id = current_item(session, state)
     edit_inspector.inspector_card(session, state, item, clip_id, refresh)
@@ -314,8 +187,9 @@ async def refresh_selection(session, state: dict, refresher) -> None:
 
 __all__ = [
     "advanced_card",
+    "current_item",
     "inspector_card",
-    "monitor_card",
+    "refresh_selection",
     "safe_payload",
     "status_bar",
     "timeline_card",

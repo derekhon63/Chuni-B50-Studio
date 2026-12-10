@@ -1,13 +1,15 @@
 """時間軸事件 → video_config 的變更（core 業務層；不碰 HTTP、不碰 UI）。
 
 `app_ui/edit_api.py` 只做「解析請求 → 載入 config → 呼叫這裡 → 需要時存檔 → 回 payload」。
-事件語義與舊 Streamlit 頁面一致（11 種：select／select_text_seg／move_left／move_right／
-delete／resize／reorder／add_intro／add_ending／sort_countdown／split_clip）。
+事件語義與舊 Streamlit 頁面一致（12 種：select／select_text_seg／move_left／move_right／
+delete／resize／reorder／add_intro／add_ending／sort_countdown／split_clip／set_trim）。
+`set_trim` 是 V2 新增的播放器設點事件：只動 `main` 的 `start`/`end`，整數秒寫回。
 
 失敗語義：這裡只拋 `CoreError`；呼叫端（app_ui）負責「失敗＝選取不變」的快照還原與存檔。
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -27,7 +29,7 @@ from core.timeline_ops import (
 
 MUTATING_EVENTS = (
     "move_left", "move_right", "delete", "resize", "reorder",
-    "add_intro", "add_ending", "sort_countdown", "split_clip",
+    "add_intro", "add_ending", "sort_countdown", "split_clip", "set_trim",
 )
 SELECT_EVENTS = ("select", "select_text_seg")
 
@@ -122,6 +124,52 @@ def _event_target(selection: EditSelection, event: dict) -> tuple[str, int]:
     return section, idx
 
 
+# --------------------------------------------------------------- set_trim 參數
+def _as_time(value, label: str) -> float:
+    """時間參數：只收有限非負數；bool／None／非數字／負數一律 invalid_argument。"""
+    if isinstance(value, bool) or value is None:
+        raise CoreError("invalid_argument", f"{label}必須是有限數字（收到 {value!r}）")
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        raise CoreError("invalid_argument",
+                        f"{label}必須是有限數字（收到 {value!r}）") from None
+    if not math.isfinite(seconds) or seconds < 0:
+        raise CoreError("invalid_argument",
+                        f"{label}必須是有限非負數（收到 {value!r}）")
+    return seconds
+
+
+def _optional_video_duration(value) -> Optional[float]:
+    """只採信「有限正數」的 video_duration；缺值／非數字／<= 0 視同未提供。"""
+    if isinstance(value, bool) or value is None or value == "":
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if math.isfinite(seconds) and seconds > 0 else None
+
+
+def _stored_seconds(value, fallback: float) -> float:
+    """存檔欄位轉數字；缺值或壞值用 fallback（不讓既有老存檔卡住設點）。"""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    return seconds if math.isfinite(seconds) else fallback
+
+
+def _current_range(item: dict) -> tuple[int, int]:
+    """現存整數秒 (start, end)；缺 end 時用 start＋duration 補，並保證 start < end。"""
+    start = max(0, int(round(_stored_seconds(item.get("start"), 0.0))))
+    if item.get("end") is None:
+        end = start + max(1, int(round(_stored_seconds(item.get("duration"), 1.0))))
+    else:
+        end = int(round(_stored_seconds(item.get("end"), float(start + 1))))
+    return start, max(start + 1, end)
+
+
 # --------------------------------------------------------------------- 事件
 def select_event(selection: EditSelection, event: dict) -> EditResult:
     """純選取：只改 UI 選取，不動檔案。"""
@@ -133,6 +181,67 @@ def select_event(selection: EditSelection, event: dict) -> EditResult:
     if event.get("type") == "select_text_seg":
         text_seg_idx = max(0, _as_int(event.get("seg_idx", 0), "文字段索引"))
     return EditResult(EditSelection(section, idx, text_seg_idx), changed=False)
+
+
+def set_trim_event(video_config: VideoConfig, selection: EditSelection,
+                   event: dict) -> EditResult:
+    """設定 `main` 段的入點／出點（播放器「設入點／設出點」按鈕的後端）。
+
+    為什麼另成一條事件而不是重用 `resize`：`resize` 只改 duration 並把 `end` 往後推，
+    播放器要的是「把此刻的 currentTime 定成 in 或 out」。存檔契約仍是整數秒
+    （`start`／`end`／`duration`），浮點時間四捨五入後才寫回。
+
+    邊界（見 DSH_PLAYER_SOP 第四節 P1）：
+    - `which` 只收 `in`／`out`；`time` 必須是有限非負數，否則 invalid_argument。
+    - 有合法正數 `video_duration` 時先夾上界，否則下限 0。
+    - 整數秒上界 `max_sec = max(1, floor(video_duration))`：寫回的 `end` 一定不超過它，
+      所以四捨五入不會把出點寫到實際片長之外（片長 119.699 → `end` 最大 119）。
+    - 設入點推過原出點 → 出點讓到 `new_start + 1`；影片不夠長時退回片尾前 1 秒。
+    - 設出點推過原入點 → 入點退到 `new_end - 1`。
+    - `intro`／`ending` 沒有 start/end，丟 trim_unsupported_section。
+    """
+    which = str(event.get("which") or "").strip()
+    if which not in ("in", "out"):
+        raise CoreError("invalid_argument",
+                        f"which 只接受 in／out（收到 {which or '（空）'}）")
+    seconds = _as_time(event.get("time"), "time")
+    section, idx = _event_target(selection, event)
+    if section != "main":
+        raise CoreError(
+            "trim_unsupported_section",
+            f"{section} 段只有 duration 欄位（沒有 start／end），不能設出入點。",
+        )
+    items = _items(video_config, section)
+    _require_index(items, idx, section)
+
+    video_duration = _optional_video_duration(event.get("video_duration"))
+    max_sec = None
+    if video_duration is not None:
+        max_sec = max(1, int(math.floor(video_duration)))
+        seconds = min(seconds, video_duration)
+
+    item = items[idx]
+    start, end = _current_range(item)
+    if which == "in":
+        new_start = max(0, int(round(seconds)))
+        new_end = end
+        if new_end <= new_start:
+            new_end = new_start + 1
+            if max_sec is not None and new_end > max_sec:
+                new_end = max_sec
+                new_start = max(0, new_end - 1)
+    else:
+        new_start = start
+        new_end = max(1, int(round(seconds)))
+        if max_sec is not None:
+            new_end = min(max_sec, new_end)
+        if new_start >= new_end:
+            new_start = max(0, new_end - 1)
+
+    item["start"] = new_start
+    item["end"] = new_end
+    item["duration"] = max(1, new_end - new_start)
+    return EditResult(EditSelection(section, idx, selection.text_seg_idx), changed=True)
 
 
 def apply_event(video_config: VideoConfig, selection: EditSelection, event: dict) -> EditResult:
@@ -209,6 +318,9 @@ def apply_event(video_config: VideoConfig, selection: EditSelection, event: dict
         idx = split_timeline_clip(video_config, section, target_idx, split_offset=split_offset)
         text_seg_idx = 0
 
+    elif event_type == "set_trim":
+        return set_trim_event(video_config, selection, event)
+
     return EditResult(EditSelection(section, idx, text_seg_idx), changed=True)
 
 
@@ -219,4 +331,5 @@ __all__ = [
     "EditResult",
     "apply_event",
     "select_event",
+    "set_trim_event",
 ]
