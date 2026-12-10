@@ -8,11 +8,11 @@
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Body
 
-from core import save_index, timeline_commands
+from core import clip_edit_ops, save_index, settings_ops, timeline_commands
 from core.contracts import CoreError, NotReady
 from core.paths import DEFAULT_SAVE_ROOT
 from core.timeline_ops import load_video_config, save_video_config
@@ -88,8 +88,75 @@ def _dispatch(session: EditSession, event: dict) -> dict:
         raise
 
 
+# ---------------------------------------------------------------- 文案／樣式（RTE 回寫）
+#
+# 富文本編輯器（`web/components/rich_text.js`）回寫兩種 payload：`change`（文字）與
+# `style`（樣式）。這裡只做「payload → core 入口」的翻譯：驗 body、挑鍵、把 core 的人話
+# 轉成 `ok=false`；寫檔一律走 `core.clip_edit_ops.set_clip_text`／
+# `core.settings_ops.update_customization`，本模組不碰檔案。
+#
+# RTE 送的是底線式鍵（`font_name`／`font_size`…），core 收的是 flat patch 鍵
+# （`font`／`size`…）。只有列在下表的鍵有寫入入口；`color`／`stroke_color`／
+# `line_spacing` 等 core 目前沒有入口的鍵**不可靜默丟掉**，一律回報在 `ignored`。
+STYLE_KEY_MAP = (
+    ("font_name", "font"),
+    ("font_size", "size"),
+    ("stroke_enable", "stroke_enable"),
+    ("stroke_width", "stroke_width"),
+    ("horizontal_align", "horizontal"),
+)
+STYLE_SUPPORTED = tuple(src for src, _ in STYLE_KEY_MAP)
+
+
+class _BadRequest(Exception):
+    """body 驗證失敗（args[0] 是人話）；端點一律轉成 `ok=false`，不回 4xx／500。"""
+
+
+def _checked_text_body(body: Any) -> tuple:
+    """驗 `/api/edit/text` 的 body，回 `(section, clip_id, text, seg_idx)`。
+
+    只在這裡擋「型別不對」；「section 不合法／clip 不存在／seg_idx 超界」交給 core，
+    免得同一套規則在 UI 再抄一份、兩邊口徑分岔。
+    """
+    if not isinstance(body, dict):
+        raise _BadRequest("文案請求格式錯誤：body 必須是 JSON 物件")
+    clip_id = body.get("clip_id")
+    if not isinstance(clip_id, str) or not clip_id.strip():
+        raise _BadRequest("缺少片段：clip_id 必須是非空字串（要改哪一段的文案）")
+    if "text" not in body:
+        raise _BadRequest("缺少文字：text 必須是字串（要清空就給空字串）")
+    text = body["text"]
+    if not isinstance(text, str):
+        raise _BadRequest(f"文字必須是字串（收到 {type(text).__name__}）")
+    seg_idx = body.get("seg_idx")
+    if "seg_idx" in body and (isinstance(seg_idx, bool) or not isinstance(seg_idx, int)):
+        raise _BadRequest(f"分段索引必須是整數（收到 {seg_idx!r}）")
+    return str(body.get("section") or "main"), clip_id.strip(), text, seg_idx
+
+
+def _checked_style_body(body: Any) -> tuple:
+    """驗 `/api/edit/style` 的 body，回 `(patch, ignored)`：patch 已翻成 core 的 flat 鍵。
+
+    `ignored` 是「body 裡實際出現、但 core 沒有寫入入口」的鍵名（排序）；支援的鍵照寫。
+    一個可支援的鍵都沒有＝不寫檔，直接回 `ok=false`（免得一次空 patch 被當成成功）。
+    """
+    if not isinstance(body, dict):
+        raise _BadRequest("樣式請求格式錯誤：body 必須是 JSON 物件")
+    patch = {"section": str(body.get("section") or "main")}
+    for source, target in STYLE_KEY_MAP:
+        if source in body:
+            patch[target] = body[source]
+    ignored = sorted(key for key in body
+                     if key != "section" and key not in STYLE_SUPPORTED)
+    if len(patch) == 1:
+        detail = "、".join(sorted(key for key in body if key != "section")) or "（空的）"
+        raise _BadRequest("沒有可支援的樣式參數要寫入：本版只支援 "
+                          + "、".join(STYLE_SUPPORTED) + f"；收到的是 {detail}")
+    return patch, ignored
+
+
 def build_edit_router(session: EditSession) -> APIRouter:
-    """建立 `/api/edit/state` 與 `/api/edit/event` 兩條路由。"""
+    """建立 `/api/edit/state`、`/api/edit/event`、`/api/edit/text`、`/api/edit/style` 四條路由。"""
     router = APIRouter()
 
     @router.get("/api/edit/state")
@@ -115,5 +182,56 @@ def build_edit_router(session: EditSession) -> APIRouter:
             return {"ok": False, "message": f"參數不合法：{exc}"}
         except Exception as exc:  # noqa: BLE001 - UI 端點不能把 500 丟給前端
             return {"ok": False, "message": f"事件處理失敗：{exc}"}
+
+    @router.post("/api/edit/text")
+    def post_text(body: Any = Body(default=None)) -> dict:
+        """寫某一段的文案（單段寫 `text`、多段寫 `text_segments[seg_idx]`）。
+
+        型別在這裡擋，其餘（section／clip 不存在／seg_idx 超界）交給 core 的人話；
+        任何失敗都不得寫檔：驗證全部發生在 `set_clip_text` 之前。
+        """
+        try:
+            section, clip_id, text, seg_idx = _checked_text_body(body)
+            paths = session.paths()
+            if not paths:
+                raise NotReady("尚未選擇存檔", hint="先到「存檔」頁選一份存檔，再回到時間軸")
+            result = clip_edit_ops.set_clip_text(
+                dict(paths), section, clip_id, text, seg_idx=seg_idx)
+            return {"ok": True, "result": result}
+        except _BadRequest as exc:
+            return {"ok": False, "message": str(exc)}
+        except NotReady as exc:
+            return {"ok": False, "message": str(exc)}
+        except CoreError as exc:
+            return {"ok": False, "message": exc.message}
+        except (TypeError, ValueError) as exc:
+            return {"ok": False, "message": f"參數不合法：{exc}"}
+        except Exception as exc:  # noqa: BLE001 - UI 端點不能把 500 丟給前端
+            return {"ok": False, "message": f"文案保存失敗：{exc}"}
+
+    @router.post("/api/edit/style")
+    def post_style(body: Any = Body(default=None)) -> dict:
+        """寫全片文本渲染樣式（`customization.json`），並回報 core 尚未支援的鍵。
+
+        `update_customization` 會先讀既有檔再深度合併：缺檔／壞檔一律 CoreError，
+        這裡照 core 的人話回 `ok=false`，不自己補一份預設檔（那會把使用者樣式洗掉）。
+        """
+        try:
+            patch, ignored = _checked_style_body(body)
+            paths = session.paths()
+            if not paths:
+                raise NotReady("尚未選擇存檔", hint="先到「存檔」頁選一份存檔，再回到時間軸")
+            result = settings_ops.update_customization(dict(paths), patch)
+            return {"ok": True, "result": result, "ignored": ignored}
+        except _BadRequest as exc:
+            return {"ok": False, "message": str(exc)}
+        except NotReady as exc:
+            return {"ok": False, "message": str(exc)}
+        except CoreError as exc:
+            return {"ok": False, "message": exc.message}
+        except (TypeError, ValueError) as exc:
+            return {"ok": False, "message": f"參數不合法：{exc}"}
+        except Exception as exc:  # noqa: BLE001 - UI 端點不能把 500 丟給前端
+            return {"ok": False, "message": f"樣式保存失敗：{exc}"}
 
     return router

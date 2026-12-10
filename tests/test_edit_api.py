@@ -491,5 +491,331 @@ class WebAssetTest(unittest.TestCase):
             self.assertIn(f"{name}: {name}", js)
 
 
+# ---------------------------------------------------------------- RTE 回寫（Step 2）
+#
+# `POST /api/edit/text` 與 `POST /api/edit/style`：富文本編輯器（web/components/rich_text.js）
+# 的 change／style payload 直接打這兩條。舊的 app_ui 測試一字不動，這裡改 import
+# `ui_nicegui.api_edit`（新家），暫存存檔的造法與斷言口徑沿用上面的 EditApiTestBase。
+
+from core import settings_ops  # noqa: E402
+from ui_nicegui import api_edit as ui_edit  # noqa: E402
+
+
+def _make_customization() -> dict:
+    """一份「已經套過模板」的樣式檔：用來驗「沒 patch 到的鍵不被洗掉」。"""
+    return {
+        "themes": "mmj",
+        "darkness": -0.1,
+        "styleConfig": {
+            "content": {"font": "SOURCEHANSANSSC-BOLD.OTF", "size": 29,
+                        "stroke": {"enable": False, "width": 0, "color": "#000000"}},
+            "intro": {"font": "SOURCEHANSANSSC-BOLD.OTF", "size": 44,
+                      "stroke": {"enable": True, "width": 2}},
+        },
+        "layoutConfig": {
+            "content": {"AlignConfig": {"horizontal": "left", "vertical": "top"}},
+            "intro": {"AlignConfig": {"horizontal": "center", "vertical": "center"}},
+        },
+    }
+
+
+class RteApiTestBase(EditApiTestBase):
+    """同一份暫存存檔，但是打 `ui_nicegui.api_edit` 的 router（新端點在新家）。"""
+
+    def _make_client(self, session) -> TestClient:
+        app = FastAPI()
+        app.include_router(ui_edit.build_edit_router(session))
+        return TestClient(app)
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.session = ui_edit.EditSession(root=self.root)
+        self.session.select_save(USER, SAVE_ID)
+        self.client = self._make_client(self.session)
+        self.style_path = os.path.join(self.save_dir, "customization.json")
+
+    # --- helpers ---------------------------------------------------------
+    def _post_text(self, payload):
+        response = self.client.post("/api/edit/text", json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def _post_style(self, payload):
+        response = self.client.post("/api/edit/style", json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def _write_style(self, data: dict) -> None:
+        with open(self.style_path, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=4)
+
+    def _read_style(self) -> dict:
+        with open(self.style_path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def _read_style_text(self) -> str:
+        with open(self.style_path, "r", encoding="utf-8") as handle:
+            return handle.read()
+
+    def _client_without_save(self) -> TestClient:
+        return self._make_client(ui_edit.EditSession(root=self.root))
+
+
+# ---------------------------------------------------------------- POST /api/edit/text
+
+
+class TextEndpointTest(RteApiTestBase):
+    def test_single_segment_text_writes_disk(self):
+        data = self._post_text({"section": "main", "clip_id": "Best_1", "text": "新文案"})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["result"]["clip_id"], "Best_1")
+        self.assertEqual(data["result"]["section"], "main")
+        self.assertEqual(data["result"]["text"], "新文案")
+        self.assertEqual(data["result"]["text_segments"][0]["text"], "新文案")
+        disk = self._read_config()
+        self.assertEqual(disk["main"][0]["text"], "新文案")
+        # 只動被指定的那一段。
+        self.assertEqual(disk["main"][1]["text_segments"][0]["text"], "甲")
+        self.assertEqual(disk["main"][2]["text"], "第二")
+
+    def test_multi_segment_text_touches_only_selected_segment(self):
+        data = self._post_text({"section": "main", "clip_id": "New_1",
+                                "text": "乙改", "seg_idx": 1})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["result"]["text_segments"][1]["text"], "乙改")
+        disk = self._read_config()
+        self.assertEqual(disk["main"][1]["text_segments"][0]["text"], "甲")
+        self.assertEqual(disk["main"][1]["text_segments"][1]["text"], "乙改")
+        # 存檔的 `text` 是「第一段摘要」，必須同步成第一段（不是被改的第二段）。
+        self.assertEqual(disk["main"][1]["text"], "甲")
+        self.assertEqual(disk["main"][0]["text"], "最佳")
+
+    def test_empty_text_clears_segment(self):
+        data = self._post_text({"section": "main", "clip_id": "Best_1", "text": ""})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["result"]["text"], "")
+        self.assertEqual(self._read_config()["main"][0]["text"], "")
+        # 多段模式的某一段也能清空，另一段不動。
+        data = self._post_text({"section": "main", "clip_id": "New_1",
+                                "text": "", "seg_idx": 0})
+        self.assertTrue(data["ok"], data)
+        disk = self._read_config()
+        self.assertEqual(disk["main"][1]["text_segments"][0]["text"], "")
+        self.assertEqual(disk["main"][1]["text_segments"][1]["text"], "乙")
+        self.assertEqual(disk["main"][1]["text"], "")
+
+    def test_intro_and_ending_text_writes_disk(self):
+        data = self._post_text({"section": "intro", "clip_id": "intro_1", "text": "新片頭"})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(self._read_config()["intro"][0]["text"], "新片頭")
+        data = self._post_text({"section": "ending", "clip_id": "ending_1", "text": "新片尾"})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(self._read_config()["ending"][0]["text"], "新片尾")
+
+    def test_empty_or_unknown_clip_id_is_rejected(self):
+        before = self._read_config()
+        for payload in ({"clip_id": "", "text": "x"}, {"clip_id": "   ", "text": "x"},
+                        {"text": "x"}, {"clip_id": 123, "text": "x"}):
+            with self.subTest(payload=payload):
+                data = self._post_text(payload)
+                self.assertFalse(data["ok"])
+                self.assertIn("片段", data["message"])
+        data = self._post_text({"clip_id": "NoSuch", "text": "x"})
+        self.assertFalse(data["ok"])
+        self.assertIn("找不到", data["message"])
+        self.assertEqual(self._read_config(), before)
+
+    def test_seg_idx_out_of_range_is_rejected(self):
+        before = self._read_config()
+        # New_1 只有 2 段；Best_1 是單段模式（只接受 0）。
+        for clip_id, seg_idx in (("New_1", 2), ("New_1", 9), ("New_1", -1), ("Best_1", 1)):
+            with self.subTest(clip_id=clip_id, seg_idx=seg_idx):
+                data = self._post_text({"section": "main", "clip_id": clip_id,
+                                        "text": "x", "seg_idx": seg_idx})
+                self.assertFalse(data["ok"])
+                self.assertIn("分段索引", data["message"])
+        self.assertEqual(self._read_config(), before)
+
+    def test_non_string_text_is_rejected(self):
+        before = self._read_config()
+        for value in (123, None, ["a"], True, {"t": "x"}):
+            with self.subTest(value=value):
+                data = self._post_text({"clip_id": "Best_1", "text": value})
+                self.assertFalse(data["ok"])
+                self.assertIn("文字", data["message"])
+        self.assertEqual(self._read_config(), before)
+
+    def test_non_int_seg_idx_is_rejected(self):
+        before = self._read_config()
+        for value in ("1", 1.5, True, None, ["1"]):
+            with self.subTest(value=value):
+                data = self._post_text({"clip_id": "New_1", "text": "x", "seg_idx": value})
+                self.assertFalse(data["ok"])
+                self.assertIn("分段索引", data["message"])
+        self.assertEqual(self._read_config(), before)
+
+    def test_invalid_section_is_rejected(self):
+        before = self._read_config()
+        data = self._post_text({"section": "bogus", "clip_id": "Best_1", "text": "x"})
+        self.assertFalse(data["ok"])
+        self.assertIn("main", data["message"])
+        self.assertEqual(self._read_config(), before)
+
+    def test_without_save_returns_ok_false(self):
+        client = self._client_without_save()
+        response = client.post("/api/edit/text",
+                               json={"clip_id": "Best_1", "text": "x"})
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertFalse(data["ok"])
+        self.assertIn("存檔", data["message"])
+
+
+# ---------------------------------------------------------------- POST /api/edit/style
+
+
+class StyleEndpointTest(RteApiTestBase):
+    def _font(self) -> str:
+        fonts = settings_ops.available_fonts()
+        self.assertTrue(fonts, "assets/fonts 下沒有字體檔，字體類斷言無法進行")
+        return fonts[0]
+
+    def test_font_name_and_size_write_disk_and_keep_other_keys(self):
+        self._write_style(_make_customization())
+        font = self._font()
+        data = self._post_style({"section": "main", "font_name": font, "font_size": 32})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["ignored"], [])
+        self.assertEqual(data["result"]["styleConfig"]["content"]["size"], 32)
+
+        stored = self._read_style()
+        content = stored["styleConfig"]["content"]
+        self.assertEqual(content["size"], 32)
+        self.assertEqual(content["font"], font)
+        # 沒 patch 到的樣式鍵一個都不能被洗掉。
+        self.assertEqual(content["stroke"]["enable"], False)
+        self.assertEqual(content["stroke"]["width"], 0)
+        self.assertEqual(content["stroke"]["color"], "#000000")
+        self.assertEqual(stored["layoutConfig"]["content"]["AlignConfig"],
+                         {"horizontal": "left", "vertical": "top"})
+        self.assertEqual(stored["styleConfig"]["intro"]["size"], 44)
+        self.assertEqual(stored["darkness"], -0.1)
+        # 寫入會把 themes 標成 custom_（解鎖自訂樣式）。
+        self.assertEqual(stored["themes"], "custom_mmj")
+
+    def test_section_defaults_to_main(self):
+        self._write_style(_make_customization())
+        data = self._post_style({"font_size": 31})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(self._read_style()["styleConfig"]["content"]["size"], 31)
+        self.assertEqual(self._read_style()["styleConfig"]["intro"]["size"], 44)
+
+    def test_intro_section_writes_intro_key(self):
+        self._write_style(_make_customization())
+        data = self._post_style({"section": "intro", "font_size": 50,
+                                 "horizontal_align": "right"})
+        self.assertTrue(data["ok"], data)
+        stored = self._read_style()
+        self.assertEqual(stored["styleConfig"]["intro"]["size"], 50)
+        self.assertEqual(stored["layoutConfig"]["intro"]["AlignConfig"]["horizontal"], "right")
+        # content 段不動。
+        self.assertEqual(stored["styleConfig"]["content"]["size"], 29)
+        self.assertEqual(stored["layoutConfig"]["content"]["AlignConfig"]["horizontal"], "left")
+
+    def test_unsupported_keys_are_reported_and_not_written(self):
+        self._write_style(_make_customization())
+        data = self._post_style({"font_size": 33, "color": "#ff0000", "line_spacing": 8})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["ignored"], ["color", "line_spacing"])
+        stored = self._read_style()
+        self.assertEqual(stored["styleConfig"]["content"]["size"], 33)
+        text = self._read_style_text().lower()
+        self.assertNotIn("#ff0000", text)
+        self.assertNotIn("line_spacing", text)
+        self.assertNotIn("linespacing", text)
+        # 原本就在的 stroke.color 不能被這次寫入動到（也不能被當成「新顏色」）。
+        self.assertEqual(stored["styleConfig"]["content"]["stroke"]["color"], "#000000")
+
+    def test_single_unsupported_key_is_rejected(self):
+        self._write_style(_make_customization())
+        before = self._read_style_text()
+        data = self._post_style({"color": "#00ff00"})
+        self.assertFalse(data["ok"])
+        self.assertIn("樣式", data["message"])
+        self.assertEqual(self._read_style_text(), before)
+
+    def test_unknown_extra_keys_are_ignored_not_fatal(self):
+        # 前端若整包 payload 一起送（含 type／nonce），支援的鍵照寫，其餘列進 ignored。
+        self._write_style(_make_customization())
+        data = self._post_style({"font_size": 30, "type": "style", "nonce": "abc"})
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["ignored"], ["nonce", "type"])
+        self.assertEqual(self._read_style()["styleConfig"]["content"]["size"], 30)
+
+    def test_out_of_range_font_size_is_rejected_by_core(self):
+        self._write_style(_make_customization())
+        before = self._read_style_text()
+        for patch in ({"font_size": 999}, {"font_size": 1}, {"stroke_width": 99}):
+            with self.subTest(patch=patch):
+                data = self._post_style(patch)
+                self.assertFalse(data["ok"])
+                self.assertTrue(data["message"])
+                self.assertEqual(self._read_style_text(), before)
+
+    def test_invalid_style_values_report_core_message(self):
+        self._write_style(_make_customization())
+        before = self._read_style_text()
+        cases = ({"font_size": "abc"}, {"stroke_enable": "yes"},
+                 {"horizontal_align": "middle"}, {"font_name": "nonexistent.ttf"})
+        for patch in cases:
+            with self.subTest(patch=patch):
+                data = self._post_style(patch)
+                self.assertFalse(data["ok"])
+                self.assertTrue(data["message"])
+            self.assertEqual(self._read_style_text(), before)
+
+    def test_without_customization_file_returns_human_message(self):
+        self.assertFalse(os.path.exists(self.style_path))
+        data = self._post_style({"font_size": 30})
+        self.assertFalse(data["ok"])
+        self.assertIn("樣式檔", data["message"])
+        # 不自己補一份預設檔。
+        self.assertFalse(os.path.exists(self.style_path))
+
+    def test_without_save_returns_ok_false(self):
+        client = self._client_without_save()
+        response = client.post("/api/edit/style", json={"font_size": 30})
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertFalse(data["ok"])
+        self.assertIn("存檔", data["message"])
+
+    def test_empty_body_is_rejected(self):
+        self._write_style(_make_customization())
+        before = self._read_style_text()
+        for payload in ({}, {"section": "main"}):
+            with self.subTest(payload=payload):
+                data = self._post_style(payload)
+                self.assertFalse(data["ok"])
+                self.assertIn("樣式", data["message"])
+        self.assertEqual(self._read_style_text(), before)
+
+
+class RteBodyShapeTest(RteApiTestBase):
+    """body 不是 JSON 物件：兩條新端點都回 HTTP 200 + ok=false（不是 4xx／422）。"""
+
+    def test_non_object_body_is_rejected(self):
+        before = self._read_config()
+        for path in ("/api/edit/text", "/api/edit/style"):
+            for payload in (["not", "an", "object"], "text", 42, None):
+                with self.subTest(path=path, payload=payload):
+                    response = self.client.post(path, json=payload)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    data = response.json()
+                    self.assertFalse(data["ok"])
+                    self.assertTrue(data["message"])
+        self.assertEqual(self._read_config(), before)
+
+
 if __name__ == "__main__":
     unittest.main()
