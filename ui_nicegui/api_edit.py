@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Optional
 
 from fastapi import APIRouter, Body
@@ -64,10 +65,21 @@ class EditSession:
 
 
 def _dispatch(session: EditSession, event: dict) -> dict:
-    """失敗＝狀態不變：先快照選取，任何異常都還原後再往上丟。"""
+    """失敗＝狀態不變：先快照選取，任何異常都還原後再往上丟。
+
+    播放器事件（Step 1）在進 core 之前先分流：`update_overlay` 由 `_update_overlay`
+    翻譯成 `clip_edit_ops.upsert_overlay_image`；`select_overlay`／`select_step` 在 core
+    還沒有入口，一律回 `todo=true`（不假裝成功）。其餘 type 照舊交給
+    `timeline_commands.apply_event`（未知 type 仍是 core 的 unknown_event）。
+    """
     snapshot = session.selection()
     try:
         event_type = str(event.get("type") or "").strip()
+        todo = TODO_EVENTS.get(event_type)
+        if todo:
+            return {"ok": False, "todo": True, "message": todo}
+        if event_type == "update_overlay":
+            return _update_overlay(session, event)
         result = timeline_commands.apply_event(
             # 純選取不需要 config：先處理，避免為了點一下去讀檔。
             {}, snapshot, event,
@@ -155,6 +167,84 @@ def _checked_style_body(body: Any) -> tuple:
     return patch, ignored
 
 
+# ---------------------------------------------------------------- 播放器事件（Step 1）
+#
+# 舊倉播放器（`utils/NlePlayerComponent.py` 的 `_PLAYER_JS`）所有 emit 都經
+# `setTriggerValue('action', ...)` 送出，共五種 type：`update_overlay`／`select_overlay`／
+# `sync_clip`／`set_trim`／`select_step`。v2 現況與本步處置：
+#   - `sync_clip`＝換選取的語義，core 已有 `SELECT_EVENTS`；Step 2 前端直接改送 `select`。
+#   - `set_trim`：core 已實作，端點已通（見 `timeline_commands.set_trim_event`）。
+#   - `update_overlay`：core 只有 upsert（要完整六鍵），由下面 `_update_overlay` 合併原值。
+#   - `select_overlay`／`select_step`：core 沒有對應入口，回 `todo=true` 說清楚缺什麼。
+TODO_EVENTS = {
+    "select_overlay": (
+        "core 尚未提供「伺服器端選取貼圖 id」的入口；"
+        "本版由 player.js 端自行換算後送 select"
+    ),
+    "select_step": (
+        "core 尚未提供「選取下一個／上一個片段」的入口；"
+        "本版由 player.js 端自行換算後送 select"
+    ),
+}
+
+_OVERLAY_NUMBER_FIELDS = ("x", "y", "scale", "opacity")
+
+
+def _checked_overlay_body(event: Any) -> tuple:
+    """驗 `update_overlay` 的 body，回 `(section, clip_id, overlay_id, patch)`。
+
+    只在這裡擋型別與形狀（非空字串 id、有限數字、至少一個數值欄位）；section／clip 是否
+    存在、數值要不要夾邊界交給 core（`get_clip_detail`／`_normalize_overlay`），避免同一套
+    規則在 UI 再抄一份、兩邊口徑分岔。
+    """
+    clip_id = event.get("clip_id")
+    if not isinstance(clip_id, str) or not clip_id.strip():
+        raise _BadRequest("缺少片段：clip_id 必須是非空字串（要改哪一段的貼圖）")
+    overlay_id = event.get("overlay_id")
+    if not isinstance(overlay_id, str) or not overlay_id.strip():
+        raise _BadRequest("缺少貼圖 id：overlay_id 必須是非空字串（要改哪一張貼圖）")
+    patch = {}
+    for key in _OVERLAY_NUMBER_FIELDS:
+        if key not in event:
+            continue
+        value = event[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise _BadRequest(f"貼圖 {key} 必須是數字（收到 {value!r}）")
+        if not math.isfinite(float(value)):
+            raise _BadRequest(f"貼圖 {key} 必須是有限數字（收到 {value!r}）")
+        patch[key] = float(value)
+    if not patch:
+        raise _BadRequest("缺少要改的數值：x／y／scale／opacity 至少要給一個")
+    return str(event.get("section") or "main"), clip_id.strip(), overlay_id.strip(), patch
+
+
+def _update_overlay(session: EditSession, event: dict) -> dict:
+    """播放器拖曳／縮放一次貼圖 → core upsert 落盤。
+
+    為什麼不能把 body 直接丟給 core：`upsert_overlay_image` 要完整六鍵（尤其 `path`），
+    而播放器只送被拖動的欄位。合併用的原值一律取自 `get_clip_detail` 的存檔副本，不從
+    body 補（body 的 path 是畫面用的路徑，寫回會改壞存檔慣例）。本模組不碰檔案。
+    """
+    section, clip_id, overlay_id, patch = _checked_overlay_body(event)
+    paths = session.paths()
+    if not paths:
+        raise NotReady("尚未選擇存檔", hint="先到「存檔」頁選一份存檔，再回到時間軸")
+    detail = clip_edit_ops.get_clip_detail(dict(paths), section, clip_id)
+    target = None
+    for overlay in detail.get("overlay_images") or []:
+        if str(overlay.get("id") or "") == overlay_id:
+            target = overlay
+            break
+    if target is None:
+        raise _BadRequest(f"這一段找不到貼圖 id【{overlay_id}】")
+    merged = dict(target)
+    merged.update(patch)
+    merged["id"] = overlay_id
+    merged["path"] = str(target.get("path") or "")
+    result = clip_edit_ops.upsert_overlay_image(dict(paths), section, clip_id, merged)
+    return {"ok": True, "result": result}
+
+
 def build_edit_router(session: EditSession) -> APIRouter:
     """建立 `/api/edit/state`、`/api/edit/event`、`/api/edit/text`、`/api/edit/style` 四條路由。"""
     router = APIRouter()
@@ -174,6 +264,8 @@ def build_edit_router(session: EditSession) -> APIRouter:
             return {"ok": False, "message": "事件格式錯誤：body 必須是 JSON 物件"}
         try:
             return _dispatch(session, event)
+        except _BadRequest as exc:
+            return {"ok": False, "message": str(exc)}
         except NotReady as exc:
             return {"ok": False, "message": str(exc)}
         except CoreError as exc:

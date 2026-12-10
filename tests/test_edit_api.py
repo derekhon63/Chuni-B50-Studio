@@ -817,5 +817,187 @@ class RteBodyShapeTest(RteApiTestBase):
         self.assertEqual(self._read_config(), before)
 
 
+# ---------------------------------------------------------------- 播放器事件（Step 1）
+#
+# 舊播放器（`utils/NlePlayerComponent.py` 的 `_PLAYER_JS`）五種 action：update_overlay／
+# select_overlay／sync_clip／set_trim／select_step。這裡只測 v2 端點的新契約：
+# `update_overlay` 的 body 用 `clip_id` + `overlay_id`（不是舊的 `id`），數值欄位可只給部分；
+# `select_overlay`／`select_step` 沒有 core 入口，必須明確回 `todo=true` 而不是靜默成功。
+
+
+def _overlay(overlay_id: str, path: str, x: float, y: float,
+             scale: float, opacity: float) -> dict:
+    return {"id": overlay_id, "path": path, "x": x, "y": y,
+            "scale": scale, "opacity": opacity}
+
+
+def _make_overlay_config(overlay_a: str, overlay_b: str) -> dict:
+    """Best_1 放兩張貼圖、New_2 放一張：用來驗「只動目標、其他不動」。"""
+    config = _make_config()
+    config["main"][0]["overlay_images"] = [
+        _overlay("ov_aaaa1111", overlay_a, 0.5, 0.5, 0.3, 0.7),
+        _overlay("ov_bbbb2222", overlay_b, 0.2, 0.8, 0.25, 1.0),
+    ]
+    config["main"][2]["overlay_images"] = [
+        _overlay("ov_cccc3333", overlay_a, 0.1, 0.1, 0.2, 1.0),
+    ]
+    return config
+
+
+class OverlayEventTest(RteApiTestBase):
+    """`update_overlay`：讀 detail 補完整六鍵 → core upsert 落盤。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        # 貼圖檔要真的存在：core 的 `_normalize_overlay` 會 resolve path 並檢查 isfile。
+        self.overlay_a = os.path.join(self.save_dir, "ov_a.png")
+        self.overlay_b = os.path.join(self.save_dir, "ov_b.png")
+        for path in (self.overlay_a, self.overlay_b):
+            with open(path, "wb") as handle:
+                handle.write(b"\x89PNG\r\n\x1a\n")
+        self._write_config(_make_overlay_config(self.overlay_a, self.overlay_b))
+        self.before = self._read_config()
+
+    def _overlays(self, section: str = "main", idx: int = 0) -> list:
+        return self._read_config()[section][idx]["overlay_images"]
+
+    def _post_overlay(self, **patch):
+        event = {"type": "update_overlay", "section": "main", "clip_id": "Best_1"}
+        event.update(patch)
+        return self._post(event)
+
+    def test_update_overlay_x_y_scale_persists_and_keeps_rest(self):
+        data = self._post_overlay(overlay_id="ov_aaaa1111", x=0.11, y=0.22, scale=0.44)
+        self.assertTrue(data["ok"], data)
+        self.assertEqual(data["result"]["clip_id"], "Best_1")
+        self.assertEqual(data["result"]["overlay_id"], "ov_aaaa1111")
+        self.assertEqual([ov["id"] for ov in data["result"]["overlay_images"]],
+                         ["ov_aaaa1111", "ov_bbbb2222"])
+
+        changed = self._overlays()[0]
+        self.assertAlmostEqual(changed["x"], 0.11)
+        self.assertAlmostEqual(changed["y"], 0.22)
+        self.assertAlmostEqual(changed["scale"], 0.44)
+        # 沒給的欄位保留原值，path 用存檔裡的原值（不是 body 的）。
+        self.assertAlmostEqual(changed["opacity"], 0.7)
+        self.assertEqual(changed["path"], self.overlay_a)
+        self.assertEqual(changed["id"], "ov_aaaa1111")
+        # 其他貼圖、其他片段一個都不能動。
+        self.assertEqual(self._overlays()[1], self.before["main"][0]["overlay_images"][1])
+        self.assertEqual(self._read_config()["main"][2], self.before["main"][2])
+
+    def test_update_overlay_single_field_keeps_other_fields(self):
+        data = self._post_overlay(overlay_id="ov_aaaa1111", x=0.9)
+        self.assertTrue(data["ok"], data)
+        changed = self._overlays()[0]
+        self.assertAlmostEqual(changed["x"], 0.9)
+        self.assertAlmostEqual(changed["y"], 0.5)
+        self.assertAlmostEqual(changed["scale"], 0.3)
+        self.assertAlmostEqual(changed["opacity"], 0.7)
+        self.assertEqual(changed["path"], self.overlay_a)
+
+    def test_unknown_overlay_id_keeps_file(self):
+        data = self._post_overlay(overlay_id="ov_does_not_exist", x=0.3)
+        self.assertFalse(data["ok"])
+        self.assertIn("找不到貼圖", data["message"])
+        self.assertEqual(self._read_config(), self.before)
+
+    def test_missing_ids_are_rejected_without_touching_file(self):
+        cases = (
+            ({"overlay_id": "ov_aaaa1111", "x": 0.3}, "clip_id"),
+            ({"clip_id": "Best_1", "x": 0.3}, "overlay_id"),
+            ({"clip_id": "   ", "overlay_id": "ov_aaaa1111", "x": 0.3}, "clip_id"),
+            ({"overlay_id": "   ", "clip_id": "Best_1", "x": 0.3}, "overlay_id"),
+        )
+        for patch, keyword in cases:
+            event = {"type": "update_overlay", "section": "main"}
+            event.update(patch)
+            with self.subTest(patch=patch):
+                data = self._post(event)
+                self.assertFalse(data["ok"])
+                self.assertIn(keyword, data["message"])
+        self.assertEqual(self._read_config(), self.before)
+
+    def test_invalid_numbers_are_rejected_without_touching_file(self):
+        bad_values = ("0.5", True, ["0.5"], {"v": 1})
+        for key in ("x", "y", "scale", "opacity"):
+            for value in bad_values:
+                with self.subTest(key=key, value=value):
+                    data = self._post_overlay(overlay_id="ov_aaaa1111",
+                                              **{key: value})
+                    self.assertFalse(data["ok"])
+                    self.assertIn(key, data["message"])
+        self.assertEqual(self._read_config(), self.before)
+
+    def test_non_finite_numbers_are_rejected_without_touching_file(self):
+        # httpx 的 json= 會用 allow_nan=False 擋掉 NaN／inf，所以直接送原始 JSON 文字：
+        # 伺服器端 json.loads 收得下 NaN／Infinity，這裡驗 api_edit 自己把它擋成人話。
+        for key in ("x", "y", "scale", "opacity"):
+            for literal in ("NaN", "Infinity", "-Infinity"):
+                with self.subTest(key=key, literal=literal):
+                    body = ('{"type":"update_overlay","section":"main",'
+                            '"clip_id":"Best_1","overlay_id":"ov_aaaa1111",'
+                            f'"{key}":{literal}}}')
+                    response = self.client.post(
+                        "/api/edit/event", content=body,
+                        headers={"Content-Type": "application/json"})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    data = response.json()
+                    self.assertFalse(data["ok"])
+                    self.assertIn(key, data["message"])
+        self.assertEqual(self._read_config(), self.before)
+
+    def test_no_numeric_field_is_rejected(self):
+        data = self._post_overlay(overlay_id="ov_aaaa1111")
+        self.assertFalse(data["ok"])
+        self.assertIn("至少", data["message"])
+        self.assertEqual(self._read_config(), self.before)
+
+    def test_unknown_clip_id_keeps_file(self):
+        data = self._post_overlay(clip_id="NoSuch", overlay_id="ov_aaaa1111", x=0.3)
+        self.assertFalse(data["ok"])
+        self.assertTrue(data["message"])
+        self.assertEqual(self._read_config(), self.before)
+
+    def test_without_save_returns_ok_false(self):
+        client = self._client_without_save()
+        response = client.post("/api/edit/event", json={
+            "type": "update_overlay", "section": "main", "clip_id": "Best_1",
+            "overlay_id": "ov_aaaa1111", "x": 0.3,
+        })
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertFalse(data["ok"])
+        self.assertIn("存檔", data["message"])
+
+
+class PlayerTodoEventTest(RteApiTestBase):
+    """`select_overlay`／`select_step`：core 沒有入口 → ok=false + todo=true，且不寫檔。"""
+
+    def test_select_overlay_reports_todo(self):
+        before = self._read_config()
+        data = self._post({"type": "select_overlay", "id": "ov_aaaa1111"})
+        self.assertFalse(data["ok"])
+        self.assertTrue(data.get("todo"))
+        self.assertIn("入口", data["message"])
+        self.assertEqual(self._read_config(), before)
+
+    def test_select_step_reports_todo(self):
+        before = self._read_config()
+        for delta in (-1, 1):
+            with self.subTest(delta=delta):
+                data = self._post({"type": "select_step", "delta": delta})
+                self.assertFalse(data["ok"])
+                self.assertTrue(data.get("todo"))
+                self.assertIn("入口", data["message"])
+        self.assertEqual(self._read_config(), before)
+
+    def test_unknown_event_still_goes_to_core(self):
+        data = self._post({"type": "bogus_event"})
+        self.assertFalse(data["ok"])
+        self.assertFalse(data.get("todo", False))
+        self.assertIn("未知事件", data["message"])
+
+
 if __name__ == "__main__":
     unittest.main()
