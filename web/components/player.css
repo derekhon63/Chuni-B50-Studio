@@ -1,12 +1,35 @@
-/* ③ 剪輯 Program 監視器：單一 16:9 叠加舞台（配合 web/components/player.js）。
+/* ③ 剪輯 Program 監視器：深色主題（舊倉 NlePlayerComponent 的結構，配色對齊 v2）。
  *
- * 為什麼要固定 16:9：舞台就是成片畫布的等比縮小版，圖層座標（videoRect／貼圖 0–1）
+ * 為什麼舞台固定 16:9：舞台就是成片畫布的等比縮小版，圖層座標（videoRect／貼圖 0–1）
  * 只有畫布等比時才對得上。寬度撐滿、高度上限 46vh（不把時間軸擠出視口），
  * 再補一條 max-width，讓「高度被 46vh 卡住」時寬度跟著收，比例不會歪掉。
  *
- * 圖層 z-index：bg 1 → board 2/4（依 clip.boardAbove）→ video 3 → text 5 → overlays 6。
+ * 圖層 z-index：bg 1 → board 2／4（依 clip.boardAbove）→ video 3 → text 5 → overlays 6，
+ * 與舊倉播放器的疊法一致；overlays 的座標、寬度與透明度全部由 JS 依 payload 寫 inline。
+ *
+ * 所有選擇器都掛在 .pl-shell 之下，避免污染 NiceGUI 其他頁面；box-sizing 也只到此範圍。
  */
-.wb-stage {
+.pl-shell,
+.pl-shell * {
+  box-sizing: border-box;
+}
+
+/* ---------------- 外殼 ---------------- */
+.pl-shell {
+  width: 100%;
+  background: #1a1f27;
+  border: 1px solid #2a3342;
+  border-radius: 8px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  color: #e2e8f0;
+  font-size: 12px;
+}
+
+/* ---------------- 舞台 ---------------- */
+.pl-shell .pl-stage {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
@@ -14,192 +37,360 @@
   max-width: calc(46vh * 16 / 9);
   margin: 0 auto;
   overflow: hidden;
-  background: #000;
-  border-radius: 8px;
+  background: #0f1218;
+  border: 1px solid #2a3342;
+  border-radius: 6px;
+  user-select: none;
+  touch-action: none;
 }
 
-.wb-layer {
+.pl-shell .pl-bg,
+.pl-shell .pl-video,
+.pl-shell .pl-board,
+.pl-shell .pl-text,
+.pl-shell .pl-still {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
   display: none;
 }
 
-.wb-cover {
+.pl-shell .pl-bg {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
   object-fit: cover;
-}
-
-.wb-contain {
-  object-fit: contain;
-}
-
-#wb-stage-bg {
   z-index: 1;
+  pointer-events: none;
 }
 
-#wb-stage-board {
+.pl-shell .pl-board {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
   z-index: 2;
+  pointer-events: none;
 }
 
-#wb-stage-still {
-  z-index: 2;
-}
-
-#wb-stage-text {
+.pl-shell .pl-text {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
   z-index: 5;
   pointer-events: none;
 }
 
-/* 貼圖容器常駐（空的時候什麼都不畫），所以覆蓋掉 .wb-layer 的 display:none。 */
-#wb-stage-overlays {
+.pl-shell .pl-still {
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.pl-shell .pl-video {
+  z-index: 3;
+  background: #000;
+  pointer-events: none;
+}
+
+/* ---------------- 貼圖圖層 ---------------- */
+.pl-shell .pl-layers {
+  position: absolute;
+  inset: 0;
   display: block;
   z-index: 6;
   pointer-events: none;
 }
 
-#wb-player {
+.pl-shell .pl-ov {
   position: absolute;
-  z-index: 3;
-  display: none;
-  background: #000;
-}
-
-.wb-overlay {
-  position: absolute;
-  height: auto;
   transform: translate(-50%, -50%);
-  pointer-events: none;
+  cursor: move;
+  pointer-events: auto;
+  border: 1px dashed transparent;
+  touch-action: none;
 }
 
-.wb-stage-empty {
-  position: absolute;
-  inset: 0;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 0 16px;
-  color: #9ca3af;
-  font-size: 12px;
-  text-align: center;
-  z-index: 7;
-  pointer-events: none;
+.pl-shell .pl-ov:hover,
+.pl-shell .pl-ov.selected {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 1px rgba(15, 18, 24, 0.8);
 }
 
-/* 底部緊湊控制條：播放／連播、原片進度條（含入出點高亮）、時間、設點。 */
-.wb-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 6px auto 0;
-  max-width: calc(46vh * 16 / 9);
-  min-height: 24px;
-  flex-wrap: nowrap;
-}
-
-.wb-controls .wb-play {
-  flex: 0 0 auto;
-  width: 30px;
-  height: 22px;
-  padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
-  color: #e5e7eb;
-  font-size: 10px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.wb-controls .wb-play:hover {
-  background: rgba(255, 255, 255, 0.14);
-}
-
-.wb-controls .wb-seq {
-  flex: 0 0 auto;
-  height: 22px;
-  padding: 0 6px;
-  border: 1px solid rgba(96, 165, 250, 0.45);
-  border-radius: 4px;
-  background: rgba(96, 165, 250, 0.12);
-  color: #dbeafe;
-  font-size: 10px;
-  line-height: 1;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.wb-controls .wb-seq:hover {
-  background: rgba(96, 165, 250, 0.24);
-}
-
-/* 進度條外框：range 本身畫不動「入出點區間」，所以疊一條 #wb-band 當高亮帶。 */
-.wb-controls .wb-seekwrap {
-  position: relative;
-  flex: 1 1 auto;
-  min-width: 70px;
-  height: 12px;
-  display: flex;
-  align-items: center;
-}
-
-.wb-controls .wb-seek {
-  position: relative;
-  z-index: 2;
+.pl-shell .pl-ov img {
   width: 100%;
-  margin: 0;
-  height: 4px;
-  accent-color: #60a5fa;
-  background: transparent;
-  cursor: pointer;
-}
-
-.wb-controls .wb-band {
-  position: absolute;
-  top: 50%;
-  left: 0;
-  width: 0;
-  height: 6px;
-  transform: translateY(-50%);
-  border-left: 2px solid #60a5fa;
-  border-right: 2px solid #60a5fa;
-  border-radius: 3px;
-  background: rgba(96, 165, 250, 0.42);
+  height: auto;
+  display: block;
   pointer-events: none;
-  display: none;
-  z-index: 1;
 }
 
-.wb-controls .wb-trim {
-  flex: 0 0 auto;
-  height: 22px;
-  padding: 0 5px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.06);
-  color: #e5e7eb;
-  font-size: 10px;
+.pl-shell .pl-resize {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  width: 12px;
+  height: 12px;
+  background: #38bdf8;
+  border: 1.5px solid #0f1218;
+  border-radius: 2px;
+  cursor: nwse-resize;
+  display: none;
+  touch-action: none;
+}
+
+.pl-shell .pl-ov:hover .pl-resize,
+.pl-shell .pl-ov.selected .pl-resize {
+  display: block;
+}
+
+/* ---------------- 舞台上的播放鍵／HUD／提示 ---------------- */
+.pl-shell .pl-play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 80;
+  width: 54px;
+  height: 54px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(15, 18, 24, 0.62);
+  color: #f8fafc;
+  font-size: 20px;
   line-height: 1;
   cursor: pointer;
-  white-space: nowrap;
+  display: block;
 }
 
-.wb-controls .wb-trim:disabled {
+.pl-shell .pl-play:hover {
+  background: rgba(217, 79, 116, 0.92);
+  color: #fff;
+}
+
+.pl-shell .pl-hud {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  z-index: 85;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  background: rgba(15, 18, 24, 0.82);
+  color: #e2e8f0;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.pl-shell .pl-hud #pl-mode {
+  color: #38bdf8;
+}
+
+.pl-shell .pl-badge {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  z-index: 85;
+  max-width: 62%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: rgba(15, 18, 24, 0.82);
+  color: #f1f5f9;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  pointer-events: none;
+}
+
+/* [hidden] 由瀏覽器預設樣式收掉；這裡刻意不設 display，否則 hidden 會失效。 */
+.pl-shell .pl-tip {
+  position: absolute;
+  left: 50%;
+  bottom: 34px;
+  transform: translateX(-50%);
+  z-index: 90;
+  max-width: 90%;
+  background: rgba(190, 18, 60, 0.92);
+  color: #fff;
+  border-radius: 4px;
+  padding: 3px 10px;
+  font-size: 11px;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* ---------------- 走帶（時間軸上方的控制排） ---------------- */
+.pl-shell .pl-transport {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-wrap: wrap;
+  margin-top: 4px;
+  padding: 0 2px;
+  min-height: 26px;
+}
+
+.pl-shell .pl-tb {
+  flex: 0 0 auto;
+  border: 1px solid #2a3342;
+  background: #151a22;
+  color: #e2e8f0;
+  border-radius: 4px;
+  height: 24px;
+  min-width: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pl-shell .pl-tb:hover {
+  border-color: #38bdf8;
+  color: #f8fafc;
+  background: #1f2733;
+}
+
+.pl-shell .pl-tb:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }
 
-.wb-controls .wb-time {
+.pl-shell .pl-tb:disabled:hover {
+  border-color: #2a3342;
+  color: #e2e8f0;
+  background: #151a22;
+}
+
+.pl-shell .pl-tb-main {
+  min-width: 34px;
+  font-size: 13px;
+}
+
+.pl-shell .pl-clock {
   flex: 0 0 auto;
-  color: #d1d5db;
+  font-family: Consolas, "Courier New", monospace;
   font-size: 11px;
+  color: #94a3b8;
+  margin-left: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pl-shell .pl-spacer {
+  flex: 1 1 auto;
+}
+
+.pl-shell .pl-trim {
+  flex: 0 0 auto;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 11px;
+  color: #94a3b8;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.wb-controls .wb-range {
-  flex: 0 0 auto;
-  color: #9ca3af;
-  font-size: 11px;
+/* ---------------- scrub 進度條（入／出標記線 ＋ 播放頭） ---------------- */
+.pl-shell .pl-scrub {
+  padding: 6px 8px 18px;
+  cursor: pointer;
+  touch-action: none;
+}
+
+.pl-shell .pl-scrub-track {
+  position: relative;
+  height: 16px;
+  background: #2a3342;
+  border-radius: 3px;
+}
+
+.pl-shell .pl-scrub-trim {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: rgba(217, 79, 116, 0.28);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.pl-shell .pl-mark {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  pointer-events: none;
+}
+
+.pl-shell .pl-mark span {
+  position: absolute;
+  bottom: -15px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 9px;
+  line-height: 1;
+  padding: 1px 3px;
+  border-radius: 2px;
+  color: #fff;
   white-space: nowrap;
+}
+
+.pl-shell .pl-mark-in {
+  background: #16a34a;
+}
+
+.pl-shell .pl-mark-in span {
+  background: #16a34a;
+}
+
+.pl-shell .pl-mark-out {
+  background: #f59e0b;
+}
+
+.pl-shell .pl-mark-out span {
+  background: #f59e0b;
+}
+
+.pl-shell .pl-playhead {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  background: #d94f74;
+  box-shadow: 0 0 4px rgba(217, 79, 116, 0.75);
+  pointer-events: none;
+}
+
+/* ---------------- 手機橫屏：控制排換行、按鈕收窄，不截斷 ---------------- */
+@media (max-width: 640px) {
+  .pl-shell .pl-transport {
+    gap: 0.25rem;
+  }
+
+  .pl-shell .pl-tb {
+    min-width: 24px;
+    height: 22px;
+    padding: 0 5px;
+    font-size: 11px;
+  }
+
+  .pl-shell .pl-tb-main {
+    min-width: 30px;
+  }
+
+  .pl-shell .pl-clock,
+  .pl-shell .pl-trim {
+    font-size: 10px;
+  }
+
+  .pl-shell .pl-scrub {
+    padding-bottom: 16px;
+  }
 }

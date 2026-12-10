@@ -1,32 +1,42 @@
-/* ③ 剪輯 Program 監視器：單一 16:9 叠加舞台 ＋ 序列連播 ＋ 原片進度條定出入點。
+/* ③ 剪輯 Program 監視器（舊倉 NlePlayerComponent 的 DOM 契約 ＋ v2 橋接層）。
  *
- * 資料唯一來源是 GET /api/player/payload（core/nle_payload.py 建構），這裡不造欄位、
- * 不猜座標，只把既有欄位畫成圖層：
- *   still      → clip.still（contain，已含文字底板合成）＋ clip.overlays
+ * 資料唯一來源是 GET /api/player/payload，這裡不造欄位、不猜座標，只把既有欄位畫成圖層：
+ *   still      → clip.still（已含文字／底板的整幀合成）＋ clip.overlays
  *   transition → 全畫幅 <video>（inset:0，object-fit:cover）
  *   video      → bgStill（底）→ board（依 clip.boardAbove 在 video 上／下）
  *                → video（videoRect 定位）→ text（1920×1080 透明 PNG）→ overlays（最上層）
  *
- * 三條硬規則（對應 DSH_PLAYER_SOP 第二、四節；違反任一條即回退）：
- * 1. 暫停只停住（Bug A）：任何手動暫停／點畫面／拖曳／set_trim 都不准改寫
- *    `video.currentTime`，播放頭與滑桿停在當下位置。回跳入點只能由明確的「重播本段」觸發。
- * 2. 播放頭只有一個出口（Bug B）：影片用 media time、靜態段用段內時鐘，兩支都走
- *    `pushPlayhead()` 派發 `chugen-nle-playhead`；靜態段不再有「游標不動」的分支。
- * 3. 正片三區間狀態機（EPS＝0.05）：區間只在起播（play）與拖曳結束（seeked）時鎖定；
- *    PRE_IN 播到入點自動停在入點，IN_RANGE 播到出點/片尾自動切段，POST_OUT 自由預覽
- *    到物理片尾且絕不切段。
+ * 三條硬規則（違反任一條即回退）：
+ * 1. 暫停只停住：任何手動暫停／點畫面／拖曳 scrubbing／set_trim 成功後都不准改寫
+ *    video.currentTime，播放頭與滑桿停在原地。回跳入點只由「明確的再次播放」觸發。
+ * 2. 播放頭只有一個出口：影片用 media time、靜態段用段內時鐘，兩支都經 pushPlayhead()
+ *    派發 chugen-nle-playhead 事件；loop 內節流，seek／切段／暫停強制派發。
+ * 3. 正片三區間狀態機（EPS＝0.05）：區間只在起播與拖曳結束（seeked）時鎖定；
+ *    PRE_IN 播到入點自動停在入點、不切段；IN_RANGE 播到出點（或出點即片尾且 ended）
+ *    才切段；POST_OUT 自由預覽到物理片尾且 ended 絕不切段。
  *
- * 播放模式：`clip`＝只播本次（到出點停住）；`sequence`＝整條 clips[] 連播（到段尾自動接
- * 下一段並 POST select 同步右側檢查器）。切段不重建舞台，0.6 秒輪詢也不會重載影片。
+ * 契約：DOM id 用舊倉 pl-*（由 edit_player.py 提供骨架）；回寫一律 POST /api/edit/event。
+ * 舊倉元件用 Streamlit 的 trigger 回寫，v2 沒有對應通道，這裡全部改成 HTTP 事件；
+ * `select_step`／`select_overlay` 兩種類型在 core 沒有入口，改由前端本地換算成
+ * `select`（上／下一段）與純 CSS `.selected`（貼圖選中）。
  */
 (function () {
   'use strict';
 
+  // 同一窗口重複注入（回到 /edit 再送一次資產）只做 rebind，否則 keydown 會疊成兩套。
+  var previous = window.__nlePlayer;
+  if (previous && previous.__installed) {
+    if (typeof previous.__rebind === 'function') previous.__rebind();
+    return;
+  }
+
   var DEFAULT_RECT = { l: 0.0, t: 0.0, h: 1080 };
-  var EPS = 0.05;       // 三區間容差（秒）
-  var EDGE = 0.02;      // 「物理片尾」容差
-  var RAIL_MAX = 1000;  // 進度條刻度數（整數，避免浮點字串比較）
-  var PH_THROTTLE = 80; // 播放頭節流（毫秒，SOP 指定 60–90ms）
+  var EPS = 0.05;        // 三區間容差（秒）
+  var EDGE = 0.02;       // 「物理片尾」容差
+  var PH_THROTTLE = 80;  // 播放頭節流（毫秒，SOP 指定 60–90ms）
+  var SCALE_MIN = 0.0101; // core 的貼圖 scale 合法區間是 (0.01, 2.0]
+  var SCALE_MAX = 2.0;
+  var TIP_MS = 4200;
 
   var state = {
     section: 'main', index: 0, key: '',
@@ -34,7 +44,7 @@
     clips: [], current: 0, mode: 'clip',
     playing: false, clock: 0, raf: 0, last: 0, src: '',
     zone: '', dragging: false, scrubbing: false, pendingSeek: null, pendingPlay: false,
-    wired: false, muted: false, phAt: 0
+    muted: false, phAt: 0, loadToken: 0, selectedOverlay: '', tipTimer: 0
   };
 
   // ---------------------------------------------------------------- 小工具
@@ -54,35 +64,76 @@
     return Date.now();
   }
 
-  function notify(message) {
-    var text = String(message || '播放器操作失敗');
-    if (typeof window.__chugenToast === 'function') { window.__chugenToast(text); return; }
-    if (window.Quasar && window.Quasar.Notify && window.Quasar.Notify.create) {
-      window.Quasar.Notify.create({ message: text, color: 'negative', timeout: 2600 });
-      return;
-    }
-    console.warn('[chugen-player] ' + text);
+  function fmt(seconds) {
+    var total = Math.max(0, Math.floor(num(seconds, 0)));
+    var minutes = Math.floor(total / 60);
+    return String(minutes).padStart(2, '0') + ':' + String(total % 60).padStart(2, '0');
   }
 
+  function pct(value, length) {
+    return (clamp(num(value, 0) / Math.max(0.001, length), 0, 1) * 100).toFixed(3) + '%';
+  }
+
+  function round4(value) {
+    return Math.round(num(value, 0) * 10000) / 10000;
+  }
+
+  // 全部元素現查現用：腳本比舞台骨架先送（NiceGUI 下行訊息有順序），不能在載入期快取。
   function els() {
     return {
-      stage: byId('wb-stage'), bg: byId('wb-stage-bg'), board: byId('wb-stage-board'),
-      video: byId('wb-player'), still: byId('wb-stage-still'), text: byId('wb-stage-text'),
-      overlays: byId('wb-stage-overlays'), empty: byId('wb-stage-empty'),
-      play: byId('wb-play'), seq: byId('wb-seq'), seek: byId('wb-seek'),
-      band: byId('wb-band'), time: byId('wb-time'), range: byId('wb-range'),
-      setIn: byId('wb-set-in'), setOut: byId('wb-set-out')
+      stage: byId('pl-stage'),
+      // #pl-transport 本身不參與播放邏輯，列在這裡是為了讓 DOM 契約（Step 3 的骨架）對帳。
+      transport: byId('pl-transport'),
+      bg: byId('pl-bg'),
+      board: byId('pl-board'),
+      video: byId('pl-video'),
+      still: byId('pl-still'),
+      text: byId('pl-text'),
+      layers: byId('pl-layers'),
+      play: byId('pl-play'),
+      time: byId('pl-time'),
+      mode: byId('pl-mode'),
+      badge: byId('pl-badge'),
+      tip: byId('pl-tip'),
+      prev: byId('pl-prev'),
+      playall: byId('pl-playall'),
+      next: byId('pl-next'),
+      clock: byId('pl-clock'),
+      trim: byId('pl-trim'),
+      markIn: byId('pl-mark-in'),
+      markOut: byId('pl-mark-out'),
+      scrub: byId('pl-scrub'),
+      scrubTrack: byId('pl-scrub-track'),
+      scrubTrim: byId('pl-scrub-trim'),
+      markInLine: byId('pl-mark-in-line'),
+      markOutLine: byId('pl-mark-out-line'),
+      playhead: byId('pl-playhead')
     };
   }
 
-  function show(el, visible) { if (el) el.style.display = visible ? 'block' : 'none'; }
+  function show(el, visible) {
+    if (el) el.style.display = visible ? 'block' : 'none';
+  }
 
   function setImage(img, url) {
     if (!img) return;
     var target = String(url || '');
-    if (!target) { img.removeAttribute('src'); show(img, false); return; }
+    if (!target) {
+      img.removeAttribute('src');
+      show(img, false);
+      return;
+    }
     if (img.getAttribute('src') !== target) img.setAttribute('src', target);
     show(img, true);
+  }
+
+  function setTip(message) {
+    var tip = byId('pl-tip');
+    if (!tip) return;
+    tip.textContent = String(message || '');
+    tip.hidden = !message;
+    if (state.tipTimer) clearTimeout(state.tipTimer);
+    if (message) state.tipTimer = setTimeout(function () { tip.hidden = true; }, TIP_MS);
   }
 
   // ---------------------------------------------------------------- 入出點
@@ -99,7 +150,7 @@
 
   // 影片段：進度條與片尾判定用「原片總長」；metadata 還沒來時退回 max(out, dur)。
   function fullDuration() {
-    var video = byId('wb-player');
+    var video = byId('pl-video');
     if (video && isFinite(video.duration) && video.duration > 0) return video.duration;
     var clip = state.clip || {};
     return Math.max(clipOut(clip), clipDurValue(clip));
@@ -117,13 +168,12 @@
     return (state.kind === 'still') ? clipDurValue(clip) : Math.max(0.001, fullDuration());
   }
 
-  // 三區間：PRE_IN（入點前）／IN_RANGE（正片區間）／POST_OUT（出點外，出點不在片尾才算）。
+  // 三區間：PRE_IN（入點前）／IN_RANGE（正片區間）／POST_OUT（出點外，且出點不在片尾）。
   function zoneAt(t) {
     var clip = state.clip;
     if (!clip) return 'IN_RANGE';
     var cin = clipIn(clip);
     var cout = clipOut(clip);
-    var total = fullDuration();
     if (t < cin - EPS) return 'PRE_IN';
     if (t >= cout - EPS) return (cout >= endMark()) ? 'IN_RANGE' : 'POST_OUT';
     return 'IN_RANGE';
@@ -134,7 +184,7 @@
     var clip = state.clip;
     if (!clip) return 0;
     if (state.kind === 'still') return clamp(num(state.clock, 0), 0, clipDurValue(clip));
-    var video = byId('wb-player');
+    var video = byId('pl-video');
     if (video) return Math.max(0, num(video.currentTime, 0));
     return Math.max(0, num(state.clock, 0));
   }
@@ -156,122 +206,223 @@
     }));
   }
 
-  // ---------------------------------------------------------------- 圖層
+  // ---------------------------------------------------------------- 貼圖圖層
+  function selectOverlay(overlayId) {
+    state.selectedOverlay = String(overlayId || '');
+    var host = byId('pl-layers');
+    if (!host || !host.children) return;
+    for (var i = 0; i < host.children.length; i += 1) {
+      var node = host.children[i];
+      if (!node || !node.classList || !node.dataset) continue;
+      node.classList.toggle('selected', node.dataset.id === state.selectedOverlay);
+    }
+  }
+
+  function saveOverlay(overlay, clip) {
+    var section = String((clip && clip.section) || state.section);
+    var clipId = String((clip && clip.id) || '');
+    var overlayId = String((overlay && overlay.id) || '');
+    // 片頭／片尾的圖層沒有 core 寫入入口（payload 的 id 是合成值），拖了也存不進去。
+    if (section !== 'main' || !clipId || !overlayId) {
+      setTip('只有正片段的貼圖可以存檔位置');
+      return Promise.resolve(false);
+    }
+    return postEvent({
+      type: 'update_overlay',
+      section: section,
+      clip_id: clipId,
+      overlay_id: overlayId,
+      x: round4(overlay.x),
+      y: round4(overlay.y),
+      scale: round4(overlay.scale)
+    }).then(function (data) {
+      if (!data || data.ok !== true) {
+        setTip('貼圖位置保存失敗：' + ((data && (data.message || data.error)) || '未知原因'));
+        return false;
+      }
+      setTip('貼圖位置已保存');
+      return true;
+    });
+  }
+
+  function bindOverlayDrag(box, handle, overlay, clip) {
+    box.addEventListener('pointerdown', function (event) {
+      if (event.target === handle) return;
+      if (state.playing) return;   // 播放中拖圖層會跟播放頭搶幀，先暫停再拖
+      event.preventDefault();
+      event.stopPropagation();
+      var stage = byId('pl-stage');
+      if (!stage) return;
+      var rect = stage.getBoundingClientRect();
+      var startX = event.clientX;
+      var startY = event.clientY;
+      var originX = clamp(num(overlay.x, 0.5), 0, 1);
+      var originY = clamp(num(overlay.y, 0.5), 0, 1);
+      var moved = false;
+      try { box.setPointerCapture(event.pointerId); } catch (err) { /* 舊瀏覽器沒有 capture，忽略 */ }
+      box.onpointermove = function (moveEvent) {
+        var dx = moveEvent.clientX - startX;
+        var dy = moveEvent.clientY - startY;
+        if (!moved && (Math.abs(dx) > 2 || Math.abs(dy) > 2)) moved = true;
+        if (!moved) return;
+        overlay.x = clamp(originX + dx / Math.max(1, rect.width), 0, 1);
+        overlay.y = clamp(originY + dy / Math.max(1, rect.height), 0, 1);
+        box.style.left = (overlay.x * 100).toFixed(3) + '%';
+        box.style.top = (overlay.y * 100).toFixed(3) + '%';
+      };
+      var finish = function () {
+        box.onpointermove = null;
+        box.onpointerup = null;
+        box.onpointercancel = null;
+        try { box.releasePointerCapture(event.pointerId); } catch (err) { /* 同上 */ }
+        if (moved) saveOverlay(overlay, clip);
+        else selectOverlay(overlay.id);   // 點一下＝本地選中，core 沒有 select_overlay 入口
+      };
+      box.onpointerup = finish;
+      box.onpointercancel = finish;
+    });
+
+    handle.addEventListener('pointerdown', function (event) {
+      if (state.playing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      var stage = byId('pl-stage');
+      if (!stage) return;
+      var rect = stage.getBoundingClientRect();
+      var startX = event.clientX;
+      var originScale = clamp(num(overlay.scale, 0.25), SCALE_MIN, SCALE_MAX);
+      var resized = false;
+      try { handle.setPointerCapture(event.pointerId); } catch (err) { /* 同上 */ }
+      handle.onpointermove = function (moveEvent) {
+        var dx = moveEvent.clientX - startX;
+        if (!resized && Math.abs(dx) > 1) resized = true;
+        if (!resized) return;
+        // 把手拖 1px 讓寬度變 2px：scale 是「佔畫布寬度比例」，中心對稱放大。
+        overlay.scale = clamp(originScale + (dx * 2) / Math.max(1, rect.width), SCALE_MIN, SCALE_MAX);
+        box.style.width = (overlay.scale * 100).toFixed(3) + '%';
+      };
+      var finish = function () {
+        handle.onpointermove = null;
+        handle.onpointerup = null;
+        handle.onpointercancel = null;
+        try { handle.releasePointerCapture(event.pointerId); } catch (err) { /* 同上 */ }
+        if (resized) saveOverlay(overlay, clip);
+      };
+      handle.onpointerup = finish;
+      handle.onpointercancel = finish;
+    });
+  }
+
   function renderOverlays(clip) {
-    var host = byId('wb-stage-overlays');
+    var host = byId('pl-layers');
     if (!host) return;
     host.innerHTML = '';
     var list = (clip && clip.overlays) || [];
     for (var i = 0; i < list.length; i += 1) {
-      var ov = list[i] || {};
-      var src = String(ov.src || '');
-      if (!src) continue;
-      var img = document.createElement('img');
-      img.className = 'wb-overlay';
-      img.alt = '';
-      img.src = src;
-      img.style.left = (num(ov.x, 0.5) * 100) + '%';      // 0–1 中心比例
-      img.style.top = (num(ov.y, 0.5) * 100) + '%';
-      img.style.width = (num(ov.scale, 0.25) * 100) + '%'; // 占畫布寬度比例
-      img.style.opacity = String(clamp(num(ov.opacity, 1), 0, 1));
-      host.appendChild(img);                               // 垂直位置由 CSS translate(-50%) 對中
+      var overlay = list[i] || {};
+      if (!overlay.src) continue;
+      var box = document.createElement('div');
+      box.className = 'pl-ov';
+      box.dataset.id = String(overlay.id || '');
+      box.style.left = (clamp(num(overlay.x, 0.5), 0, 1) * 100).toFixed(3) + '%';
+      box.style.top = (clamp(num(overlay.y, 0.5), 0, 1) * 100).toFixed(3) + '%';
+      box.style.width = (clamp(num(overlay.scale, 0.25), SCALE_MIN, SCALE_MAX) * 100).toFixed(3) + '%';
+      box.style.opacity = String(clamp(num(overlay.opacity, 1), 0, 1));
+      if (state.selectedOverlay && String(overlay.id || '') === state.selectedOverlay) {
+        box.classList.add('selected');
+      }
+      var image = document.createElement('img');
+      image.src = String(overlay.src);
+      image.alt = '';
+      box.appendChild(image);
+      var handle = document.createElement('div');
+      handle.className = 'pl-resize';
+      box.appendChild(handle);
+      host.appendChild(box);
+      bindOverlayDrag(box, handle, overlay, clip);
     }
   }
 
+  // ---------------------------------------------------------------- 圖層與版面
   function placeVideo(clip) {
-    var video = byId('wb-player');
-    if (!video) return;
+    var video = byId('pl-video');
+    if (!video || !clip) return;
     if (String(clip.kind || '') === 'transition') {
-      video.style.left = '0';
-      video.style.top = '0';
+      // 過場是整屏背景影片：cover 鋪滿，避免拉伸變形。
+      video.style.left = '0%';
+      video.style.top = '0%';
       video.style.width = '100%';
       video.style.height = '100%';
       video.style.objectFit = 'cover';
       return;
     }
     var rect = clip.videoRect || DEFAULT_RECT;
-    video.style.left = (num(rect.l, DEFAULT_RECT.l) * 100) + '%';
-    video.style.top = (num(rect.t, DEFAULT_RECT.t) * 100) + '%';
-    video.style.height = (num(rect.h, DEFAULT_RECT.h) / 1080 * 100) + '%';
+    video.style.left = (num(rect.l, DEFAULT_RECT.l) * 100).toFixed(4) + '%';
+    video.style.top = (num(rect.t, DEFAULT_RECT.t) * 100).toFixed(4) + '%';
+    video.style.height = (num(rect.h, DEFAULT_RECT.h) / 1080 * 100).toFixed(4) + '%';
     video.style.width = 'auto';
     video.style.objectFit = 'contain';
   }
 
-  function resetLayers() {
-    var e = els();
-    var keys = ['bg', 'board', 'still', 'text'];
-    for (var i = 0; i < keys.length; i += 1) {
-      if (!e[keys[i]]) continue;
-      e[keys[i]].removeAttribute('src');
-      show(e[keys[i]], false);
-    }
-    if (e.overlays) e.overlays.innerHTML = '';
-    if (e.empty) e.empty.style.display = 'none';
-  }
-
   function applyLayers(clip) {
+    var kind = String((clip && clip.kind) || 'still');
     var e = els();
-    var kind = String(clip.kind || 'still');
-    resetLayers();
     if (kind === 'still') {
-      // still 是 compose_program_frame 合成好的整幀（文字已在裡面），再加一層文字會重複。
-      setImage(e.still, clip.still);
-      if (e.empty) e.empty.style.display = clip.still ? 'none' : 'flex';
+      // still 是 compose_program_frame 合成好的整幀（文字已在裡面），再疊文字會重複。
+      setImage(e.bg, '');
+      setImage(e.board, '');
+      setImage(e.text, '');
+      setImage(e.still, clip && clip.still);
     } else if (kind === 'transition') {
-      if (e.board) e.board.style.zIndex = '2';
+      setImage(e.bg, '');
+      setImage(e.board, '');
+      setImage(e.text, '');
+      setImage(e.still, '');
     } else {
-      setImage(e.bg, clip.bgStill);
-      if (e.board) e.board.style.zIndex = clip.boardAbove ? '4' : '2';
-      setImage(e.board, clip.board);
-      setImage(e.text, clip.text);
+      setImage(e.bg, clip && clip.bgStill);
+      setImage(e.board, clip && clip.board);
+      setImage(e.text, clip && clip.text);
+      setImage(e.still, '');
     }
+    if (e.board) e.board.style.zIndex = (clip && clip.boardAbove) ? '4' : '2';
+    if (e.text) e.text.style.zIndex = '5';
     renderOverlays(clip);
   }
 
   // ---------------------------------------------------------------- 控制條
-  function refreshBand() {
-    var band = byId('wb-band');
-    if (!band) return;
-    var clip = state.clip;
-    if (!clip || state.kind === 'still') { band.style.display = 'none'; return; }
-    var total = Math.max(0.001, fullDuration());
-    var start = clamp(clipIn(clip) / total, 0, 1);
-    var end = clamp(clipOut(clip) / total, 0, 1);
-    band.style.display = 'block';
-    band.style.left = (start * 100) + '%';
-    band.style.width = Math.max(0.4, (end - start) * 100) + '%';
-  }
-
   function syncControls() {
     var e = els();
     var clip = state.clip;
     if (!clip) return;
-    var total = rangeMax();
+    var length = rangeMax();
     var position = localTime();
-    var ratio = clamp(position / total, 0, 1);
-    if (e.seek && document.activeElement !== e.seek) {
-      e.seek.value = String(Math.round(ratio * RAIL_MAX));
+    var cin = clipIn(clip);
+    var cout = clipOut(clip);
+    if (e.playhead) e.playhead.style.left = pct(position, length);
+    if (e.markInLine) e.markInLine.style.left = pct(cin, length);
+    if (e.markOutLine) e.markOutLine.style.left = pct(cout, length);
+    if (e.scrubTrim) {
+      e.scrubTrim.style.left = pct(cin, length);
+      var band = clamp((cout - cin) / Math.max(0.001, length), 0, 1) * 100;
+      e.scrubTrim.style.width = band.toFixed(3) + '%';
     }
-    if (e.time) e.time.textContent = position.toFixed(1) + ' / ' + total.toFixed(1) + 's';
-    if (e.range) {
-      e.range.textContent = (state.kind === 'still')
-        ? ('本段 ' + clipDurValue(clip).toFixed(1) + 's')
-        : ('入 ' + clipIn(clip).toFixed(1) + 's ｜ 出 ' + clipOut(clip).toFixed(1) + 's');
+    if (e.clock) e.clock.textContent = fmt(position) + ' / ' + fmt(length);
+    if (e.trim) {
+      e.trim.textContent = '入 ' + fmt(cin) + ' · 出 ' + fmt(cout)
+        + ' · 本段 ' + Math.max(0, Math.round(cout - cin)) + 's';
     }
+    if (e.time) e.time.textContent = fmt(Math.max(0, position - cin)) + ' / ' + fmt(Math.max(0, cout - cin));
+    if (e.mode) e.mode.textContent = (state.mode === 'sequence') ? '全序列' : '本段';
+    if (e.badge) e.badge.textContent = String(clip.label || '') + ' · ' + (state.current + 1) + '/' + state.clips.length;
     if (e.play) {
+      // 播放中把中央 ▶ 收起來（用走帶／空白鍵暫停），暫停時恢復；顯示/隱藏交給 CSS。
+      e.play.style.display = state.playing ? 'none' : '';
       e.play.textContent = state.playing ? '❚❚' : '▶';
-      e.play.title = state.playing ? '暫停' : '播放本段';
-      e.play.setAttribute('aria-label', e.play.title);
     }
-    if (e.seq) {
-      e.seq.textContent = (state.mode === 'sequence' && state.playing) ? '❚❚ 連播' : '▶▶ 連播';
-      e.seq.title = '從本段開始連播整條序列（空白鍵）';
-      e.seq.setAttribute('aria-label', e.seq.title);
-    }
+    if (e.playall) e.playall.textContent = (state.playing && state.mode === 'sequence') ? '⏸' : '▶';
     var trimable = state.kind !== 'still' && String(clip.section || '') === 'main';
-    if (e.setIn) e.setIn.disabled = !trimable;
-    if (e.setOut) e.setOut.disabled = !trimable;
-    refreshBand();
+    if (e.markIn) e.markIn.disabled = !trimable;
+    if (e.markOut) e.markOut.disabled = !trimable;
   }
 
   // ---------------------------------------------------------------- 播放時鐘
@@ -281,7 +432,7 @@
   }
 
   function seekVideo(seconds) {
-    var video = byId('wb-player');
+    var video = byId('pl-video');
     if (!video || !isFinite(seconds)) return;
     try {
       video.currentTime = Math.max(0, seconds);
@@ -290,9 +441,9 @@
     }
   }
 
-  // 停住不動（Bug A）：不寫 currentTime，除非呼叫端明確指定要對齊到某個位置。
+  // 停住不動：不寫播放位置，除非呼叫端明確指定要對齊到某個位置（自動停在入點／出點）。
   function pauseHere(seekTo) {
-    var video = byId('wb-player');
+    var video = byId('pl-video');
     stopClock();
     state.playing = false;
     if (video && !video.paused) {
@@ -309,12 +460,13 @@
   function settleAtEnd() {
     stopClock();
     state.playing = false;
-    var video = byId('wb-player');
+    var video = byId('pl-video');
     if (video) state.clock = num(video.currentTime, state.clock);
     syncControls();
     pushPlayhead(true);
   }
 
+  // ---------------------------------------------------------------- 播放迴圈
   function advance() {
     var next = state.current + 1;
     if (next >= state.clips.length) { pauseHere(); return; }
@@ -323,7 +475,7 @@
     state.current = next;
     applyClip(clip, false);
     state.mode = 'sequence';
-    postSelect(clip);
+    postSelect(clip);        // 讓右側檢查器與時間軸高亮跟上目前正在播的段落
     beginPlayback('sequence');
   }
 
@@ -343,7 +495,7 @@
         return;
       }
     } else {
-      var video = byId('wb-player');
+      var video = byId('pl-video');
       if (!video) return;
       var t = num(video.currentTime, 0);
       state.clock = t;
@@ -374,16 +526,16 @@
       var retry = video.play();
       if (retry && retry.then) {
         retry.then(function () {
-          notify('瀏覽器阻止了自動播放，已靜音播放');
+          setTip('瀏覽器阻止了自動播放，已靜音播放');
         }).catch(function () {
           pauseHere();
-          notify('此片段無法播放（文件缺失或被佔用）');
+          setTip('此片段無法播放（檔案缺失或被佔用）');
         });
         return;
       }
     }
     pauseHere();
-    notify('此片段無法播放（文件缺失或被佔用）：' + String(reason || ''));
+    setTip('此片段無法播放（檔案缺失或被佔用）：' + String(reason || ''));
   }
 
   function beginPlayback(mode) {
@@ -400,19 +552,19 @@
       pushPlayhead(true);
       return;
     }
-    var video = byId('wb-player');
+    var video = byId('pl-video');
     if (!video) return;
     var total = fullDuration();
     var t = num(video.currentTime, 0);
     if (video.ended || t >= total - EDGE) {
       if (state.mode === 'sequence') { advance(); return; }
-      seekVideo(clipIn(clip));
+      seekVideo(clipIn(clip));       // clip 模式停在片尾：再按播放＝重播本段
     } else if (zoneAt(t) !== 'POST_OUT' && t >= clipOut(clip) - EPS) {
       // clip 模式停在出點：再按播放＝重播本段；POST_OUT 則照常往後預覽，不回跳。
       if (state.mode === 'sequence') { advance(); return; }
       seekVideo(clipIn(clip));
     }
-    if (video.readyState < 1) {     // metadata 未到：等 onMetadata 再開播，避免播出入點前畫面
+    if (video.readyState < 1) {   // metadata 未到：等 onMetadata 再開播，避免播出入點前畫面
       state.pendingPlay = true;
       syncControls();
       return;
@@ -430,9 +582,10 @@
 
   function toggle(mode) {
     var want = (mode === 'sequence') ? 'sequence' : 'clip';
+    if (!state.clip) return;
     if (state.playing) {
       if (state.mode === want) { pauseHere(); return; }
-      // 播放中切換模式：不暫停、不重載、不動 currentTime，只改模式並更新按鈕狀態。
+      // 播放中切換模式：不暫停、不重載、不動播放位置，只改模式並更新按鈕狀態。
       state.mode = want;
       syncControls();
       return;
@@ -462,7 +615,6 @@
   function onEnded() {
     var clip = state.clip;
     if (!clip) { settleAtEnd(); return; }
-    var total = fullDuration();
     if (state.zone === 'POST_OUT') { settleAtEnd(); return; }   // 出點外預覽：停在片尾
     if (state.zone === 'IN_RANGE' && clipOut(clip) >= endMark()) {
       if (state.mode === 'sequence') { advance(); return; }     // 出點即片尾：正確切下一段
@@ -471,7 +623,7 @@
   }
 
   function wireVideo() {
-    var video = byId('wb-player');
+    var video = byId('pl-video');
     if (!video) return;
     video.onloadedmetadata = function () { onMetadata(video); };
     video.onseeking = function () { state.dragging = true; };
@@ -491,48 +643,18 @@
     };
     video.onpause = function () {
       if (!state.playing) { syncControls(); return; }
-      // 使用者按了原生控制或系統暫停：停住不動，不寫 currentTime（Bug A）。
+      // 使用者按了原生控制或系統暫停：停住不動，不寫播放位置。
       pauseHere();
     };
     video.onended = function () { onEnded(); };
   }
 
-  function wireControls() {
-    var e = els();
-    if (e.play) e.play.onclick = function () { toggle('clip'); };
-    if (e.seq) e.seq.onclick = function () { toggle('sequence'); };
-    if (e.seek) {
-      e.seek.oninput = function () { seekToRatio(num(e.seek.value, 0) / RAIL_MAX); };
-      e.seek.onpointerdown = function () { state.scrubbing = true; };
-      e.seek.onchange = function () { onScrubEnd(); };
-    }
-    if (e.setIn) e.setIn.onclick = function () { setTrim('in'); };
-    if (e.setOut) e.setOut.onclick = function () { setTrim('out'); };
-    var stage = byId('wb-stage');
-    if (stage) {
-      stage.onclick = function (event) {
-        var tag = String((event.target && event.target.tagName) || '').toLowerCase();
-        if (tag === 'button' || tag === 'input') return;
-        if (state.kind === 'still' || !state.playing) return;
-        pauseHere();      // 點畫面暫停：停在原位
-      };
-    }
-    if (!state.wired) { wireVideo(); state.wired = true; }
-  }
-
-  // 拖曳進度條結束（放開滑桿）：解除 scrubbing 並重鎖區間。刻意不寫 video.currentTime。
-  function onScrubEnd() {
-    if (!state.scrubbing) return;
-    state.scrubbing = false;
-    state.zone = zoneAt(localTime());
-    syncControls();
-  }
-
+  // ---------------------------------------------------------------- 走帶／scrub
   function seekToRatio(ratio) {
     var clip = state.clip;
     if (!clip) return;
     var total = rangeMax();
-    var target = clamp(num(ratio, 0), 0, 1) * total;
+    var target = clamp(num(ratio, 0), 0, 0.9999) * total;
     if (state.kind === 'still') {
       state.clock = clamp(target, 0, clipDurValue(clip));
     } else {
@@ -543,7 +665,60 @@
     pushPlayhead(true);    // 拖曳中也要讓時間軸游標跟上
   }
 
-  // ---------------------------------------------------------------- 定出入點
+  function scrubSeek(clientX) {
+    var track = byId('pl-scrub-track') || byId('pl-scrub');
+    if (!track) return;
+    var rect = track.getBoundingClientRect();
+    seekToRatio((clientX - rect.left) / Math.max(1, rect.width));
+  }
+
+  function endScrub(event) {
+    if (!state.scrubbing) return;
+    state.scrubbing = false;
+    var scrub = byId('pl-scrub');
+    if (scrub && event && event.pointerId !== undefined) {
+      try { scrub.releasePointerCapture(event.pointerId); } catch (err) { /* 未 capture 過 */ }
+    }
+    state.zone = zoneAt(localTime());   // 拖曳結束才重鎖區間
+    syncControls();
+    pushPlayhead(true);
+  }
+
+  function wireScrub() {
+    var scrub = byId('pl-scrub');
+    if (!scrub) return;
+    scrub.onpointerdown = function (event) {
+      if (!state.clip) return;
+      event.preventDefault();
+      state.scrubbing = true;
+      try { scrub.setPointerCapture(event.pointerId); } catch (err) { /* 同上 */ }
+      if (state.playing) pauseHere();    // 拖累進度條＝先停住，不把播放位置歸回入點
+      scrubSeek(event.clientX);
+    };
+    scrub.onpointermove = function (event) {
+      if (!state.scrubbing) return;
+      scrubSeek(event.clientX);
+    };
+    scrub.onpointerup = endScrub;
+    scrub.onpointercancel = endScrub;
+  }
+
+  // 上／下一段：core 沒有 select_step 入口，前端自己算好目標再送純選取事件。
+  function step(delta) {
+    if (!state.clips.length) return;
+    var target = state.current + (delta < 0 ? -1 : 1);
+    if (target < 0) { setTip('已經是第一段'); return; }
+    if (target >= state.clips.length) { setTip('已經是最後一段'); return; }
+    var clip = state.clips[target];
+    if (!clip) return;
+    if (state.playing) pauseHere();   // 手動切段才暫停；暫停本身不 seek 回入點
+    state.current = target;
+    state.mode = 'clip';
+    applyClip(clip, false);
+    postSelect(clip);
+  }
+
+  // ---------------------------------------------------------------- 回寫 core
   function postEvent(body) {
     return fetch('/api/edit/event', {
       method: 'POST',
@@ -552,15 +727,20 @@
     }).then(function (resp) {
       return resp.json().catch(function () { return null; });
     }).catch(function (err) {
-      notify('請求失敗：' + String((err && err.message) || err));
+      setTip('請求失敗：' + String((err && err.message) || '網路異常'));
       return null;
     });
   }
 
   function postSelect(clip) {
-    postEvent({ type: 'select', section: clip.section, idx: clip.idx }).then(function (data) {
-      if (!data || data.ok !== true) return;
+    return postEvent({
+      type: 'select',
+      section: String(clip.section || 'main'),
+      idx: num(clip.idx, 0)
+    }).then(function (data) {
+      if (!data || data.ok !== true) return false;
       if (window.chugenTimeline && data.payload) window.chugenTimeline.update(data.payload);
+      return true;
     });
   }
 
@@ -571,58 +751,60 @@
     if (isFinite(Number(item.end))) clip.out = Number(item.end);
     if (isFinite(Number(item.duration))) clip.dur = Math.max(1, Number(item.duration));
     if (state.clips[state.current]) state.clips[state.current] = clip;
-    state.zone = zoneAt(localTime());             // 出入點變了就地重算區間，不重載影片、不動 currentTime
-    refreshBand();
+    state.zone = zoneAt(localTime());   // 出入點變了就地重算區間，不重載影片、不動播放位置
     syncControls();
-    pushPlayhead(true);                          // 影片與 currentTime 一個都不動
+    pushPlayhead(true);
     if (window.chugenTimeline && payload) window.chugenTimeline.update(payload);
   }
 
-  function setTrim(which) {
+  function setTrim(which, time) {
     var clip = state.clip;
     if (!clip) return Promise.resolve(false);
-    if (state.kind === 'still' || String(clip.section) !== 'main') {
-      notify('只有有原片的正片段落能設出入點');
+    var target = (String(which || '') === 'out') ? 'out' : 'in';
+    if (state.kind === 'still' || String(clip.section || '') !== 'main') {
+      setTip('只有有原片的正片段落能設出入點');
       return Promise.resolve(false);
     }
-    var video = byId('wb-player');
-    var time = video ? num(video.currentTime, 0) : num(state.clock, 0);
-    var body = { type: 'set_trim', which: which, time: time,
+    var video = byId('pl-video');
+    var at = (typeof time === 'number' && isFinite(time))
+      ? time
+      : num(video && video.currentTime, num(state.clock, 0));
+    var body = { type: 'set_trim', which: target, time: at,
                  section: clip.section, idx: clip.idx };
     var duration = video && isFinite(video.duration) ? video.duration : 0;
     if (duration > 0) body.video_duration = duration;
     return postEvent(body).then(function (data) {
       if (!data || data.ok !== true) {
-        notify((data && data.message) || '設定出入點失敗');
+        setTip((data && (data.message || data.error)) || '設定出入點失敗');
         return false;
       }
       applyTrimPayload(data.payload, clip);
-      notify(which === 'in' ? '已設為入點' : '已設為出點');
+      setTip(target === 'in' ? '已設為入點' : '已設為出點');
       return true;
     });
   }
 
-  // ---------------------------------------------------------------- 換段
+  // ---------------------------------------------------------------- 換段／載入
   function bindVideo(clip, keep) {
-    var video = byId('wb-player');
+    var video = byId('pl-video');
     if (!video) return;
     var kind = String(clip.kind || 'still');
     var src = String(clip.src || '');
     var playable = (kind === 'video' || kind === 'transition') && !!src;
     if (!playable) {
-      pauseHere();
+      if (state.playing) pauseHere();
+      try { video.pause(); } catch (err) { /* 已卸載，忽略 */ }
       video.removeAttribute('src');
       video.dataset.src = '';
       state.src = '';
       state.clock = clipIn(clip);
       show(video, false);
-      refreshBand();
       return;
     }
     placeVideo(clip);
     show(video, true);
     // 同一支片只是刷新文案／貼圖：什麼都不動，保留播放進度與已緩衝的流。
-    if (keep && video.dataset.src === src) { refreshBand(); return; }
+    if (keep && video.dataset.src === src) return;
     if (video.dataset.src === src) {
       // 同一支原片換段（切分片段／連播同素材）：只 seek 到新入點，不重載影片。
       state.src = src;
@@ -630,8 +812,6 @@
       state.pendingSeek = null;
       seekVideo(clipIn(clip));
       state.zone = zoneAt(clipIn(clip));
-      refreshBand();
-      syncControls();
       return;
     }
     state.src = src;
@@ -642,19 +822,19 @@
     state.pendingPlay = false;
     video.dataset.src = src;
     wireVideo();
-    video.src = src;
-    refreshBand();
-    syncControls();
+    video.src = src;      // 同一個 <video> 元素換 src，不重建舞台
   }
 
   function applyClip(clip, keepVideo) {
+    if (!clip) return;
     state.clip = clip;
     state.kind = String(clip.kind || 'still');
     state.key = String(clip.key || (String(clip.section) + ':' + num(clip.idx, 0)));
     state.section = String(clip.section || state.section);
     state.index = num(clip.idx, state.index);
+    state.selectedOverlay = '';
     applyLayers(clip);
-    bindVideo(clip, keepVideo);
+    bindVideo(clip, !!keepVideo);
     wireControls();
     if (!keepVideo) {
       state.playing = false;
@@ -664,25 +844,65 @@
     pushPlayhead(true);
   }
 
+  function wireControls() {
+    var e = els();
+    if (e.play) e.play.onclick = function (event) { event.stopPropagation(); toggle('clip'); };
+    if (e.playall) e.playall.onclick = function (event) { event.stopPropagation(); toggle('sequence'); };
+    if (e.prev) e.prev.onclick = function (event) { event.stopPropagation(); step(-1); };
+    if (e.next) e.next.onclick = function (event) { event.stopPropagation(); step(1); };
+    if (e.markIn) e.markIn.onclick = function (event) { event.stopPropagation(); setTrim('in'); };
+    if (e.markOut) e.markOut.onclick = function (event) { event.stopPropagation(); setTrim('out'); };
+    if (e.stage) {
+      // 點監視器畫面＝播放／暫停「這一段」；貼圖與按鈕的點擊不算。
+      e.stage.onclick = function (event) {
+        var target = event.target;
+        if (target && target.closest && target.closest('.pl-ov')) return;
+        if (target && target.closest && target.closest('button')) return;
+        if (!state.clip) return;
+        if (state.playing) { pauseHere(); return; }
+        beginPlayback('clip');
+      };
+    }
+    wireScrub();
+  }
+
   async function fetchPayload(section, index) {
+    var url = '/api/player/payload?section=' + encodeURIComponent(String(section == null ? 'main' : section))
+      + '&index=' + encodeURIComponent(String(index == null ? 0 : index));
     try {
-      var resp = await fetch('/api/player/payload?section=' + encodeURIComponent(section)
-        + '&index=' + encodeURIComponent(index), { cache: 'no-store' });
-      if (!resp.ok) { console.warn('[player] payload HTTP ' + resp.status); return null; }
-      return await resp.json();
+      var resp = await fetch(url, { cache: 'no-store' });
+      var data = null;
+      try { data = await resp.json(); } catch (err) { data = null; }
+      if (!resp.ok) {
+        // 未選存檔／索引超界是正常狀態（400/404），用舞台提示講人話，不讓它變成 console 錯誤。
+        var reason = (data && (data.error || data.message)) || ('HTTP ' + resp.status);
+        setTip('讀取播放資料失敗：' + String(reason));
+        return null;
+      }
+      if (!data) {
+        setTip('讀取播放資料失敗：回傳不是 JSON');
+        return null;
+      }
+      return data;
     } catch (err) {
-      console.warn('[player] payload 失敗', err);
+      setTip('讀取播放資料失敗：' + String((err && err.message) || '網路異常'));
       return null;
     }
   }
 
   async function load(section, index) {
+    var token = state.loadToken + 1;
+    state.loadToken = token;
     var payload = await fetchPayload(section, index);
+    if (token !== state.loadToken) return false;   // 連點／輪詢競態：只認最後一次請求
     if (!payload) return false;
     var clips = payload.clips || [];
     var current = num(payload.current, 0);
     var clip = clips[current];
-    if (!clip) return false;
+    if (!clip) {
+      setTip('這份存檔沒有可播放的片段');
+      return false;
+    }
     state.clips = clips;
     state.current = current;
     state.section = String(payload.selSection || section || 'main');
@@ -692,9 +912,10 @@
     return true;
   }
 
-  // 只刷新同一段的文字／貼圖／底板／still 四層：src 與 currentTime 都不碰。
+  // 只刷新同一段的文字／貼圖／底板／still 四層：src 與播放位置都不碰。
   async function refresh(section, index) {
     var clipNow = state.clip;
+    if (!clipNow && (section === undefined || section === null)) return false;   // 尚未載入：安全返回
     var targetSection = section || (clipNow ? clipNow.section : state.section);
     var targetIndex = (index === undefined || index === null)
       ? (clipNow ? num(clipNow.idx, state.index) : state.index)
@@ -720,43 +941,92 @@
     return true;
   }
 
-  // ---------------------------------------------------------------- 頁面生命週期
-  function onKeyDown(event) {
-    if (!event || event.code !== 'Space' || event.repeat) return;
-    var target = event.target || {};
-    var tag = String(target.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable) return;
-    event.preventDefault();
-    toggle('sequence');
+  // ---------------------------------------------------------------- 鍵盤
+  function isTyping(event) {
+    // 焦點在輸入框／富文本編輯器（#rte-host 內）時一律不攔：空白與方向鍵要留給編輯器。
+    var path = (event && event.composedPath) ? event.composedPath() : null;
+    if (!path) path = [event && event.target, document.activeElement];
+    for (var i = 0; i < path.length; i += 1) {
+      var node = path[i];
+      if (!node || node.nodeType !== 1) continue;
+      var tag = String(node.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (node.isContentEditable) return true;
+      if (node.closest && node.closest('#rte-host')) return true;
+    }
+    return false;
   }
 
+  function onKeyDown(event) {
+    // NiceGUI 是 SPA：從 /edit 切到別頁不會觸發 pagehide，這支 window 監聽仍留著。
+    // 舞台被卸掉後若還處理按鍵，會把別頁的空白鍵／方向鍵 preventDefault 吃掉，
+    // 所以先確認舞台還在；片段狀態也必須在攔鍵前就檢查，不能留到 preventDefault 之後。
+    if (!byId('pl-stage')) return;
+    if (!event || isTyping(event)) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!state.clip) return;
+    var code = String(event.code || '');
+    var handled = false;
+    if (code === 'Space') {
+      if (event.repeat) return;
+      if (state.playing) pauseHere();
+      else beginPlayback('sequence');
+      handled = true;
+    } else if (code === 'ArrowRight') {
+      step(1);
+      handled = true;
+    } else if (code === 'ArrowLeft') {
+      step(-1);
+      handled = true;
+    } else if (code === 'KeyI') {
+      setTrim('in');
+      handled = true;
+    } else if (code === 'KeyO') {
+      setTrim('out');
+      handled = true;
+    }
+    if (!handled) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  // ---------------------------------------------------------------- 頁面生命週期
   function cleanup() {
     stopClock();
     state.playing = false;
-    var video = byId('wb-player');
+    var video = byId('pl-video');
     if (video && !video.paused) {
       try { video.pause(); } catch (err) { /* 卸載中，忽略 */ }
     }
-    window.removeEventListener('keydown', onKeyDown);
-    window.removeEventListener('pointerup', onScrubEnd);
-    window.removeEventListener('pointercancel', onScrubEnd);
+    window.removeEventListener('keydown', onKeyDown, true);
     window.removeEventListener('pagehide', cleanup);
     window.removeEventListener('beforeunload', cleanup);
   }
 
-  window.addEventListener('keydown', onKeyDown);
-  window.addEventListener('pointerup', onScrubEnd);
-  window.addEventListener('pointercancel', onScrubEnd);
+  // 同一窗口再次注入時不重建狀態機，只把「正在播的舊狀態」收乾淨，等頁面重新呼叫 load。
+  function rebind() {
+    stopClock();
+    state.playing = false;
+    var video = byId('pl-video');
+    if (video && !video.paused) {
+      try { video.pause(); } catch (err) { /* 忽略 */ }
+    }
+    state.clip = null;
+    state.clips = [];
+    state.current = 0;
+    state.zone = '';
+    state.scrubbing = false;
+    state.dragging = false;
+    state.selectedOverlay = '';
+  }
+
+  window.addEventListener('keydown', onKeyDown, true);
   window.addEventListener('pagehide', cleanup);
   window.addEventListener('beforeunload', cleanup);
 
   window.chugenPlayer = {
     load: load,
     refresh: refresh,
-    toggle: toggle,
-    stop: pauseHere,
-    playSequence: function () { beginPlayback('sequence'); },
-    setTrim: setTrim,
     current: function () {
       var clip = state.clip;
       if (!clip) return null;
@@ -770,9 +1040,16 @@
         dur: clipDurValue(state.clip), total: rangeMax(),
         current: state.current, clips: state.clips.length
       };
-    }
+    },
+    toggle: toggle,
+    playSequence: function () { beginPlayback('sequence'); },
+    setTrim: setTrim,
+    stop: pauseHere,        // 別名：舊呼叫點若叫 stop 也只是純暫停，不 seek
+    __installed: true,
+    __rebind: rebind
   };
-  // 舊呼叫點（edit_panels 的監視器、edit_inspector 的預覽刷新）名稱不變，實作換成這支。
+  window.__nlePlayer = window.chugenPlayer;
+  // 舊呼叫點名稱不變，實作換成這支。
   window.chugenLoadPlayer = function (section, index) { return load(section, index); };
   window.chugenRefreshPreview = function (section, index) { return refresh(section, index); };
 }());
