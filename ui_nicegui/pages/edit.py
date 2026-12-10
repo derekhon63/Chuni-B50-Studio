@@ -9,7 +9,7 @@
 - 改時長／換來源直接呼叫 core 存檔層入口，寫回後只重畫需要的區塊。
 
 **舞台為什麼不在 `panels.refresh()` 裡（SOP P2／暗雷一）**：
-`<video id="wb-player">` 一旦被 refreshable 包住，每次選取變化（含連播自動換段）
+`<video id="pl-video">` 一旦被 refreshable 包住，每次選取變化（含連播自動換段）
 都會砍掉重建，影片在換段瞬間黑屏中斷。現在版面骨架只在頁面建構時搭一次
 （`edit_player.monitor_card`），輪詢只刷新四個「可刷新把手」：
 `top_panels`（狀態條／版本）、`monitor.header`（標題列）、`monitor.source`（Source tab）、

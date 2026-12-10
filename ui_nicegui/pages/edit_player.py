@@ -2,7 +2,7 @@
 
 為什麼要獨立成一支（對應 SOP P2／暗雷一）：
 `edit.py` 的 0.6 秒輪詢會用 `panels.refresh()` 同步選取；只要舞台在那個 refreshable
-裡面，每次換段（含連播自動換段）都會砍掉重建 `<video id="wb-player">`，影片在換段
+裡面，每次換段（含連播自動換段）都會砍掉重建 `<video id="pl-video">`，影片在換段
 瞬間黑屏中斷。所以這裡把舞台骨架做成「頁面生命週期內只掛一次」，只有
 - 標題列（`header`：曲目名／快速跳轉／⋯ 選單）
 - Source tab 內容（`source`：原素材影片）
@@ -25,33 +25,44 @@ from ui_nicegui.pages import edit_panels
 
 QUICK_DURATIONS = (8, 10, 12, 15)
 
-# 單一 16:9 叠加舞台＋底部控制條的骨架（樣式在 web/components/player.css，
-# 疊圖層、連播與出入點邏輯在 web/components/player.js）。id 是兩支資產的契約，改名要同時改。
-# `#wb-band` 是原片進度條上的「目前 [入,出] 區間」高亮；`#wb-seq` 是整條序列連播；
-# `#wb-set-in`／`#wb-set-out` 把播放頭當下位置設成入點／出點（只有有原片的正片段可用）。
+# 單一 16:9 叠加舞台＋雙層播放條的骨架（樣式在 web/components/player.css，
+# 圖層、連播與出入點邏輯在 web/components/player.js）。id／class 是兩支資產的契約，
+# 改名要同時改：`#pl-stage` 是舞台，`#pl-transport` 是下層播放控制條（上／下一段、
+# 整條序列連播、設入／出點），`#pl-scrub` 是上層縮略圖進度條（`#pl-scrub-trim` 畫
+# 目前 [入,出] 區間、`#pl-mark-in-line`／`#pl-mark-out-line` 是入出點標記、
+# `#pl-playhead` 是播放頭）；`#pl-play` 只播本段（入點→出點）。
 PLAYER_STAGE_HTML = """
-<div id="wb-stage" class="wb-stage">
-  <img id="wb-stage-bg" class="wb-layer wb-cover" alt="" />
-  <img id="wb-stage-board" class="wb-layer wb-cover" alt="" />
-  <video id="wb-player" preload="metadata" playsinline></video>
-  <img id="wb-stage-still" class="wb-layer wb-contain" alt="" />
-  <img id="wb-stage-text" class="wb-layer wb-contain" alt="" />
-  <div id="wb-stage-overlays" class="wb-layer"></div>
-  <div id="wb-stage-empty" class="wb-stage-empty">這一段沒有可顯示的畫面（回 ② 準備換源）</div>
-</div>
-<div class="wb-controls">
-  <button id="wb-play" class="wb-play" type="button" aria-label="播放" title="播放">▶</button>
-  <button id="wb-seq" class="wb-seq" type="button" aria-label="連播"
-          title="從本段開始連播整條序列（空白鍵）">▶▶ 連播</button>
-  <div id="wb-seekwrap" class="wb-seekwrap">
-    <div id="wb-band" class="wb-band"></div>
-    <input id="wb-seek" class="wb-seek" type="range" min="0" max="1000" step="1" value="0"
-           aria-label="播放進度" />
+<div class="pl-shell">
+  <div class="pl-stage" id="pl-stage">
+    <img class="pl-bg" id="pl-bg" alt="" />
+    <img class="pl-board" id="pl-board" alt="" />
+    <video class="pl-video" id="pl-video" preload="metadata" playsinline></video>
+    <img class="pl-text" id="pl-text" alt="" />
+    <img class="pl-still" id="pl-still" alt="" />
+    <div class="pl-layers" id="pl-layers"></div>
+    <button class="pl-play" id="pl-play" type="button" title="只播本段（入點→出點）">▶</button>
+    <div class="pl-hud"><span id="pl-time">00:00 / 00:00</span><span id="pl-mode"></span></div>
+    <div class="pl-badge" id="pl-badge"></div>
+    <div class="pl-tip" id="pl-tip" hidden></div>
   </div>
-  <span id="wb-time" class="wb-time">0.0 / 0.0s</span>
-  <span id="wb-range" class="wb-range">入 — ｜ 出 —</span>
-  <button id="wb-set-in" class="wb-trim" type="button" title="把播放頭位置設為入點">設入點</button>
-  <button id="wb-set-out" class="wb-trim" type="button" title="把播放頭位置設為出點">設出點</button>
+  <div class="pl-transport" id="pl-transport">
+    <button class="pl-tb" id="pl-prev" type="button" title="上一段（←）">⏮</button>
+    <button class="pl-tb pl-tb-main" id="pl-playall" type="button" title="播放／暫停整條序列（空白鍵）">▶</button>
+    <button class="pl-tb" id="pl-next" type="button" title="下一段（→）">⏭</button>
+    <span class="pl-clock" id="pl-clock">00:00 / 00:00</span>
+    <span class="pl-spacer"></span>
+    <span class="pl-trim" id="pl-trim"></span>
+    <button class="pl-tb" id="pl-mark-in" type="button" title="把當前幀設為入點（I）">設入點</button>
+    <button class="pl-tb" id="pl-mark-out" type="button" title="把當前幀設為出點（O）">設出點</button>
+  </div>
+  <div class="pl-scrub" id="pl-scrub" title="點擊或拖曳跳轉（只作用當前這段，不改入出點）">
+    <div class="pl-scrub-track" id="pl-scrub-track">
+      <div class="pl-scrub-trim" id="pl-scrub-trim"></div>
+      <div class="pl-mark pl-mark-in" id="pl-mark-in-line" title="入點"><span>入</span></div>
+      <div class="pl-mark pl-mark-out" id="pl-mark-out-line" title="出點"><span>出</span></div>
+      <div class="pl-playhead" id="pl-playhead"></div>
+    </div>
+  </div>
 </div>
 """
 

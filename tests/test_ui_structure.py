@@ -317,7 +317,7 @@ class FrontendAssetTest(unittest.TestCase):
 
 
 class PlayerStageIsolationTest(unittest.TestCase):
-    """P2／暗雷一：`<video id="wb-player">` 舞台不能被 0.6 秒輪詢的 refreshable 重建。
+    """P2／暗雷一：`<video id="pl-video">` 舞台不能被 0.6 秒輪詢的 refreshable 重建。
 
     這一條不是測畫面，是把「舞台只掛一次」變成可執行的檢查：
     - `edit.py` 任何 `@ui.refreshable` 的函式裡都不准再呼叫 `monitor_card`（那會重建舞台）；
@@ -362,7 +362,7 @@ class PlayerStageIsolationTest(unittest.TestCase):
 
     def test_stage_skeleton_lives_in_edit_player_only(self):
         self.assertIn("PLAYER_STAGE_HTML", self._source("edit_player.py"))
-        self.assertIn('id="wb-player"', self._source("edit_player.py"))
+        self.assertIn('id="pl-video"', self._source("edit_player.py"))
         self.assertNotIn("PLAYER_STAGE_HTML", self._source("edit_panels.py"))
         self.assertTrue(os.path.isfile(os.path.join(PAGES_DIR, "edit_player.py")))
 
@@ -407,9 +407,10 @@ class PlayerContractTest(unittest.TestCase):
         from ui_nicegui.pages import edit_player
 
         html = edit_player.PLAYER_STAGE_HTML
-        for element_id in ("wb-seq", "wb-set-in", "wb-set-out", "wb-band", "wb-seekwrap"):
+        for element_id in ("pl-transport", "pl-scrub", "pl-mark-in", "pl-mark-out",
+                           "pl-playhead"):
             self.assertIn(f'id="{element_id}"', html)
-        self.assertIn("id=\"wb-player\"", html)
+        self.assertIn("id=\"pl-video\"", html)
 
     def test_sequence_select_sync_compares_player_state(self):
         with open(os.path.join(PAGES_DIR, "edit.py"), "r", encoding="utf-8") as f:
