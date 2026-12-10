@@ -51,17 +51,151 @@ window.chugenSelectIfChanged = function (section, idx) {
 """
 
 
+RTE_GLUE_JS = r"""
+/* 富文本編輯器 ←→ core 的膠水（③ 剪輯頁專用；掛載點與 data 由 edit_rte_panel 組）。
+   回寫走 `/api/edit/text`（文字）與 `/api/edit/style`（樣式），兩條端點都只回 HTTP 200，
+   所以一律看 body.ok，不看 HTTP 狀態。
+   成功才動畫面：狀態列寫「已保存 HH:MM:SS」、段說明列就地換字、重抓左側監視器圖層；
+   失敗只把 message 寫進狀態列（不 throw、不寫錯誤級 console 訊息；驗收會查 console 錯誤數）。
+   整段只有「賦值」，沒有 top-level return（`ui.run_javascript` 會把代碼包進函式執行）。 */
+window.chugenRteStatus = function (text, bad) {
+  var el = document.getElementById('rte-status');
+  if (!el) return false;
+  el.textContent = String(text == null ? '' : text);
+  el.classList.toggle('rte-status-bad', !!bad);
+  return true;
+};
+
+window.chugenRteMarkSaved = function (text) {
+  var markers = window.__chugenRteMarkers;
+  if (!markers || typeof markers.markSaved !== 'function') return false;
+  return markers.markSaved(text);
+};
+
+window.chugenRteAttach = function (host, ctx) {
+  if (!host || !window.chugenRichText) return null;
+  var c = ctx || {};
+  var section = String(c.section || 'main');
+  var clipId = String(c.clip_id || '');
+  var segIdx = Number(c.seg_idx == null ? 0 : c.seg_idx);
+  var segNo = Number(c.seg_no || (segIdx + 1));
+  var segPrefix = String(c.seg_prefix || '');
+
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function stamp() {
+    var d = new Date();
+    return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+  // 段說明列的預覽：把渲染器語法（[center]、#、>、-、**、~~、`、<tag:…>）剝掉再截 40 字。
+  function preview(text) {
+    var s = String(text == null ? '' : text)
+      .replace(/<[^>]*>/g, '')
+      .replace(/^\s*\[(left|center|right)\]\s*/gim, '')
+      .replace(/^\s*(#{1,3}|>|[-*])\s+/gm, '')
+      .replace(/[*~`]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return s ? s.slice(0, 40) : '（空）';
+  }
+  function paintSeg(text) {
+    var el = document.getElementById('rte-seg-' + segIdx);
+    if (!el) return;
+    el.textContent = '段' + segNo + '：' + segPrefix + '｜' + preview(text);
+  }
+  function markSaved(text) {
+    if (typeof text === 'string') paintSeg(text);
+    window.chugenRteStatus('已保存 ' + stamp(), false);
+    return true;
+  }
+  // 手動「保存文案」由 Python 端寫檔成功後呼叫同一個 markSaved（不重建編輯器）。
+  window.__chugenRteMarkers = { markSaved: markSaved };
+
+  function repaint() {
+    if (typeof window.chugenRefreshPreview !== 'function') return;
+    try {
+      window.chugenRefreshPreview();
+    } catch (err) {
+      console.warn('chugenRefreshPreview 失敗', err);
+    }
+  }
+  function post(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).then(function (res) {
+      return res.json();
+    }).catch(function (err) {
+      return { ok: false, message: '連線失敗：' + (err && err.message ? err.message : '未知錯誤') };
+    });
+  }
+  function failText(res) {
+    return '保存失敗：' + ((res && res.message) ? res.message : '未知錯誤');
+  }
+  // 同一個編輯器只允許一筆寫檔在飛：打字與拉滑桿都會連續觸發，兩筆 POST 併發會讓
+  // 「讀檔→改→原子寫回」交錯，後到的舊內容可能蓋掉新內容。排隊後仍是最後一次為準。
+  var queue = Promise.resolve();
+  function enqueue(task) {
+    queue = queue.then(task, task);
+    return queue;
+  }
+  function afterStyle(res) {
+    if (!res || res.ok !== true) {
+      window.chugenRteStatus(failText(res), true);
+      return;
+    }
+    var ignored = (res.ignored || []).join('、');
+    window.chugenRteStatus(
+      '已保存 ' + stamp() + (ignored ? '（本版未寫入：' + ignored + '）' : ''), false);
+    repaint();
+  }
+  function onAction(payload) {
+    var p = payload || {};
+    if (p.type === 'change') {
+      var text = String(p.text == null ? '' : p.text);
+      enqueue(function () {
+        return post('/api/edit/text',
+                    { section: section, clip_id: clipId, seg_idx: segIdx, text: text })
+          .then(function (res) {
+            if (!res || res.ok !== true) {
+              window.chugenRteStatus(failText(res), true);
+              return;
+            }
+            markSaved(text);
+            repaint();
+          });
+      });
+      return;
+    }
+    if (p.type === 'style') {
+      enqueue(function () {
+        return post('/api/edit/style', Object.assign({ section: section }, p.style || {}))
+          .then(afterStyle);
+      });
+    }
+  }
+  return window.chugenRichText.mount(host, {
+    onAction: onAction,
+    memKey: 'clip:' + section + ':' + clipId + ':' + segIdx,
+    data: c.data || {},
+  });
+};
+"""
+
+
 def _install_assets() -> None:
     """注入前端資產（CSS＋JS），必須在舞台骨架之前呼叫。
 
     監視器一建好就會 fire-and-forget 叫 `chugenSelectIfChanged`／`chugenPlayer.load`；
     NiceGUI 的下行訊息有順序，資產先送才不會出現「函式還沒定義就呼叫」而整個舞台空白。
+    富文本資產（`rich_text.*`）同一批送：檢查器建完就會叫 `window.chugenRteAttach`。
     """
-    for name in ("player.css", "timeline.css"):
+    for name in ("player.css", "timeline.css", "rich_text.css"):
         ui.add_css(frontend_assets.read_asset(name))
-    for name in ("timeline.js", "player.js"):
+    for name in ("timeline.js", "player.js", "rich_text.js"):
         ui.run_javascript(frontend_assets.read_asset(name))
     ui.run_javascript(TIMELINE_JS)
+    ui.run_javascript(RTE_GLUE_JS)
 
 
 def register(session) -> None:

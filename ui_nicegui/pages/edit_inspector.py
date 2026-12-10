@@ -5,10 +5,9 @@
 350 行內。這裡只做「畫面 ↔ core 存檔層入口」的翻譯：
 
 - 文案／分段／評論圖一律走 `core.clip_edit_ops`（讀檔→改→原子寫回），UI 不碰檔案；
-- 快捷插入只吐 `core.text_render._parse_inline_markdown` 真正認識的內聯標記
-  （`**粗體**`、`*斜體*`、`~~刪除線~~`、`<color:#f00>…</color>`、`<size:64>…</size>`、
-  `[center]` 行前綴）。**不是 HTML**：`<b>`／`<div>`／`<span>` 那種標籤會被渲染器
-  當純文字畫進成片，所以這裡一個都不吐；
+- 文案編輯器是 `web/components/rich_text.js`（掛載點、狀態列與 data 組裝在 `edit_rte_panel`）：
+  打字停止約 0.3 秒自動 POST `/api/edit/text` 寫回該段，樣式改動 POST `/api/edit/style`，
+  左側監視器只重抓圖層；「保存文案」另外走 `clip_edit_ops.set_clip_text`（內容取自編輯器）；
 - 局部刷新：文案存完只做兩件事——本模組的 `@ui.refreshable` 就地重畫，再用
   `chugenRefreshPreview()` 重拉當前 (section, idx) 的 `/api/player/payload`，只換
   text／overlays／board／still 四層（`web/components/player.js`，保留播放進度、不重載
@@ -20,22 +19,12 @@
 """
 from __future__ import annotations
 
-import re
-
 from nicegui import ui
 
 from core import clip_edit_ops, paths
 from core.contracts import CoreError, NotReady
 from ui_nicegui import status, widgets
-
-# 只放渲染器認得的語法（見 core/text_render.py 的 _parse_inline_markdown）。
-MARK_SNIPPETS = (
-    ("加粗", "**粗體**"),
-    ("斜體", "*斜體*"),
-    ("刪除線", "~~刪除線~~"),
-    ("變色", "<color:#ff6b6b>紅字</color>"),
-    ("字號", "<size:64>大字</size>"),
-)
+from ui_nicegui.pages import edit_rte_panel
 
 
 # ---------------------------------------------------------------- 檢查器外框
@@ -64,7 +53,7 @@ def _comment_tab(session, state: dict, clip_id: str, refresh) -> None:
 
     @ui.refreshable
     def show() -> None:
-        """只有評論圖預覽這一塊：生成後單獨重畫，不重建 textarea（免得吞掉未保存的輸入）。"""
+        """只有評論圖預覽這一塊：生成後單獨重畫，不重建編輯器（免得吞掉未保存的輸入）。"""
         _comment_image_block(media)
 
     @ui.refreshable
@@ -84,19 +73,11 @@ def _comment_tab(session, state: dict, clip_id: str, refresh) -> None:
                 pick = ui.select(options, value=seg_idx, label="文字分段").props(
                     "dense options-dense").classes("flex-1")
                 pick.on_value_change(_pick_segment(state, body))
-        label = ("評論／字幕文本（左側監視器即時合成）" if state["section"] == "main"
-                 else "介紹頁文本（支援 [静音] [无底图]）")
-        area = ui.textarea(label, value=str(segs[seg_idx].get("text") or "")).props(
-            "outlined rows=6").classes("w-full")
-        with ui.row().classes("gap-1 flex-wrap"):
-            for name, snippet in MARK_SNIPPETS:
-                ui.button(name, on_click=_append_snippet(area, snippet)).props(
-                    "dense flat no-caps").classes("text-xs")
-            ui.button("置中", on_click=_center_text(area)).props(
-                "dense flat no-caps").classes("text-xs")
+        ui.label(_editor_label(state)).classes("text-xs wb-muted")
+        edit_rte_panel.mount_host()
         with ui.row().classes("gap-2 flex-wrap items-center"):
-            ui.button("保存文案", on_click=_save_text(session, state, clip_id, area, body)
-                      ).props("dense no-caps")
+            ui.button("保存文案", on_click=_save_text(session, state, clip_id)).props(
+                "dense no-caps")
             ui.button("拆段", on_click=_split_segment(session, state, clip_id, refresh)
                       ).props("dense flat no-caps")
             remove = ui.button("刪段", on_click=_delete_segment(session, state, clip_id, refresh)
@@ -105,15 +86,23 @@ def _comment_tab(session, state: dict, clip_id: str, refresh) -> None:
                 remove.disable()
             ui.button("生成評論圖", on_click=_render_comment_image(session, state, clip_id, media, show)
                       ).props("dense outline no-caps")
-        ui.label("文案只在你按「保存文案」時寫檔（不是每敲一個字寫一次）；切換分段會重新載入"
-                 "該段已保存的文案；拆段／刪段／生成評論圖都以「已保存」的文案為準。").classes(
+        ui.label("打字停止後自動寫回這一段的文案，以及字體／字號／描邊／對齊；顏色、底色、"
+                 "行距 core 尚未提供寫入入口，狀態列會標示「本版未寫入」。").classes(
             "text-[11px] wb-muted")
+        ui.label("拆段／刪段／生成評論圖都以「已保存」的文案為準；「保存文案」會先取編輯器"
+                 "目前的內容再寫檔。").classes("text-[11px] wb-muted")
         show()
         for index, seg in enumerate(segs):
-            ui.label(f"段{index + 1}：{seg['start']}–{seg['end']}s｜{_text_preview(seg['text'])}"
-                     ).classes("text-[11px] wb-muted")
+            edit_rte_panel.seg_line(index, seg)
+        edit_rte_panel.attach(dict(session.paths() or {}), state["section"], clip_id,
+                              seg_idx, segs[seg_idx])
 
     body()
+
+
+def _editor_label(state: dict) -> str:
+    return ("評論／字幕文本（左側監視器即時合成）" if state["section"] == "main"
+            else "介紹頁文本（支援 [静音] [无底图]）")
 
 
 def _pick_segment(state: dict, body):
@@ -126,48 +115,22 @@ def _pick_segment(state: dict, body):
     return on_pick
 
 
-def _append_snippet(area, snippet: str):
-    def on_insert() -> None:
-        area.value = f"{str(area.value or '')}{snippet}"
-    return on_insert
-
-
-# 渲染器的對齊是「逐行行首前綴」：core/text_render.py 用
-# `re.match(r'^\[(left|center|right)\]\s*', raw_para)` 逐行剝前綴，剝完那行為空就直接記一條
-# 「空的置中行」再 continue。所以早期寫成 `[center]\n正文` 只會多一個空行，正文完全不置中。
-_ALIGN_PREFIX_RE = re.compile(r"^\s*\[(left|center|right)\]\s*", re.IGNORECASE)
-
-
-def _center_lines(text) -> str:
-    """把每行非空文字改寫成 `[center] ...`（行首前綴、不換行）。
-
-    逐行加而不是整段加：對齊是逐行的屬性，只給第一行加前綴，後面幾行仍按預設對齊。
-    行首已有的 `[left]`／`[right]`／`[center]` 一律換成 `[center]`，避免疊成兩層前綴。
-    """
-    lines = []
-    for line in str(text or "").splitlines():
-        if not line.strip():
-            lines.append(line)
-            continue
-        lines.append("[center] " + _ALIGN_PREFIX_RE.sub("", line).lstrip())
-    return "\n".join(lines)
-
-
-def _center_text(area):
-    def on_center() -> None:
-        area.value = _center_lines(area.value)
-    return on_center
-
-
-def _save_text(session, state: dict, clip_id: str, area, body):
+def _save_text(session, state: dict, clip_id: str):
     async def on_save() -> None:
+        text = await ui.run_javascript(edit_rte_panel.GET_VALUE_JS)
+        if text is None:
+            edit_rte_panel.set_status("保存失敗：編輯器還沒掛好，請稍後再按一次", bad=True)
+            return
         result = await widgets.run_task(
             session, "保存文案", clip_edit_ops.set_clip_text,
             dict(session.paths() or {}), state["section"], clip_id,
-            str(area.value or ""), seg_idx=state.get("text_seg", 0))
-        if not result["ok"] or not widgets.notify_safe("文案已保存", type="positive"):
+            str(text), seg_idx=state.get("text_seg", 0))
+        if not result["ok"]:
+            edit_rte_panel.set_status(f"保存失敗：{result.get('error') or '未知錯誤'}", bad=True)
             return
-        body.refresh()
+        edit_rte_panel.mark_saved(str(text))
+        if not widgets.notify_safe("文案已保存", type="positive"):
+            return
         _refresh_preview()
     return on_save
 
@@ -302,11 +265,6 @@ def _refresh_preview() -> None:
 def _file_name(raw) -> str:
     text = str(raw or "").replace("\\", "/")
     return text.rsplit("/", 1)[-1] or "—"
-
-
-def _text_preview(text) -> str:
-    clean = " ".join(str(text or "").split())
-    return clean[:40] or "（空）"
 
 
 __all__ = ["inspector_card"]
