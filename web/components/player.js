@@ -408,8 +408,9 @@
     }
     if (e.clock) e.clock.textContent = fmt(position) + ' / ' + fmt(length);
     if (e.trim) {
-      e.trim.textContent = '入 ' + fmt(cin) + ' · 出 ' + fmt(cout)
-        + ' · 本段 ' + Math.max(0, Math.round(cout - cin)) + 's';
+      // 監視器欄只有 ~460px：本段秒數 HUD 已有，這裡只留入／出秒數，
+      // 免得整段文字把「設出點」擠到第二行、走帶變兩倍高。
+      e.trim.textContent = '入 ' + fmt(cin) + ' 出 ' + fmt(cout);
     }
     if (e.time) e.time.textContent = fmt(Math.max(0, position - cin)) + ' / ' + fmt(Math.max(0, cout - cin));
     if (e.mode) e.mode.textContent = (state.mode === 'sequence') ? '全序列' : '本段';

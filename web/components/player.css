@@ -277,7 +277,11 @@
 }
 
 .pl-shell .pl-clock {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: Consolas, "Courier New", monospace;
   font-size: 11px;
   color: #94a3b8;
@@ -290,12 +294,17 @@
 }
 
 .pl-shell .pl-trim {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
   font-family: Consolas, "Courier New", monospace;
   font-size: 11px;
   color: #94a3b8;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 /* ---------------- scrub 進度條（入／出標記線 ＋ 播放頭） ---------------- */
@@ -368,8 +377,8 @@
   pointer-events: none;
 }
 
-/* ---------------- 手機橫屏：控制排換行、按鈕收窄，不截斷 ---------------- */
-@media (max-width: 640px) {
+/* ---------------- 窄欄／手機橫屏：控制排換行、按鈕收窄、trim 收起 ---------------- */
+@media (max-width: 900px) {
   .pl-shell .pl-transport {
     gap: 0.25rem;
   }
@@ -385,9 +394,13 @@
     min-width: 30px;
   }
 
-  .pl-shell .pl-clock,
-  .pl-shell .pl-trim {
+  .pl-shell .pl-clock {
     font-size: 10px;
+  }
+
+  /* 監視器欄 <900px 時 trim 文字沒有空間；入／出秒數由 scrub 標記線與按鈕提示補回。 */
+  .pl-shell .pl-trim {
+    display: none;
   }
 
   .pl-shell .pl-scrub {
