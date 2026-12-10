@@ -19,6 +19,7 @@ from core.media import new_token
 from ui_nicegui.api_edit import build_edit_router
 from ui_nicegui.api_media import build_media_router
 from ui_nicegui.api_preview import build_preview_router
+from ui_nicegui.api_theme import build_theme_router
 from ui_nicegui.session import WorkbenchSession
 
 TOKEN = new_token()
@@ -40,6 +41,8 @@ if _entry:
 app.include_router(build_media_router(TOKEN))
 app.include_router(build_edit_router(SESSION))
 app.include_router(build_preview_router(SESSION, SESSION.media_url))
+# 成績板預覽圖（樣式編輯器用；失敗一律回 JSON 錯誤碼，不吐裸 500）。
+app.include_router(build_theme_router(SESSION))
 
 from ui_nicegui.pages import edit as page_edit  # noqa: E402
 from ui_nicegui.pages import export as page_export  # noqa: E402

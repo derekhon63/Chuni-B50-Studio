@@ -17,7 +17,7 @@ from nicegui import ui
 from core import card_jobs, clip_edit_ops, prepare_ops, save_state, settings_ops
 from core.contracts import CoreError, NotReady
 from ui_nicegui import shell, status, widgets
-from ui_nicegui.pages import prepare_sources
+from ui_nicegui.pages import prepare_score_panel, prepare_sources, settings_style_panel
 
 FILTERS = ("全部", "缺卡片", "缺影片", "無來源", "已就緒")
 # 「只重跑失敗項」的兩段（順序同產出流程：卡片先、素材後，素材判定看卡片結果）。
@@ -42,7 +42,7 @@ def register(session) -> None:
                 if not paths:
                     widgets.empty("尚未選擇存檔", "先到「① 存檔」建立或載入一份")
                     return
-                _template_card(session, state, body)
+                _template_card(session, state, body, score_editor, style_editor)
                 _produce_card(session, state, body)
                 await prepare_sources.sources_block(session, state, body)
 
@@ -51,17 +51,29 @@ def register(session) -> None:
                 callable 是無參呼叫，不能直接傳 status.forget）。"""
                 status.forget(session)
 
+            # 兩份面板都必須在 page builder 這一層建一次（refreshable 內建會多掛一份 DOM）。
+            # 分數面板存檔後重畫整頁（body.refresh 由 ScoreEditor 自行處理 async）。
+            score_editor = prepare_score_panel.create_score_editor(session,
+                                                                   on_saved=body.refresh)
+            style_editor = settings_style_panel.create_editor(session,
+                                                              on_changed=body.refresh)
+
             await body()
             widgets.watch_save(session, forget_save_status, body)
 
 
 # ---------------------------------------------------------------- 模板與分數
-def _template_card(session, state: dict, body) -> None:
+def _template_card(session, state: dict, body, score_editor, style_editor) -> None:
     with widgets.card():
         with ui.row().classes("w-full items-center gap-2"):
             ui.label("① 模板與分數").classes("text-sm font-bold")
             ui.space()
-            widgets.todo_placeholder("改 B50 分數", "core 缺存檔層的成績編輯入口")
+
+            def on_open_score() -> None:
+                """打開成績編輯面板（T2）：改哪一首由面板內的下拉決定。"""
+                score_editor.open()
+
+            ui.button("改 B50 分數", on_click=on_open_score).props("dense flat no-caps")
 
         @ui.refreshable
         def themes() -> None:
@@ -92,7 +104,13 @@ def _template_card(session, state: dict, body) -> None:
                     "text-[11px] wb-muted")
 
         themes()
-        widgets.todo_placeholder("進階樣式編輯（座標／顏色）", "core 缺 customization.json 的寫入入口")
+
+        def on_open_style() -> None:
+            """打開進階樣式編輯彈窗（T3）：與 ⑤ 設定頁共用同一份面板。"""
+            style_editor.open_dialog()
+
+        ui.button("進階樣式編輯（座標／顏色）", on_click=on_open_style).props(
+            "dense flat no-caps")
 
 
 def _theme_picker(chosen: dict, name: str, refresher) -> None:

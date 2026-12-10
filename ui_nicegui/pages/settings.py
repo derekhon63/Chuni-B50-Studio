@@ -2,7 +2,7 @@
 
 對照舊版 `st_pages/_settings_panel.py`（左分類、右內容）與各進階工具頁：
 - 曲庫與資料：狀態、版本表、強制更新、僅更新日／國際服、打開資料夾／設定檔
-- 模板與樣式：目前模板、可用模板與能力表、套用（可選重畫）；樣式編輯器缺 core 寫入 → TODO
+- 模板與樣式：目前模板、可用模板與能力表、套用（可選重畫）；進階樣式編輯器在下方同區塊
 - 版本與定數：基準服＋兩個對比服，寫回 versions_manifest
 - 逐首來源：表格＋本機檔／連結換源（與 ② 的檢視器共用同一批 core 入口）
 - 素材重生成：重畫成績板
@@ -19,6 +19,7 @@ from core import data_utils, oauth_utils, save_state, settings_ops, sheet_consta
 from core.contracts import CoreError, NotReady
 from core.paths import APP_ROOT, DATA_ROOT, open_file_explorer
 from ui_nicegui import oauth, shell, status, widgets
+from ui_nicegui.pages import settings_style_panel
 
 SECTIONS = (
     ("library", "曲庫與資料"),
@@ -37,6 +38,8 @@ def register(session) -> None:
     async def settings_page():
         with shell.frame("⑤ 設定", session=session, active="/settings"):
             view = {"name": "library"}
+            # 頁面級編輯器：彈窗只在這裡建一次（放進 refreshable 會每次重畫多一份）。
+            style_editor = settings_style_panel.create_editor(session, on_changed=None)
 
             def on_pick(name: str, refresher) -> None:
                 def pick() -> None:
@@ -48,7 +51,7 @@ def register(session) -> None:
             def panel() -> None:
                 builders = {
                     "library": _library,
-                    "theme": _theme,
+                    "theme": lambda s, p: _theme(s, p, style_editor),
                     "versions": _versions,
                     "videos": _videos,
                     "regen": _regen,
@@ -122,7 +125,7 @@ def _folder_buttons() -> None:
 
 
 # ---------------------------------------------------------------- 模板
-def _theme(session, panel) -> None:
+def _theme(session, panel, style_editor=None) -> None:
     with widgets.card():
         ui.label("模板與樣式").classes("text-sm font-bold")
         paths = session.paths()
@@ -164,8 +167,10 @@ def _theme(session, panel) -> None:
 
         ui.button("套用此模板", on_click=on_apply_async).props(
             "dense unelevated color=primary")
-        widgets.todo_placeholder("樣式編輯器（座標／顏色／字級）",
-                                 "core 缺 customization.json 的寫入入口")
+        if style_editor is None:
+            widgets.note("未傳入頁面級樣式編輯器：每次重畫會重建一份彈窗（請由 register() 傳入）。")
+        settings_style_panel.style_editor_section(session, on_changed=panel.refresh,
+                                                  editor=style_editor)
 
 
 # ---------------------------------------------------------------- 版本

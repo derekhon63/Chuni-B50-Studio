@@ -219,7 +219,17 @@ def register(session) -> None:
                 if not widgets.ui_alive():
                     return
                 edit_panels.status_bar(session, state, edit_panels.jump_to_export)
-                edit_panels.version_card(session)
+                edit_panels.version_card(session, state,
+                                         on_switched=on_version_switched)
+
+            async def on_version_switched() -> None:
+                """切換 B50 版本成功後：選取歸零（core 已重寫主軌），重畫全部區塊。"""
+                state.update({"section": "main", "idx": 0, "text_seg": 0,
+                              "clips": [], "clips_key": None})
+                session.section, session.idx = "main", 0
+                await _refresh_targets(targets)
+                _push_timeline(session)
+                _push_selection(state)
 
             await top_panels()
 

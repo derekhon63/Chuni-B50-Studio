@@ -9,19 +9,18 @@
 - 進階設置／危險區域：內容整支委託 `edit_danger_panel`（唯一真源）
 
 業務一律 core：換時長走 `clip_edit_ops.set_range`，選取走 `timeline_commands`（經 /api/edit/event），
-資料讀 `session.payload()`。core 沒有的入口（B50 版本切換）就地停用並標 TODO，不假造功能；
+資料讀 `session.payload()`。B50 版本清單／切換走 `b50_edit_ops`（本檔只做下拉與二次確認）；
 破壞性操作（刪剪輯配置／清下載／重指卡片路徑）已由 core `danger_ops` 提供，全在危險區面板。
 """
 from __future__ import annotations
 
 import inspect
-import os
 
 from nicegui import ui
 
-from core import card_library
+from core import b50_edit_ops
 from core.contracts import CoreError, NotReady
-from ui_nicegui import status, widgets
+from ui_nicegui import confirm_dialog, status, widgets
 from ui_nicegui.pages import edit_inspector
 
 SECTIONS = {"main": "主軌", "intro": "片頭", "ending": "片尾"}
@@ -53,25 +52,159 @@ def jump_to_export() -> None:
 
 
 # ---------------------------------------------------------------- B50 版本
-def version_card(session) -> None:
-    paths_ = session.paths() or {}
-    save_dir = os.path.dirname(str(paths_.get("video_config") or ""))
+# `state=None` 時的保底：模組層單例（跨頁共用）。正常呼叫端會給 state，快取在頁面自己身上。
+_FALLBACK_CONFIRM: dict = {}
+
+
+def version_card(session, state=None, on_switched=None) -> None:
+    """B50 版本切換（只有多版本時出現）：下拉＋二次確認，切換全走 `b50_edit_ops`。
+
+    - `state` 是頁面自己的 dict（`edit.py` 的 `state`）：確認彈窗快取在裡面，這張卡
+      在 `@ui.refreshable` 裡重畫也不會多建一份 DOM；`None` 時退回模組層單例。
+    - `on_switched`：切換成功後的回呼，可為 sync 函式、async 函式或 refreshable
+      （取其 `.refresh`），呼叫方式見 `_call_switched`。主代理在 `edit.py` 接的是
+      `top_panels.refresh` 之類的重畫函式即可。
+
+    紅線：本檔不判斷檔案在不在、不備份、不寫檔；版本清單與切換都在 core。
+    """
+    paths = session.paths() or {}
     try:
-        versions = card_library.list_b50_versions(save_dir) if save_dir else []
+        info = b50_edit_ops.list_versions_with_active(dict(paths))
     except (CoreError, NotReady):
-        versions = []
+        return
+    versions = list(info.get("versions") or [])
     if len(versions) <= 1:
         return
+    active = str(info.get("active_version") or "")
+    labels = _version_labels(versions, active)
+    if not labels:
+        return
+    default = active if active in labels else next(iter(labels))
     with widgets.card(padding="px-3 py-2"):
         with ui.row().classes("w-full items-center gap-3"):
-            labels = {str(v.get("version")): str(v.get("label") or v.get("version"))
-                      for v in versions}
-            pick = ui.select(labels, value=next(iter(labels), None), label="B50 版本").classes(
+            pick = ui.select(labels, value=default, label="B50 版本").classes(
                 "w-72").props("dense")
-            widgets.todo_placeholder("切換到此版本", "core 缺切換 B50 版本並搬移編輯內容的入口")
-        ui.label("切換會重排主軌順序，並按曲目搬移評論／樣式／貼圖／入出點；自訂與過渡片段保留在後方。"
-                 ).classes("text-[11px] wb-muted")
-        _ = pick
+            ui.button("切換到此版本", on_click=_switch_clicked(
+                session, state, pick, labels, on_switched)).props(
+                "dense outline no-caps")
+        ui.label("切換會重建主軌，並按曲目搬移評論／樣式／貼圖／入出點；"
+                 "自訂與過渡片段保留在後方，現有配置會自動備份。").classes(
+            "text-[11px] wb-muted")
+
+
+def _version_labels(versions, active: str) -> dict:
+    """下拉選項：生效那一版標「（目前使用）」，其餘照 core 給的 label。"""
+    labels = {}
+    for item in versions:
+        version = str(item.get("version") or "")
+        if not version:
+            continue
+        label = str(item.get("label") or version)
+        labels[version] = f"{label}（目前使用）" if version == active else label
+    return labels
+
+
+def _switch_clicked(session, state, pick, labels: dict, on_switched):
+    """回一個具名 async 回呼：按下按鈕只開二次確認，真正切換在 `_switch_confirm`。"""
+
+    async def on_switch_clicked() -> None:
+        version = str(pick.value or "")
+        if not version:
+            widgets.notify_safe("先選一個版本", type="warning")
+            return
+        label = labels.get(version, version)
+        dialog = _version_confirm(state)
+        dialog.open(
+            title=f"切換到版本 {label}？",
+            body="會重建主軌並按曲目搬移評論／樣式／貼圖／入出點；自訂與過渡片段保留在"
+                 "後方；現有配置會自動備份。",
+            confirm_text="切換",
+            on_confirm=_switch_confirm(session, state, version, on_switched))
+
+    return on_switch_clicked
+
+
+def _switch_confirm(session, state, version: str, on_switched):
+    """回一個具名 async on_confirm：成功回 True（關彈窗），失敗回錯誤字串（留在彈窗）。"""
+
+    async def on_confirm_switch():
+        paths = session.paths()
+        if not paths:
+            return "尚未選擇存檔"
+        result = await widgets.run_task(session, "切換 B50 版本",
+                                        b50_edit_ops.switch_b50_version,
+                                        dict(paths), version)
+        if not result["ok"]:
+            return str(result["error"] or "切換失敗")
+        payload = dict(result["result"] or {})
+        _reset_after_switch(session, state)
+        main_count = _as_count(payload.get("main_count"))
+        carried = _as_count(payload.get("carried"))
+        extras = _as_count(payload.get("extras"))
+        session.log(f"B50 版本已切換為 {payload.get('b50_version') or version}："
+                    f"主軌 {main_count} 首、沿用 {carried} 首、自訂 {extras} 段", "ok")
+        backup_note = "｜已備份" if payload.get("backup") else "｜原本沒有剪輯配置，未備份"
+        status.forget(session)
+        widgets.notify_safe(
+            f"已切換：主軌 {main_count} 首｜沿用 {carried} 首｜自訂 {extras} 段"
+            f"{backup_note}", type="positive")
+        await _call_switched(on_switched)
+        return True
+
+    return on_confirm_switch
+
+
+def _as_count(value) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _reset_after_switch(session, state) -> None:
+    """切版本後選取歸零、清片段快取（下次 `_load_clips` 重讀新主軌）。"""
+    if isinstance(state, dict):
+        state["section"] = "main"
+        state["idx"] = 0
+        state["text_seg"] = 0
+        state["clips"] = []
+        state["clips_key"] = None
+    session.section, session.idx = "main", 0
+
+
+async def _call_switched(on_switched) -> None:
+    """呼叫呼叫端的收尾回呼：sync／async／refreshable（取其 `.refresh`）都吃。"""
+    if on_switched is None:
+        return
+    refresh = getattr(on_switched, "refresh", None)
+    target = refresh if callable(refresh) else on_switched
+    if not callable(target):
+        return
+    outcome = target()
+    if inspect.isawaitable(outcome):
+        await outcome
+
+
+def _version_confirm(state):
+    """取這頁的確認彈窗（`state["version_confirm"]`，沒有就建一份快取起來）。
+
+    為什麼要快取：這張卡在 `@ui.refreshable` 裡重畫，每次重建會多掛一份 dialog。
+    為什麼還要驗死活：NiceGUI 3.x 的 dialog 掛在 client.layout，但建立處會留一個 canary
+    元素；該 slot 重畫後 canary 被回收、dialog 也跟著被刪，所以快取到的實例可能已經死，
+    這裡順手重建。`state=None` 時退回模組層單例（只是保底，正常呼叫端要給 state）。
+    """
+    store = state if isinstance(state, dict) else _FALLBACK_CONFIRM
+    dialog = store.get("version_confirm")
+    if dialog is None or not _dialog_alive(dialog):
+        dialog = confirm_dialog.create()
+        store["version_confirm"] = dialog
+    return dialog
+
+
+def _dialog_alive(dialog) -> bool:
+    """確認彈窗的內層 dialog 還在不在（被所在 slot 的重畫回收後要重建）。"""
+    inner = getattr(dialog, "_dialog", None)
+    return inner is not None and not getattr(inner, "is_deleted", True)
 
 
 # ---------------------------------------------------------------- 右：檢查器
