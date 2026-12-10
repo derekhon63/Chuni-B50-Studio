@@ -31,8 +31,7 @@ from core.page_utils import calculate_rating
 from ui_nicegui import status, widgets
 
 SCORE_MAX = 1_010_000
-# 難度：B50 只收 EXPERT(2)／MASTER(3)／ULTIMA(4)，key＝value＝存檔的 level_index。
-DIFFICULTIES = {2: 2, 3: 3, 4: 4}
+# 難度：B50 只收 EXPERT(2)／MASTER(3)／ULTIMA(4)，key＝存檔的 level_index，value＝顯示字。
 DIFFICULTY_LABELS = {2: "EXPERT", 3: "MASTER", 4: "ULTIMA"}
 COMBO_OPTIONS = {"": "空", "fullcombo": "fullcombo", "alljustice": "alljustice"}
 CHAIN_OPTIONS = {"": "空", "fullchain": "fullchain", "fullchain2": "fullchain2"}
@@ -183,13 +182,14 @@ class ScoreEditor:
                 "w-full").props("dense")
             with ui.row().classes("w-full gap-2 flex-wrap items-start"):
                 self._difficulty = ui.select(
-                    DIFFICULTIES, label="難度",
+                    DIFFICULTY_LABELS, label="難度",
                     on_change=self._on_rating_input).classes("w-32").props("dense")
                 self._score = ui.number(label="分數", value=0, min=0, max=SCORE_MAX,
                                         step=100, format="%d",
                                         on_change=self._on_rating_input).classes(
                     "w-40").props("dense")
-                self._level = ui.number(label="等級 level", step=0.1).classes(
+                self._level = ui.number(label="等級 level", step=0.1,
+                                        on_change=self._on_rating_input).classes(
                     "w-32").props("dense")
                 self._level_next = ui.number(label="下版本等級", step=0.1).classes(
                     "w-32").props("dense")
@@ -226,7 +226,7 @@ class ScoreEditor:
         index = max(0, min(_as_int(index, 0), len(records) - 1))
         record = records[index] if isinstance(records[index], dict) else {}
         level_index = record.get("level_index")
-        if level_index not in DIFFICULTIES:
+        if level_index not in DIFFICULTY_LABELS:
             level_index = 3
         self._index = index
         self._filling = True
@@ -269,25 +269,34 @@ class ScoreEditor:
         self._fill(value)
 
     def _on_rating_input(self, _event=None) -> None:
-        """分數／難度變動 → 重算預覽（等級取存檔原值，公式一律 core）。"""
+        """分數／難度／手填等級變動 → 重算預覽（公式一律 core）。"""
         if self._filling:
             return
         self._refresh_rating()
 
     def _refresh_rating(self) -> None:
-        """`calculate_rating(score, 記錄的 level)`；沒有 level 就明說算不了。"""
-        constant = (self._baseline or {}).get("level")
+        """`calculate_rating(分數, 等級)`：優先用「等級 level」手填值，留空才回退存檔原值。"""
+        constant = _as_float(getattr(self._level, "value", None))
+        from_saved = constant is None
+        if from_saved:
+            constant = (self._baseline or {}).get("level")
         score = _as_int(getattr(self._score, "value", 0), 0)
         if not isinstance(constant, (int, float)) or isinstance(constant, bool) \
                 or float(constant) <= 0:
             self._rating.text = NO_LEVEL_HINT
-            self._level_note.text = "這筆記錄的 level 是空的：可以在「等級 level」手填定數後再存。"
+            self._level_note.text = (
+                "這筆記錄的 level 是空的：在「等級 level」手填定數，預覽會即時更新。")
             return
         rating = calculate_rating(score, float(constant))
         self._rating.text = f"Rating 預覽：{rating:.2f}（存檔後以 core 重算為準）"
+        if from_saved:
+            self._level_note.text = (
+                f"預覽用的是存檔原等級 {float(constant):g}；等級留空＝不改，"
+                "存檔後由 core 依區服／曲庫重算。")
+            return
         self._level_note.text = (
-            f"預覽用的是存檔原等級 {float(constant):g}；等級留空＝不改，"
-            "存檔後由 core 依區服／曲庫重算。")
+            f"預覽用的是手填等級 {float(constant):g}（即時更新）；"
+            "存檔後仍以 core 依區服／曲庫重算為準。")
 
     # ------------------------------------------------------------ 保存
     def _changed_fields(self) -> dict:

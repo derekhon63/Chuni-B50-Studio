@@ -230,6 +230,10 @@ def register(session) -> None:
                 await _refresh_targets(targets)
                 _push_timeline(session)
                 _push_selection(state)
+                # 切換前若已在 (main, 0)，`chugenSelectIfChanged` 的去重會直接跳過，
+                # 播放器就停在舊版本的片上；這裡無條件重載，確保換版本後一定播新片。
+                ui.run_javascript(
+                    'window.chugenLoadPlayer && window.chugenLoadPlayer("main", 0);')
 
             await top_panels()
 

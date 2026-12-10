@@ -29,7 +29,7 @@
 - 慢操作一律 `widgets.run_task`；`on_*` 具名回調 ≤30 行（表單層在 `settings_style_fields`）。
 - 清除配置走 `confirm_dialog`（實例建在 StyleEditor 內，只建一次）。
 - 預覽圖由 `GET /api/theme/preview?t=...` 出圖（快取破壞用 `time.time_ns()`）；
-  「刷新預覽圖」先 `run_task` 畫一次是為了拿到人話錯誤（圖本身仍走該端點）。
+  「刷新預覽圖」只換一張 URL 讓瀏覽器重抓，不在 UI 執行緒再畫一次 PNG。
 """
 from __future__ import annotations
 
@@ -39,7 +39,6 @@ import time
 from nicegui import ui
 
 from core import style_ops
-from core.contracts import CoreError, NotReady
 from ui_nicegui import confirm_dialog, status, widgets
 from ui_nicegui.pages import settings_style_fields as fields_mod
 
@@ -56,6 +55,7 @@ class StyleEditor:
         self.state: dict = dict(EMPTY_STATE)
         self.inputs: dict = {}
         self.colors: dict = {}
+        self._loading = False
         self._load_error = ""
         self._section_host = None
         self._dialog_host = None
@@ -77,7 +77,7 @@ class StyleEditor:
             ui.label("樣式編輯器（進階）").classes("text-sm font-bold")
             widgets.note("座標／顏色／字級與成績板預覽；改完按「保存」才會寫檔。")
             self._section_host = ui.column().classes("w-full gap-2")
-            self._load()
+            self._schedule_load()
             self._paint(self._section_host)
 
     def open_dialog(self) -> None:
@@ -85,13 +85,13 @@ class StyleEditor:
         if getattr(self._dialog, "is_deleted", False):
             widgets.notify_safe("編輯器已失效，請重新整理頁面", type="warning")
             return
-        self._load()
+        self._schedule_load()
         self._paint(self._dialog_host)
         self._dialog.open()
 
-    def refresh(self) -> None:
-        """重讀狀態並重畫目前顯示的區塊（refreshable／存檔切換後用）。"""
-        self._load()
+    async def refresh(self) -> None:
+        """重讀狀態並重畫目前顯示的區塊（存檔／切換後的非同步收尾路徑）。"""
+        await self._load()
         self._repaint()
 
     def set_state(self, state) -> None:
@@ -101,21 +101,42 @@ class StyleEditor:
         self._repaint()
 
     # ---------------------------------------------------------------- 讀狀態
-    def _load(self) -> None:
-        paths = self.session.paths()
+    async def _load(self) -> None:
+        """經 run_task 讀樣式狀態（不在 UI 執行緒同步跑 core）；失敗留下人話錯誤。"""
+        self._loading = True
         self._load_error = ""
-        if not paths:
-            self.state = dict(EMPTY_STATE)
-            return
         try:
-            state = style_ops.get_style_editor_state(dict(paths))
-        except NotReady as exc:
-            self.state, self._load_error = dict(EMPTY_STATE), str(exc)
+            paths = self.session.paths()
+            if not paths:
+                self.state = dict(EMPTY_STATE)
+                return
+            result = await widgets.run_task(self.session, "讀樣式狀態",
+                                            style_ops.get_style_editor_state,
+                                            dict(paths))
+            if not widgets.ui_alive():
+                return
+            if not result["ok"]:
+                self.state = dict(EMPTY_STATE)
+                self._load_error = str(result["error"])
+                return
+            state = result["result"]
+            self.state = state if isinstance(state, dict) else dict(EMPTY_STATE)
+        finally:
+            self._loading = False
+
+    def _schedule_load(self) -> None:
+        """同步入口不能 await：排一次性 timer 做非同步載入（已在載入就跳過）。"""
+        if self._loading:
             return
-        except CoreError as exc:
-            self.state, self._load_error = dict(EMPTY_STATE), exc.message
+        self._loading = True
+        ui.timer(0.01, self._load_and_paint, once=True)
+
+    async def _load_and_paint(self) -> None:
+        """timer 回呼：載入完成後重畫；頁面已釋放就安靜收手。"""
+        await self._load()
+        if not widgets.ui_alive():
             return
-        self.state = state if isinstance(state, dict) else dict(EMPTY_STATE)
+        self._repaint()
 
     def _repaint(self) -> None:
         dialog_alive = self._dialog_host is not None and not getattr(
@@ -135,6 +156,9 @@ class StyleEditor:
     def _paint_content(self) -> None:
         if not self.session.paths():
             widgets.empty("尚未選擇存檔", "先到「① 存檔」建立或載入一份")
+            return
+        if self._loading:
+            ui.label("讀取樣式狀態……").classes("text-xs wb-muted")
             return
         if self._load_error:
             ui.label(f"讀不到樣式狀態：{self._load_error}").classes("text-xs text-red-300")
@@ -245,7 +269,7 @@ class StyleEditor:
             self._show_errors([result["error"]])
             return
         status.forget(self.session)
-        self.refresh()
+        await self.refresh()
         await self._changed()
         widgets.notify_safe("樣式已保存；已生成的成績板需要重畫", type="positive")
 
@@ -265,7 +289,7 @@ class StyleEditor:
             self._show_errors([str(payload.get("message") or "轉為可編輯失敗")])
             return
         status.forget(self.session)
-        self.refresh()
+        await self.refresh()
         await self._changed()
         widgets.notify_safe("已轉為可編輯樣式", type="positive")
 
@@ -304,20 +328,14 @@ class StyleEditor:
         if not result["ok"]:
             return result["error"] or "清除失敗"
         status.forget(self.session)
-        self.refresh()
+        await self.refresh()
         await self._changed()
         widgets.notify_safe("樣式配置已清除", type="positive")
         return True
 
-    async def _on_preview(self) -> None:
-        paths = self.session.paths()
-        if not paths:
+    def _on_preview(self) -> None:
+        if not self.session.paths():
             ui.notify("尚未選擇存檔", type="warning")
-            return
-        result = await widgets.run_task(self.session, "生成樣式預覽",
-                                        style_ops.render_style_preview_png, dict(paths))
-        if not result["ok"]:
-            self._set_preview_error(str(result["error"]))
             return
         self._set_preview_error("")
         self._show_preview_image()

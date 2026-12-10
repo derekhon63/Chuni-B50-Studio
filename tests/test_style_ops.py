@@ -15,6 +15,9 @@
 - `enable_custom_style`：解鎖後 `is_custom=True` 且 `themes` 有 `custom_` 前綴、
   已是自訂時不重寫檔案、模板檔不存在時回 `ok=False` 而不是丟錯。
 - `clear_custom_style`：刪檔（`.bak` 保留）、重複清除不算錯、`DATA_ROOT` 外的路徑被擋。
+- 相對路徑：`paths.data_root()` 與 cwd 不同時，相對 `save_paths` 仍錨在資料根
+  （state／preview／clear 都不讀寫 cwd）；含 `..` 越界與等於資料根一律
+  `path_outside_data_root`；preview 不讀 cwd 的同名誘餌檔。
 - `render_style_preview_png`：回 PNG bytes、臨時目錄已清、不落檔到存檔目錄、
   缺成績資料是 `NotReady`、缺樣式檔是 `customization_missing`、
   沒有產物／渲染失敗一律 `preview_failed`。
@@ -97,6 +100,41 @@ class _SaveFixture(unittest.TestCase):
         patcher = mock.patch.object(paths, "DATA_ROOT", self.tmp)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def relative_paths(self) -> dict:
+        """把存檔路徑轉成相對 tmp 的形狀，模擬存檔內的相對路徑語義。"""
+        return {key: (os.path.relpath(value, self.tmp) if isinstance(value, str) else value)
+                for key, value in self.paths.items()}
+
+    def enter_decoy_cwd(self) -> str:
+        """切到臨時誘餌 cwd；測試真的寫到 cwd 時只會髒這裡，不會髒 repo。"""
+        decoy = tempfile.mkdtemp(prefix="chugen_cwd_decoy_")
+        self.addCleanup(shutil.rmtree, decoy, ignore_errors=True)
+        previous = os.getcwd()
+        os.chdir(decoy)
+        self.addCleanup(os.chdir, previous)
+        return decoy
+
+    @staticmethod
+    def tree(root: str) -> list:
+        """目錄底下所有檔案的相對路徑（用來檢查 cwd 有沒有被偷寫）。"""
+        found = []
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for name in filenames:
+                found.append(os.path.relpath(os.path.join(dirpath, name), root))
+        return sorted(found)
+
+
+class DataRootPathTest(_SaveFixture):
+    """資料根必須是解析出來的值，不能是行程的 cwd。"""
+
+    def test_chugen_data_root_env_is_not_the_cwd(self):
+        with mock.patch.dict(os.environ, {"CHUGEN_DATA_ROOT": self.tmp}):
+            with mock.patch.object(paths, "DATA_ROOT", self.tmp):
+                root = os.path.normcase(os.path.abspath(paths.data_root()))
+                cwd = os.path.normcase(os.path.abspath(os.getcwd()))
+        self.assertEqual(root, os.path.normcase(os.path.abspath(self.tmp)))
+        self.assertNotEqual(root, cwd, "資料根不可以等於行程 cwd，否則相對路徑會讀錯")
 
 
 # --------------------------------------------------------------------- 欄位推導
@@ -223,6 +261,12 @@ class StyleEditorStateTest(_SaveFixture):
         with self.assertRaises(CoreError) as ctx:
             style_ops.get_style_editor_state({})
         self.assertEqual(ctx.exception.code, "save_paths_invalid")
+
+    def test_relative_save_paths_anchor_to_data_root(self):
+        state = style_ops.get_style_editor_state(self.relative_paths())
+        self.assertTrue(state["exists"], "相對路徑要能讀到資料根下的樣式檔")
+        self.assertEqual(state["theme_name"], "default")
+        self.assertIn("position.image.score.0", _fields(state))
 
 
 # --------------------------------------------------------------------- 寫參數
@@ -428,6 +472,41 @@ class ClearCustomStyleTest(_SaveFixture):
             style_ops.clear_custom_style({})
         self.assertEqual(ctx.exception.code, "save_paths_invalid")
 
+    def test_relative_clear_removes_the_data_root_file(self):
+        decoy = self.enter_decoy_cwd()
+        relative = self.relative_paths()
+        decoy_style = os.path.join(decoy, relative["custom_style"])
+        _write_raw(decoy_style, "cwd 的同名誘餌檔")
+        before = self.tree(decoy)
+        result = style_ops.clear_custom_style(relative)
+        self.assertTrue(result["removed"])
+        self.assertEqual(result["path"], os.path.realpath(self.style_path))
+        self.assertFalse(os.path.exists(self.style_path), "要刪的是資料根下的相對檔")
+        self.assertTrue(os.path.exists(decoy_style), "cwd 的同名誘餌不准被當成目標")
+        self.assertEqual(self.tree(decoy), before, "clear 不准在 cwd 留下 manifest 或其他檔")
+
+    def test_relative_path_with_parent_escape_is_rejected(self):
+        outside_dir = tempfile.mkdtemp(prefix="chugen_outside_")
+        self.addCleanup(shutil.rmtree, outside_dir, ignore_errors=True)
+        outside_style = os.path.join(outside_dir, "customization.json")
+        _write_json(outside_style, _theme_json("default"))
+        relative = self.relative_paths()
+        relative["custom_style"] = os.path.relpath(outside_style, self.tmp)
+        self.assertTrue(relative["custom_style"].startswith(".."),
+                        "測試前提：要造出含 .. 的相對路徑")
+        with self.assertRaises(CoreError) as ctx:
+            style_ops.clear_custom_style(relative)
+        self.assertEqual(ctx.exception.code, "path_outside_data_root")
+        self.assertTrue(os.path.exists(outside_style), "越界路徑的檔一個都不能刪")
+
+    def test_data_root_itself_is_rejected(self):
+        relative = self.relative_paths()
+        relative["custom_style"] = "."
+        with self.assertRaises(CoreError) as ctx:
+            style_ops.clear_custom_style(relative)
+        self.assertEqual(ctx.exception.code, "path_outside_data_root")
+        self.assertTrue(os.path.exists(self.style_path), "拒絕根目錄時不能誤刪樣式檔")
+
 
 # --------------------------------------------------------------------- 預覽
 
@@ -476,6 +555,20 @@ class PreviewPngTest(_SaveFixture):
         # 傳給渲染器的樣式就是存檔裡那一份，成績是第一筆
         self.assertEqual(seen["style"]["themes"], "default")
         self.assertEqual(seen["record"]["clip_id"], "Best_1")
+
+    def test_relative_paths_anchor_to_data_root_and_ignore_cwd(self):
+        decoy = self.enter_decoy_cwd()
+        relative = self.relative_paths()
+        # cwd 的同名誘餌是空清單：唸到它就會變 NotReady，唸到資料根才有 PNG
+        _write_json(os.path.join(decoy, relative["data_file"]), [])
+        before = self.tree(decoy)
+        seen = {}
+        self._patch_render(self._fake_render(seen))
+        data = style_ops.render_style_preview_png(relative)
+        self.assertEqual(data, PNG_BYTES)
+        self.assertEqual(seen["record"]["clip_id"], "Best_1")
+        self.assertEqual(seen["style"]["themes"], "default")
+        self.assertEqual(self.tree(decoy), before, "預覽不准讀寫 cwd")
 
     def test_temp_dir_is_cleaned_even_when_rendering_fails(self):
         seen = {}

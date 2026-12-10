@@ -12,6 +12,8 @@
   片段接在後方、片頭片尾保留、備份檔存在、`b50_version` 寫入；版本不存在／新主軌為空
   時正式配置不動。
 - 架構守門：AST 掃 `core/b50_edit_ops.py`，不得 import UI／下載／subprocess 模組。
+- 資料根與 cwd 分離：`CHUGEN_DATA_ROOT != cwd` 時，四個入口的相對 save_paths 都錨在
+  資料根，cwd 同名誘餌檔不被讀寫。
 """
 from __future__ import annotations
 
@@ -450,6 +452,135 @@ class SwitchVersionTest(unittest.TestCase):
         self._switch("v1")
         self.assertEqual(_file_bytes(snapshot), snapshot_before)
         self.assertEqual(_file_bytes(self.paths["data_file"]), data_before)
+
+
+# ----------------------------------------------- 5. 資料根與 cwd 分離（P2 回歸）
+
+class DataRootRelativePathsTest(unittest.TestCase):
+    """`CHUGEN_DATA_ROOT != cwd` 時，四個入口的相對 save_paths 都要錨在資料根。
+
+    存檔路徑用 `os.path.relpath` 轉成存檔格式的相對路徑；cwd 另外搬到一個誘餌目錄，
+    裡面放同名檔案——只要有一處偷看 cwd（舊版靠 chdir），斷言就會抓到。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.data_root = os.path.abspath(self.tmp.name)
+
+        # 誘餌 cwd：搬離工作區，避免污染 repo，也讓「相對路徑錨在 cwd」現形
+        self.decoy_tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.decoy_tmp.cleanup)
+        previous = os.getcwd()
+        os.chdir(self.decoy_tmp.name)
+        self.addCleanup(os.chdir, previous)
+
+        patch_env = mock.patch.dict(os.environ, {"CHUGEN_DATA_ROOT": self.data_root})
+        patch_env.start()
+        self.addCleanup(patch_env.stop)
+        patch_root = mock.patch.object(paths, "DATA_ROOT", self.data_root)
+        patch_root.start()
+        self.addCleanup(patch_root.stop)
+
+        absolute = paths.get_data_paths(
+            "player", "20250101_120000", root=os.path.join(self.data_root, "b30_datas"))
+        self.absolute_paths = absolute
+        self.save_paths = {key: os.path.relpath(value, self.data_root)
+                           for key, value in absolute.items()}
+        self.save_dir = os.path.dirname(absolute["data_file"])
+        self.data_file = absolute["data_file"]
+        self.video_config = absolute["video_config"]
+        os.makedirs(self.save_dir, exist_ok=True)
+
+    def _decoy(self, key: str) -> str:
+        """cwd 下與相對 save_paths 同名同形的誘餌檔。"""
+        return os.path.join(self.decoy_tmp.name, self.save_paths[key])
+
+    def _write_decoy(self, key: str, data) -> None:
+        _write_json(self._decoy(key), data)
+
+    def test_data_root_is_not_cwd(self):
+        self.assertEqual(paths.data_root(), self.data_root)
+        self.assertNotEqual(paths.data_root(), os.getcwd())
+
+    def test_load_b50_records_reads_from_data_root(self):
+        records = [_record("Best_1", 1)]
+        _write_json(self.data_file, records)
+        self._write_decoy("data_file", [_record("Decoy_1", 2)])
+        decoy = self._decoy("data_file")
+
+        self.assertEqual(b50_edit_ops.load_b50_records(self.save_paths), records)
+        self.assertEqual(_read_json(decoy), [_record("Decoy_1", 2)], "cwd 誘餌檔不准被讀")
+
+    def test_load_b50_records_error_shows_resolved_path(self):
+        with self.assertRaises(CoreError) as ctx:
+            b50_edit_ops.load_b50_records(self.save_paths)
+        self.assertEqual(ctx.exception.code, "b50_missing")
+        self.assertIn(self.data_file, ctx.exception.message)  # 顯示解析後的絕對路徑
+
+    def test_update_b50_record_writes_under_data_root_only(self):
+        _write_json(self.data_file, [_record("Best_1", 1)])
+        self._write_decoy("data_file", [_record("Decoy_1", 2)])
+        decoy = self._decoy("data_file")
+        before = _file_bytes(decoy)
+
+        patcher = mock.patch.object(b50_edit_ops.version_picker, "load_song_indexes",
+                                    side_effect=lambda: _song_indexes())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        result = b50_edit_ops.update_b50_record(self.save_paths, 0, {"score": 1_000_000})
+        self.assertEqual(result["record"]["score"], 1_000_000)
+        self.assertEqual(_read_json(self.data_file)[0]["score"], 1_000_000)
+        self.assertEqual(_file_bytes(decoy), before, "cwd 同名誘餌檔不准被寫")
+
+    def test_list_versions_with_active_reads_save_dir_under_data_root(self):
+        _write_json(self.data_file, [_record("Best_1", 1)])
+        _write_json(os.path.join(self.save_dir, "b30_config_v1.json"),
+                    [_record("Best_1", 1)])
+        _write_json(self.video_config,
+                    {"intro": [], "main": [], "ending": [], "b50_version": "v1"})
+        # 誘餌：cwd 同名 video_config 指向 decoy，且 cwd 沒有 v1 快照
+        self._write_decoy("video_config",
+                          {"intro": [], "main": [], "ending": [],
+                           "b50_version": "decoy"})
+
+        state = b50_edit_ops.list_versions_with_active(self.save_paths)
+        self.assertEqual([item["version"] for item in state["versions"]],
+                         ["current", "v1"])
+        self.assertEqual(state["active_version"], "v1")
+        self.assertEqual(os.path.dirname(state["versions"][0]["path"]), self.save_dir)
+
+    def test_switch_b50_version_backs_up_and_writes_under_data_root(self):
+        _write_json(self.data_file, [_record("Best_1", 1), _record("New_1", 2, 2)])
+        _write_json(os.path.join(self.save_dir, "b30_config_v1.json"),
+                    [_record("Best_1", 1)])
+        old_config = {
+            "intro": [_oped("intro", 5, "片頭文字")],
+            "ending": [_oped("ending", 7, "片尾文字")],
+            "main": [_main_clip("Best_1", 1, 3, text="舊評論", duration=12, start=4)],
+        }
+        _write_json(self.video_config, old_config)
+        self._write_decoy("video_config", old_config)
+        decoy = self._decoy("video_config")
+        decoy_before = _file_bytes(decoy)
+        cwd_before = sorted(os.listdir(self.decoy_tmp.name))
+
+        result = b50_edit_ops.switch_b50_version(self.save_paths, "v1")
+
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["b50_version"], "v1")
+        self.assertEqual(result["carried"], 1)
+        saved = _read_json(self.video_config)
+        self.assertEqual(saved["b50_version"], "v1")
+        self.assertEqual(saved["intro"][0]["text"], "片頭文字")
+        # 備份落在資料根的存檔目錄（不是 cwd）
+        self.assertTrue(os.path.isabs(result["backup"]))
+        self.assertEqual(os.path.dirname(result["backup"]), self.save_dir)
+        self.assertTrue(os.path.isfile(result["backup"]))
+        # cwd 完全沒被寫（含備份檔、save_manifest.json）
+        self.assertEqual(_file_bytes(decoy), decoy_before)
+        self.assertEqual(sorted(os.listdir(self.decoy_tmp.name)), cwd_before)
 
 
 # --------------------------------------------------------------------- 架構守門

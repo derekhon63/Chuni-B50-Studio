@@ -494,6 +494,27 @@ def _check_value(field: dict, value):
     raise _value_error(key, f"不支援的欄位型別（{kind!r}）", value)
 
 
+# 存檔 dict 裡的路徑鍵：相對值一律錨在資料根，不能跟著行程的 cwd 走
+# （`get_data_paths` 產生的就是這種路徑；直接拿相對值開檔會讀錯存檔）。
+_SAVE_PATH_KEYS = (
+    "raw_file", "data_file", "meta_file", "config_yt", "config_bi",
+    "custom_style", "video_config", "old_video_config",
+    "exported_b30_search_config", "image_dir", "output_video_dir",
+)
+
+
+def _resolved_save_paths(save_paths):
+    """把存檔路徑 dict 的相對值解析成資料根下的絕對路徑；非 dict 原樣回。"""
+    if not isinstance(save_paths, dict):
+        return save_paths
+    resolved = dict(save_paths)
+    for key in _SAVE_PATH_KEYS:
+        value = resolved.get(key)
+        if isinstance(value, str) and value:
+            resolved[key] = paths.resolve_data_path(value)
+    return resolved
+
+
 # --------------------------------------------------------------------- 1. 讀目前狀態
 
 
@@ -514,6 +535,9 @@ def get_style_editor_state(save_paths) -> dict:
     - 欄位值一律取自**目前存檔**（缺了才退回模板值），且全部 JSON 可序列化。
     - `position.video` 不在欄位裡（唯讀，改了渲染器也不理）。
     """
+    # 存檔路徑可能是相對的（例如 `b30_datas/...`）：先錨到資料根再讀，
+    # 否則 cwd 一換就讀到別份存檔或直接缺檔。
+    save_paths = _resolved_save_paths(save_paths)
     try:
         customization = settings_ops.read_customization(save_paths)
     except CoreError as exc:
@@ -649,11 +673,15 @@ def update_style_params(save_paths, patch: dict) -> dict:
 
 
 def _within_data_root(absolute_path: str) -> bool:
-    """路徑是否真的在 `core.paths.DATA_ROOT` 之內（realpath＋commonpath，不用字串前綴）。"""
+    """路徑是否真的在 `paths.data_root()` 之內（normcase＋abspath 後比 commonpath）。
+
+    不用字串前綴（`...\\data_root2` 會被誤判），也不把資料根本身算成「之內」：
+    呼叫端要刪的是根以下的單一存檔檔，不是整個資料根。
+    """
     try:
-        root = os.path.realpath(paths.DATA_ROOT)
-        target = os.path.realpath(absolute_path)
-        return os.path.commonpath([root, target]) == root
+        root = os.path.normcase(os.path.abspath(paths.data_root()))
+        target = os.path.normcase(os.path.abspath(absolute_path))
+        return os.path.commonpath([root, target]) == root and target != root
     except (OSError, ValueError):
         # Windows 跨磁碟會 ValueError；那種路徑一定不在資料根裡
         return False
@@ -663,17 +691,22 @@ def clear_custom_style(save_paths) -> dict:
     """刪掉存檔的 `customization.json`（＝回到「還沒套模板」的狀態）。
 
     **只刪這一個檔**：`customization.json.bak` 與其他存檔檔一律不動。
-    先驗證絕對路徑在 `core.paths.DATA_ROOT` 之內（realpath＋commonpath），否則
-    `CoreError("path_outside_data_root")`；檔案不存在視為已清除（`removed=False`）。
-    回傳 `{"ok": True, "removed": bool, "path": "<絕對路徑>"}`；成功刪除後同步 manifest。
+    `save_paths["custom_style"]` 先經 `paths.resolve_data_path()` 錨到資料根，再驗證
+    解析後的路徑真的在 `paths.data_root()` 之內（normcase＋abspath＋commonpath）；
+    越界或等於資料根都 `CoreError("path_outside_data_root")`。
+    檔案不存在視為已清除（`removed=False`）。
+    回傳 `{"ok": True, "removed": bool, "path": "<解析後的絕對路徑>"}`；成功刪除後同步 manifest。
     """
     if not isinstance(save_paths, dict) or not save_paths.get("custom_style"):
         raise CoreError("save_paths_invalid", "存檔路徑不完整（缺 customization.json 路徑）")
     raw = str(save_paths["custom_style"])
-    absolute = os.path.realpath(raw if os.path.isabs(raw) else os.path.abspath(raw))
-    if not _within_data_root(absolute):
+    resolved = paths.resolve_data_path(raw)
+    if not _within_data_root(resolved):
         raise CoreError("path_outside_data_root",
-                        f"拒絕刪除資料根（DATA_ROOT）以外的檔案：{absolute}")
+                        f"拒絕刪除資料根（DATA_ROOT）以外的檔案：{resolved}")
+    absolute = os.path.realpath(resolved)
+    # manifest 同步也要用解析後的路徑，否則相對 save_paths 會把 manifest 寫進 cwd
+    save_paths = _resolved_save_paths(save_paths)
 
     removed = False
     if os.path.isfile(absolute):
@@ -703,7 +736,9 @@ def render_style_preview_png(save_paths) -> bytes:
     """
     if not isinstance(save_paths, dict) or not save_paths.get("data_file"):
         raise CoreError("save_paths_invalid", "存檔路徑不完整（缺 b30_config.json 路徑）")
-    data_file = str(save_paths["data_file"])
+    save_paths = _resolved_save_paths(save_paths)
+    # 相對的 data_file 一律錨在資料根；直接開檔會讀到 cwd 下的同名檔
+    data_file = paths.resolve_data_path(str(save_paths["data_file"]))
     if not os.path.isfile(data_file):
         raise NotReady("這份存檔還沒有成績資料（b30_config.json）",
                        "先在 ① 資料 完成成績上傳與配置，再回來看樣式預覽")

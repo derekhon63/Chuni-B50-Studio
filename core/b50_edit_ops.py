@@ -89,10 +89,24 @@ def _require_paths(save_paths, *keys: str) -> None:
 
 
 def _absolute(path: str) -> str:
-    """回傳給畫面顯示用的絕對路徑；相對路徑按存檔格式錨在 DATA_ROOT 下，不看 cwd。"""
+    """回傳絕對路徑（畫面顯示與檔案 I/O 共用）。
+
+    存檔裡的 `b30_datas\\...`／`videos\\downloads\\...` 都是相對路徑，一律按存檔格式
+    錨在 `paths.resolve_data_path` 解析出的資料根下，**不看 cwd**。
+    """
     if not path:
         return ""
     return os.path.abspath(paths.resolve_data_path(path))
+
+
+def _resolved_save_paths(save_paths) -> dict:
+    """整份存檔路徑都錨到資料根的副本（給 manifest 這類衍生檔用，不會寫到 cwd）。"""
+    if not isinstance(save_paths, dict):
+        return save_paths
+    resolved = {}
+    for key, value in save_paths.items():
+        resolved[key] = _absolute(value) if isinstance(value, str) else value
+    return resolved
 
 
 def _refresh_manifest(save_paths) -> None:
@@ -102,7 +116,7 @@ def _refresh_manifest(save_paths) -> None:
     編輯回報成失敗；否則使用者會重做一次，反而多寫一次檔。
     """
     try:
-        save_state.refresh_manifest(save_paths)
+        save_state.refresh_manifest(_resolved_save_paths(save_paths))
     except Exception as exc:  # noqa: BLE001 - 狀態檔是衍生資料，不該蓋掉已完成的寫入
         print(f"[B50EditOps] 存檔狀態刷新失敗（成績/剪輯配置已寫回）：{exc}")
 
@@ -145,7 +159,7 @@ def load_b50_records(save_paths) -> list[dict]:
     `None` 值等原樣留著，要改哪一筆由 `update_b50_record` 負責轉成新格式。
     """
     _require_paths(save_paths, "data_file")
-    data_file = str(save_paths["data_file"])
+    data_file = _absolute(str(save_paths["data_file"]))
     if not os.path.isfile(data_file):
         raise CoreError(
             "b50_missing",
@@ -359,7 +373,7 @@ def update_b50_record(save_paths, index: int, patch: dict) -> dict:
         detail = "；".join(errors[:6]) + ("…" if len(errors) > 6 else "")
         raise CoreError("b30_invalid", f"改完之後成績資料不合法，已取消寫入：{detail}")
 
-    data_file = str(save_paths["data_file"])
+    data_file = _absolute(str(save_paths["data_file"]))
     try:
         paths.save_config(data_file, records)
     except OSError as exc:
@@ -388,7 +402,7 @@ def list_versions_with_active(save_paths) -> dict:
     （「還沒切換過」是正常狀態，不該讓版本卡整張炸掉）。
     """
     _require_paths(save_paths, "video_config")
-    config_path = str(save_paths["video_config"])
+    config_path = _absolute(str(save_paths["video_config"]))
     save_dir = os.path.dirname(config_path)
     versions = card_library.list_b50_versions(save_dir) if save_dir else []
 
@@ -412,6 +426,7 @@ def _backup_video_config(config_path: str) -> str:
     `shutil.copy2` 保留 mtime；同一秒連切兩次時加序號，**不覆蓋**既有備份（備份的第一原則
     是「不要把上一份備份弄掉」）。
     """
+    config_path = _absolute(config_path)
     if not config_path or not os.path.isfile(config_path):
         return ""
     save_dir = os.path.dirname(config_path) or "."
@@ -432,6 +447,7 @@ def _backup_video_config(config_path: str) -> str:
 
 def _load_existing_config(config_path: str) -> dict:
     """讀目前的剪輯配置；沒有檔回空 dict，壞檔照 `CoreError` 往上丟（不靜默丟掉片頭片尾）。"""
+    config_path = _absolute(config_path)
     if not config_path or not os.path.isfile(config_path):
         return {}
     return dict(timeline_ops.load_video_config(config_path))
@@ -559,7 +575,7 @@ def switch_b50_version(save_paths, target_version: str) -> dict:
     `main_count + extras`。
     """
     _require_paths(save_paths, "video_config", "data_file", "image_dir")
-    config_path = str(save_paths["video_config"])
+    config_path = _absolute(str(save_paths["video_config"]))
     save_dir = os.path.dirname(config_path)
     version = str(target_version or "").strip()
     if not version:
