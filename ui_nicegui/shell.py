@@ -153,7 +153,8 @@ def _goto_save() -> None:
 
 # ---------------------------------------------------------------- 左側流程列
 def _rail(session, active: str) -> None:
-    with ui.left_drawer(fixed=True, bordered=True).style(
+    with ui.left_drawer(fixed=True, bordered=True).props(
+            ":breakpoint=768").style(
             "background:#0d1016;border-right:1px solid #232b37;width:206px"):
         with ui.column().classes("w-full gap-0 p-2"):
             ui.label("流程").classes("wb-rail-title")
