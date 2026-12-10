@@ -19,8 +19,8 @@ import os
 
 from nicegui import ui
 
-from core import clip_edit_ops, paths
-from ui_nicegui import status, widgets
+from core import clip_edit_ops, danger_ops, paths
+from ui_nicegui import confirm_dialog, status, widgets
 from ui_nicegui.pages import edit_panels
 
 QUICK_DURATIONS = (8, 10, 12, 15)
@@ -76,11 +76,13 @@ def monitor_card(session, state: dict, refresh) -> dict:
     銷毀 `<video>`。
     """
     handles: dict = {}
+    # 確認彈窗在頁面級建一次（不在 refreshable 內），換段只 `.open()` 不重建 DOM。
+    dialog = confirm_dialog.create()
     with widgets.card(padding="px-3 py-2"):
 
         @ui.refreshable
         def header() -> None:
-            _header_row(session, state, refresh)
+            _header_row(session, state, refresh, dialog)
 
         header()
 
@@ -114,7 +116,7 @@ def _stage_once(session, state: dict) -> None:
 
 
 # ---------------------------------------------------------------- 標題列（可刷新）
-def _header_row(session, state: dict, refresh) -> None:
+def _header_row(session, state: dict, refresh, dialog) -> None:
     item, clip_id = edit_panels.current_item(session, state)
     if item is None:
         ui.label("當前軌道為空，請在下方時間軸添加片段。").classes("text-xs wb-muted")
@@ -133,7 +135,7 @@ def _header_row(session, state: dict, refresh) -> None:
             await edit_panels.refresh_selection(session, state, refresh)
 
         pick.on_value_change(on_jump)
-        _ellipsis(session, state, item, clip_id, refresh)
+        _ellipsis(session, state, item, clip_id, refresh, dialog)
 
 
 def _jump_options(session, state: dict) -> dict:
@@ -143,7 +145,7 @@ def _jump_options(session, state: dict) -> dict:
             for index, item in enumerate(items[:200])}
 
 
-def _ellipsis(session, state: dict, item: dict, clip_id: str, refresh) -> None:
+def _ellipsis(session, state: dict, item: dict, clip_id: str, refresh, dialog) -> None:
     with ui.button("⋯").props("dense flat no-caps").classes("w-9 shrink-0"):
         with ui.menu():
             ui.label("快速設定本段時長").classes("text-[11px] wb-muted px-2")
@@ -154,7 +156,54 @@ def _ellipsis(session, state: dict, item: dict, clip_id: str, refresh) -> None:
             ui.separator()
             ui.button("打開影片目錄", on_click=_open_video_dir(item)).props(
                 "dense flat no-caps align=left w-full")
-            widgets.todo_placeholder("刪除本地視頻", "core 沒有刪除素材檔的入口")
+            has_video = bool(item.get("video_exists"))
+            ui.button("刪除本地視頻", on_click=_delete_video_picker(
+                session, state, item, clip_id, refresh, dialog)).props(
+                "dense flat no-caps align=left w-full color=negative"
+                + ("" if has_video else " disable"))
+            if not has_video:
+                ui.label("這一段沒有指定影片來源").classes(
+                    "text-[11px] wb-muted px-2 whitespace-normal break-words")
+
+
+def _delete_video_picker(session, state: dict, item: dict, clip_id: str, refresh,
+                         dialog):
+    """開確認彈窗；確認後刪單檔（core 判存在性／白名單，UI 不碰檔案）。"""
+    section = str(state.get("section") or "main")
+
+    async def on_confirm():
+        paths_ = dict(session.paths() or {})
+        if not paths_:
+            return "尚未選擇存檔"
+        result = await widgets.run_task(
+            session, "刪除本地視頻", danger_ops.delete_clip_video,
+            paths_, section, clip_id)
+        if not result["ok"]:
+            return result["error"] or False
+        outcome = result["result"] or {}
+        if not outcome.get("ok"):
+            return str(outcome.get("error") or "刪除失敗")
+        session.log(f"刪除本地視頻：{outcome.get('path') or clip_id}", "ok")
+        widgets.notify_safe("已刪除本地視頻檔", type="positive")
+        status.forget(session)
+        await edit_panels.refresh_selection(session, state, refresh)
+        if widgets.ui_alive():
+            ui.run_javascript(
+                "window.chugenLoadPlayer && window.chugenLoadPlayer(%s, %d);"
+                % (json.dumps(state["section"]), int(state["idx"])))
+        return True
+
+    def on_delete() -> None:
+        raw = str(item.get("_video") or "")
+        name = raw.replace("\\", "/").rsplit("/", 1)[-1] or clip_id or "（未指定）"
+        dialog.open(
+            title="刪除本地視頻？",
+            body=(f"目標檔名：{name}\n"
+                  "只刪這一個影片檔（不會改剪輯設定）；刪掉後這一段會變成"
+                  "「沒有指定影片來源」，不可撤銷。"),
+            on_confirm=on_confirm)
+
+    return on_delete
 
 
 def _quick_duration(session, state: dict, clip_id: str, duration: int, refresh):
@@ -186,12 +235,14 @@ def _source_block(session, item: dict) -> None:
     raw = str(item.get("_video") or "")
     target = paths.resolve_data_path(raw) if raw else ""
     url = session.media_url(target) if target else ""
-    if url:
+    # 存在性由 core `list_clips` 的 `video_exists` 回報（UI 不准自己 os.path.exists）；
+    # 檔案被刪／指向不存在時不再掛一個空黑框，直接顯示原因。
+    if item.get("video_exists") and url:
         ui.html(f'<video controls preload="metadata" style="width:100%;background:#000;'
                 f'border-radius:8px" src="{url}"></video>')
         ui.label(os.path.basename(target)).classes("text-[11px] wb-muted")
     else:
-        ui.label("這一段沒有指定影片來源（回 ② 準備換源）。").classes("text-xs wb-muted")
+        ui.label("這一段沒有指定影片來源（回 ② 準備頁換源）。").classes("text-xs wb-muted")
 
 
 __all__ = ["PLAYER_STAGE_HTML", "QUICK_DURATIONS", "monitor_card"]

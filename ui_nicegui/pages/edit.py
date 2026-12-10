@@ -203,7 +203,9 @@ def register(session) -> None:
     async def edit_page():
         with shell.frame("③ 剪輯", session=session, active="/edit"):
             state = {"section": "main", "idx": 0, "text_seg": 0, "clips": [],
-                     "clips_key": None, "mounted": False}
+                     "clips_key": None, "mounted": False,
+                     # 素材庫（T11～T14）的頁面級狀態：插入類型與 T13 背景下載任務。
+                     "insert_kind": "b30_song", "insert_bg": None}
             _install_assets()
             targets: list = []
 
@@ -236,7 +238,7 @@ def register(session) -> None:
                 targets.extend((top_panels, monitor["header"], monitor["source"],
                                 inspector_panel))
                 edit_panels.timeline_card(session, state)
-                edit_panels.advanced_card(session)
+                edit_panels.advanced_card(session, state, refresh)
                 _mount_timeline(session, state)
                 ui.timer(0.6, _poll(session, state, targets))
 

@@ -50,6 +50,26 @@ def load_cards(save_dir: str) -> list:
     return data if isinstance(data, list) else []
 
 
+def list_cards(save_paths) -> list:
+    """由存檔路徑組（`core.paths.get_data_paths` 的回傳）取出小卡庫清單。
+
+    目錄推導只認存檔內既有的路徑鍵（meta_file → video_config → data_file），與
+    `core.save_state.save_dir_of` 同一口徑；UI／cli 不必自己 dirname 再拼。
+    檔案不存在或內容壞掉時 `load_cards` 已回空清單／拋出真錯誤，這裡不加猜測。
+    """
+    save_dir = ""
+    if not isinstance(save_paths, dict):
+        return []
+    for key in ("meta_file", "video_config", "data_file"):
+        value = str((save_paths or {}).get(key) or "").strip()
+        if value:
+            save_dir = os.path.dirname(value)
+            break
+    if not save_dir:
+        return []
+    return load_cards(save_dir)
+
+
 def save_cards(save_dir: str, cards: list) -> None:
     os.makedirs(save_dir, exist_ok=True)
     save_config(cards_path(save_dir), {"schema": 1, "cards": cards})

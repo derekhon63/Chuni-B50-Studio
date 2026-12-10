@@ -14,8 +14,8 @@
   視頻流）。底部時間軸 DOM 在 `edit.py` 的 `panels` refreshable 之外，這裡不呼叫
   `panels.refresh()`；只有拆段／刪段真的改了「段」結構時，才用傳進來的 `refresh` 走一次，
   讓時間軸與狀態條跟上。
-- 仍是 TODO 的（樣式 tab 已於 T2-2 接通，見 `edit_style_panel`；素材庫底部的存檔曲目／
-  過渡／B30 模版／舊卡）原樣留佔位。
+- 素材庫 tab 已接通（T11～T14）：貼圖圖層在 `edit_overlay_panel`；存檔曲目／過渡影片／
+  B30 模版卡／舊卡由 `edit_insert_panel` 派發、表單在 `edit_insert_forms`。
 """
 from __future__ import annotations
 
@@ -29,22 +29,34 @@ from ui_nicegui.pages import edit_rte_panel
 
 # ---------------------------------------------------------------- 檢查器外框
 def inspector_card(session, state: dict, item: dict | None, clip_id: str, refresh) -> None:
-    """右檢查器：三個 tab 留在原位；只有「评论 & 贴图」「素材库」的貼圖部分接通。"""
+    """右檢查器：三個 tab 留在原位；文案／分段／評論圖、樣式、素材庫（貼圖＋新增片段）都接通。"""
     with widgets.card(padding="px-3 py-2"):
         if item is None or not clip_id:
-            ui.label("請先選定或添加片段。").classes("text-xs wb-muted")
-            return
+            # 主軌 0 段也要留「素材库」：否則第一段永遠插不進來（T11～T14 的死路）。
+            ui.label("主軌目前沒有選中片段；可在「素材库」插入第一段。").classes(
+                "text-xs wb-muted")
         with ui.tabs().classes("w-full") as tabs:
             tab_comment = ui.tab("评论 & 贴图")
             tab_style = ui.tab("样式")
             tab_media = ui.tab("素材库")
         with ui.tab_panels(tabs, value=tab_comment).classes("w-full"):
             with ui.tab_panel(tab_comment):
-                _comment_tab(session, state, clip_id, refresh)
+                if item is None or not clip_id:
+                    _no_clip_hint("文案／分段／評論圖")
+                else:
+                    _comment_tab(session, state, clip_id, refresh)
             with ui.tab_panel(tab_style):
-                _style_tab(session, state)
+                if item is None or not clip_id:
+                    _no_clip_hint("樣式")
+                else:
+                    _style_tab(session, state)
             with ui.tab_panel(tab_media):
-                _media_tab(session, state, clip_id)
+                _media_tab(session, state, clip_id, refresh)
+
+
+def _no_clip_hint(what: str) -> None:
+    """未選中片段時的非破壞性提示（不建表單、不讀檔）。"""
+    ui.label(f"{what}要先在主軌選定或新增一段片段。").classes("text-xs wb-muted")
 
 
 # ---------------------------------------------------------------- 文案／分段
@@ -209,10 +221,10 @@ def _style_tab(session, state: dict) -> None:
     edit_style_panel.style_tab(session, state)
 
 
-def _media_tab(session, state: dict, clip_id: str) -> None:
-    """貼圖清單在 `edit_overlay_panel`（這裡只留入口，避免兩支都逼近 350 行）。"""
+def _media_tab(session, state: dict, clip_id: str, refresh) -> None:
+    """貼圖清單在 `edit_overlay_panel`，新增片段表單在 `edit_insert_panel`；這裡只留入口。"""
     from ui_nicegui.pages import edit_overlay_panel
-    edit_overlay_panel.media_tab(session, state, clip_id)
+    edit_overlay_panel.media_tab(session, state, clip_id, refresh)
 
 
 # ---------------------------------------------------------------- 共用（貼圖面板也用）

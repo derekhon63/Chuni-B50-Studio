@@ -2,7 +2,7 @@
 
 流程照舊版（`st_pages/1_Setup_Achivments.py`）而交互照 NiceGUI 重做：
 - 左：存檔清單（玩家／存檔號／區服／查分器／建立時間），點一下就切換，不必再按「加載」；
-      另有「打開資料夾」；「刪除存檔」在 core 沒有入口 → 停用並標 TODO。
+      另有「打開資料夾」與「刪除」（危險色，二次確認後走 `core.danger_ops.delete_save`）。
 - 右：先選區服（國服 CN／國際服 INT／日服 JP／其他），選了才出現對應的取得方式，
       互斥參數不再平鋪成一排下拉框：
         CN    → 面板在 `save_cn_panel`（水魚／落雪 OAuth ＋ 抓取條件 ＋ 建檔）
@@ -20,10 +20,10 @@ from __future__ import annotations
 
 from nicegui import ui
 
-from core import data_utils, page_utils, save_index, save_ops
+from core import danger_ops, data_utils, page_utils, save_index, save_ops
 from core.contracts import CoreError, NotReady
 from core.paths import get_user_version_dir, is_artifact_valid, open_file_explorer
-from ui_nicegui import shell, status, widgets
+from ui_nicegui import confirm_dialog, shell, status, widgets
 from ui_nicegui.pages import save_cn_panel, save_library
 from ui_nicegui.pages.save_cn_panel import DATA_TYPES, SERVERS
 
@@ -49,6 +49,9 @@ def register(session) -> None:
                 left = ui.column().classes("flex-1 gap-2")
                 right = ui.column().classes("flex-1 gap-2")
 
+            # 確認彈窗在頁面級建一次：清單重建時只 `.open()`，不重複建 DOM。
+            delete_dialog = confirm_dialog.create()
+
             @ui.refreshable
             async def save_list() -> None:
                 rows = status.save_rows(session)
@@ -58,7 +61,6 @@ def register(session) -> None:
                             "text-sm font-bold")
                         ui.button("重新整理", on_click=save_list.refresh).props(
                             "dense flat no-caps")
-                        ui.label("刪除存檔：待補").classes("text-[11px] wb-muted")
                     if not rows:
                         widgets.empty(f"{session.username or '這個玩家'} 還沒有存檔",
                                       "用右邊的表單取得第一份")
@@ -69,9 +71,10 @@ def register(session) -> None:
                         return
                     infos = metas["result"] if metas["ok"] else {}
                     for row in rows:
-                        await _save_row(session, row, infos.get(row["text"], {}), save_list)
+                        await _save_row(session, row, infos.get(row["text"], {}),
+                                        save_list, delete_dialog)
 
-            async def _save_row(sess, row: dict, info: dict, refresher) -> None:
+            async def _save_row(sess, row: dict, info: dict, refresher, dialog) -> None:
                 server = SERVERS.get(str(info.get("server") or ""), str(info.get("server") or "—"))
                 created = str(info.get("created") or "").replace("T", " ")[:16] or row["save_id"]
                 with ui.row().classes("w-full items-center gap-2 py-1" +
@@ -93,6 +96,9 @@ def register(session) -> None:
                     ui.button("加載", on_click=on_load).props(
                         "dense " + ("unelevated color=primary" if row["active"] else "outline"))
                     ui.button("資料夾", on_click=on_open).props("dense flat")
+                    ui.button("刪除", on_click=_delete_picker(
+                        sess, row, dialog, refresher)).props(
+                        "dense flat no-caps color=negative")
 
             with left:
                 await save_list()
@@ -165,6 +171,46 @@ def _select(session, username: str, save_id: str) -> None:
     save_index.remember_last_save(username, save_id, root=session.root)
     status.forget(session)
     session.log(f"切換存檔：{username}／{save_id}")
+
+
+def _delete_picker(session, row: dict, dialog, refresher):
+    """回一個具名點擊回呼：開確認彈窗，確認後才真的刪（IO 全走 core）。"""
+    username, save_id = row["username"], row["save_id"]
+
+    async def on_confirm():
+        result = await widgets.run_task(
+            session, f"刪除存檔 {username}／{save_id}", danger_ops.delete_save,
+            username, save_id, root=session.root)
+        if not result["ok"]:
+            return result["error"] or False
+        await _after_delete(session, row, refresher)
+        return True
+
+    def on_delete() -> None:
+        dialog.open(
+            title=f"你要刪除【{username} - {save_id}】？",
+            body="會一併清除該存檔的 Best50 資料、卡片圖與影片，不可撤銷。",
+            confirm_text="確定刪除",
+            on_confirm=on_confirm)
+
+    return on_delete
+
+
+async def _after_delete(session, row: dict, refresher) -> None:
+    """刪檔成功後收尾：刪的是目前存檔才改錨點（最新一份），再重畫清單。"""
+    label = f"{row['username']}／{row['save_id']}"
+    if row["active"]:
+        latest = save_index.latest_entry(root=session.root)
+        if latest:
+            _select(session, latest["username"], latest["save_id"])
+        else:
+            session.select_save("", "")
+            save_index.clear_last_save(root=session.root)
+        status.forget(session)
+    session.log(f"刪除存檔：{label}", "ok")
+    if widgets.ui_alive():
+        await refresher.refresh()
+    widgets.notify_safe(f"已刪除存檔 {label}", type="positive")
 
 
 def _region_picker(view: dict, key: str, refresh) -> None:

@@ -39,6 +39,9 @@ TEMP_GENERATED_DIR = os.path.join(APP_ROOT, "videos", "temp_generated")
 # 舊註解照留：.mp4 命名約定是 `{song_id}-{難度}.mp4`，video_configs.json 存的是
 # `videos\\downloads\\...` 這種相對路徑；收成常數只為消滅「四處各寫一遍」。
 DOWNLOADS_DIR = os.path.join("videos", "downloads")
+# 過渡影片落盤位置（舊版 `videos/transitions`）；與 DOWNLOADS_DIR 同一套相對語義，
+# 呼叫端做檔案 I/O 前要經 `resolve_data_path` 錨到 DATA_ROOT。
+TRANSITIONS_DIR = os.path.join("videos", "transitions")
 ERROR_LOG_DIR = os.path.join("videos", "error_logs")
 
 DEFAULT_SAVE_ROOT = "b30_datas"

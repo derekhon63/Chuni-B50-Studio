@@ -1,16 +1,16 @@
 """③ 剪輯頁的區塊：狀態條、B50 版本、檢查器、時間軸、進階。
 
 排版照舊版 `st_pages/4_Edit_Video_Content.py`：
-- 頂部緊湊狀態條（序列／總長／保存／下一步）
+- 頂部緊湊狀態條（序列／總長／即時保存提示／下一步）
 - B50 版本切換（只有多版本時出現）
 - Zone 1&2：左監視器 [1.22]（骨架在 `edit_player.py`，舞台只掛一次、不進 refreshable）
             右檢查器 [1.28]（tab 评论 & 贴图／样式／素材库）
 - Zone 3：底部全寬水平多軌時間軸
-- 進階設置／存檔遷移／危險區域（expander）
+- 進階設置／危險區域：內容整支委託 `edit_danger_panel`（唯一真源）
 
 業務一律 core：換時長走 `clip_edit_ops.set_range`，選取走 `timeline_commands`（經 /api/edit/event），
-資料讀 `session.payload()`。core 沒有的入口（文案輸入、樣式編輯、素材庫、刪除片段的檔案操作）
-就地停用並標 TODO，不假造功能。
+資料讀 `session.payload()`。core 沒有的入口（B50 版本切換）就地停用並標 TODO，不假造功能；
+破壞性操作（刪剪輯配置／清下載／重指卡片路徑）已由 core `danger_ops` 提供，全在危險區面板。
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import os
 
 from nicegui import ui
 
-from core import card_library, paths, settings_ops
+from core import card_library
 from core.contracts import CoreError, NotReady
 from ui_nicegui import status, widgets
 from ui_nicegui.pages import edit_inspector
@@ -42,11 +42,10 @@ def status_bar(session, state: dict, on_jump) -> None:
             else:
                 ui.label("這份存檔還沒有剪輯配置").classes("text-xs text-amber-300")
             ui.space()
-            ui.button("保存").props("dense disable").classes("text-xs")
+            ui.label("改動已即時保存").classes(
+                "text-[11px] wb-muted px-2 py-1 rounded bg-[#1b1f2a] border border-white/10")
             ui.button("下一步 生成影片", on_click=on_jump).props(
                 "dense outline").classes("text-xs")
-        ui.label("TODO：改動已即時寫回 video_configs.json，core 沒有獨立「保存」入口，"
-                 "所以這顆按鈕先停用。").classes("text-[11px] wb-muted")
 
 
 def jump_to_export() -> None:
@@ -109,30 +108,11 @@ def _reload_timeline() -> None:
 
 
 # ---------------------------------------------------------------- 進階／危險區域
-def advanced_card(session) -> None:
-    with ui.expansion("高級設置 / 存檔遷移 / 危險區域").classes("w-full wb-card"):
-        paths_ = session.paths() or {}
-        with ui.row().classes("gap-2 flex-wrap"):
-            ui.button("打開配置文件夾", on_click=_open_save_dir(session)).props("dense flat")
+def advanced_card(session, state: dict, refresh) -> None:
+    """高級設置／存檔遷移／危險區域：整張卡委託 `edit_danger_panel`（單一真源）。"""
+    from ui_nicegui.pages import edit_danger_panel
 
-            def on_downloads() -> None:
-                settings_ops.DOWNLOADS_DIR  # 常數由 core.settings_ops 定義
-                paths.open_file_explorer(paths.resolve_data_path(settings_ops.DOWNLOADS_DIR))
-
-            ui.button("打開譜面確認下載文件夾", on_click=on_downloads).props("dense flat")
-        widgets.todo_placeholder("更新成績圖存檔路徑", "core 缺改 main_image 路徑的入口")
-        widgets.todo_placeholder("遷移舊存檔剪輯數據", "core 缺遷移入口")
-        widgets.todo_placeholder("刪除視頻配置文件", "core 缺刪檔入口（破壞性操作）")
-        widgets.todo_placeholder("刪除所有已下載視頻", "core 缺刪檔入口（破壞性操作）")
-        if paths_.get("video_config"):
-            ui.label(str(paths_["video_config"])).classes("text-[11px] wb-muted truncate")
-
-
-def _open_save_dir(session):
-    def on_open() -> None:
-        target = session.save_dir()
-        paths.open_file_explorer(target or paths.DATA_ROOT)
-    return on_open
+    return edit_danger_panel.danger_card(session, state, refresh)
 
 
 # ---------------------------------------------------------------- 共用
@@ -144,7 +124,11 @@ def safe_payload(session):
 
 
 def current_item(session, state: dict):
-    """目前選取的 payload 項目與穩定 clip_id（payload 不帶 clip_id，另從清單取）。"""
+    """目前選取的 payload 項目與穩定 clip_id（payload 不帶 clip_id，另從清單取）。
+
+    `clips` 由 `core.clip_edit_ops.list_clips` 來，已帶 `video_exists`（T10 的禁用依據）：
+    這裡一併補進 item，UI 不准自己 `os.path.exists`。
+    """
     payload = safe_payload(session) or {}
     items = payload.get(state["section"]) or []
     if not items:
@@ -152,6 +136,7 @@ def current_item(session, state: dict):
     state["idx"] = max(0, min(state["idx"], len(items) - 1))
     item = dict(items[state["idx"]])
     item["_video"] = _video_of(session, state)
+    item["video_exists"] = _video_exists_of(state)
     return item, _clip_id_of(session, state)
 
 
@@ -167,6 +152,13 @@ def _video_of(session, state: dict) -> str:
     if 0 <= state["idx"] < len(clips):
         return str(clips[state["idx"]].get("video") or "")
     return ""
+
+
+def _video_exists_of(state: dict) -> bool:
+    clips = state.get("clips") or []
+    if 0 <= state["idx"] < len(clips):
+        return bool(clips[state["idx"]].get("video_exists"))
+    return False
 
 
 async def refresh_selection(session, state: dict, refresher) -> None:

@@ -1,8 +1,11 @@
-"""③ 剪輯「素材庫」的貼圖圖層面板：新增／改 x,y,scale,opacity／刪除，全部經 core 寫檔。
+"""③ 剪輯「素材庫」面板：貼圖圖層（新增／改 x,y,scale,opacity／刪除）＋新增片段的類型選擇。
 
 為什麼獨立一支：`edit_inspector.py` 承載文案／分段／評論圖後已 300 行上下，貼圖清單（每張
 四個數值控件＋兩個動作）再放進去就撞 350 行預算，所以按職責切開；共用的小工具（讀單段快照、
 把控件值轉 float、重抓 Program 預覽幀）借自 `edit_inspector`，不複製第二份。
+
+新增片段（存檔曲目／過渡影片／B30 模版卡／舊卡）的類型 chip 留在這裡，選中後把表單委託
+`edit_insert_panel`（表單本體在 `edit_insert_forms`，這裡不持有插入邏輯）。
 
 紅線：
 - 路徑只當字串送進 `core.clip_edit_ops.upsert_overlay_image`，UI 不驗檔、不碰磁碟
@@ -17,11 +20,20 @@ from nicegui import ui
 
 from core import clip_edit_ops, paths
 from ui_nicegui import widgets
+from ui_nicegui.pages import edit_insert_panel
 from ui_nicegui.pages.edit_inspector import (
     _as_float,
     _file_name,
     _load_detail,
     _refresh_preview,
+)
+
+# 新增片段類型：chip 文案 → `edit_insert_panel.insert_form` 的 kind。
+INSERT_MODES = (
+    ("b30_song", "存檔曲目"),
+    ("transition", "過渡影片"),
+    ("b30_template", "B30 模版卡"),
+    ("old_card", "舊卡"),
 )
 
 # 貼圖數值控件的 (鍵, 步進, 下界, 上界)：座標是 0–1 比例，scale 契約是 (0.01, 2.0]。
@@ -33,8 +45,18 @@ OVERLAY_FIELDS = (
 )
 
 
-def media_tab(session, state: dict, clip_id: str) -> None:
-    """貼圖圖層：上面是新增表單，下面是既有圖層清單；清單可獨立就地重繪。"""
+def media_tab(session, state: dict, clip_id: str, refresh) -> None:
+    """素材庫：上面是貼圖圖層，下面是新增片段（類型 chip＋對應表單）。
+
+    主軌 0 段（`clip_id` 為空）時只掛「新增片段」：貼圖要有片段才有意義，
+    但第一段必須能從這裡插進來，否則 T11～T14 在空主軌上等於死路。
+    """
+    if not clip_id:
+        edit_insert_panel.sync_insert_state(session, state)
+        edit_insert_panel.background_status_block(session, state, refresh)
+        insert_area(session, state, refresh)
+        return
+
     cache = {"items": None}
 
     @ui.refreshable
@@ -63,11 +85,37 @@ def media_tab(session, state: dict, clip_id: str) -> None:
         ui.label("UI 不驗檔；路徑不存在時 core 會擋（overlay_path_missing）。").classes(
             "text-[11px] wb-muted")
     lists()
-    with ui.row().classes("gap-1 flex-wrap"):
-        for name in ("存檔曲目", "插入過渡影片", "插入 B30 模版卡", "插入舊卡"):
-            ui.button(name).props("dense flat disable no-caps")
-    ui.label("TODO：新增片段／過渡／模版卡的存檔層入口在 core 尚未提供。").classes(
-        "text-[11px] wb-muted")
+    ui.separator()
+    edit_insert_panel.sync_insert_state(session, state)
+    edit_insert_panel.background_status_block(session, state, refresh)
+    insert_area(session, state, refresh)
+
+
+def insert_area(session, state: dict, refresh) -> None:
+    """新增片段：4 個類型 chip，選中後在下方掛 `edit_insert_panel` 的對應表單。
+
+    公開入口：素材庫 tab 用它；Phase 3 若要「主軌 0 段時也能插入第一段」，可在檢查器之外
+    單獨 mount 這一塊（不需要選中 clip_id）。
+    """
+
+    @ui.refreshable
+    def form_area() -> None:
+        edit_insert_panel.insert_form(state.get("insert_kind") or "b30_song",
+                                      session, state, refresh)
+
+    with ui.row().classes("gap-1 flex-wrap items-center"):
+        ui.label("新增類型").classes("text-xs wb-muted")
+        for kind, label in INSERT_MODES:
+            widgets.chip(label, state.get("insert_kind") == kind,
+                         _pick_insert_kind(state, kind, form_area))
+    form_area()
+
+
+def _pick_insert_kind(state: dict, kind: str, form_area):
+    def on_pick() -> None:
+        state["insert_kind"] = kind
+        form_area.refresh()
+    return on_pick
 
 
 def _overlay_row(session, state: dict, clip_id: str, overlay: dict, cache: dict, lists) -> None:
@@ -156,4 +204,4 @@ def _delete_overlay(session, state: dict, clip_id: str, overlay: dict, cache: di
     return on_delete
 
 
-__all__ = ["media_tab"]
+__all__ = ["insert_area", "media_tab"]

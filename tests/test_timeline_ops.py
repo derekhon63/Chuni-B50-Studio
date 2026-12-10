@@ -448,35 +448,22 @@ class TransitionImportTest(unittest.TestCase):
             TLO.import_transition_video("過渡", "transitions", src_path="", uploaded_bytes=None)
 
 
-class P2StubTest(unittest.TestCase):
-    """依賴已刪除模組的函式：保留簽名，改成丟 NotReady，docstring 第一行標 P2 待遷移。"""
+class BackgroundClipContractTest(unittest.TestCase):
+    """P2 樁已解：這些函式現在真的能跑（實作在 core.timeline_ops，行為測試見
+    tests/test_insert_clips.py）。這裡只守「舊四參呼叫不會 TypeError」與
+    「未知存檔不會拋」兩條相容邊界，不碰網路、不開執行緒。"""
 
-    def test_create_b30_template_clip_is_not_ready(self):
+    def test_create_b30_template_clip_keeps_legacy_positional_signature(self):
+        # 缺 save_paths（舊四參呼叫）＝前置資料不足，不是崩潰，也不該 TypeError。
         with self.assertRaises(NotReady):
             TLO.create_b30_template_clip({}, {}, "images", "videos")
 
-    def test_background_download_functions_are_not_ready(self):
-        with self.assertRaises(NotReady):
-            TLO.start_background_clip_download("s", "c", {}, "", "", {})
-        with self.assertRaises(NotReady):
-            TLO.get_background_download_jobs("s")
-        with self.assertRaises(NotReady):
-            TLO.mark_background_download_synced("s", "c")
-        with self.assertRaises(NotReady):
-            TLO.dismiss_background_download_job("s", "c")
+    def test_download_job_snapshot_of_unknown_save_is_empty(self):
+        self.assertEqual(TLO.get_background_download_jobs("no-such-save"), [])
 
-    def test_stub_docstrings_are_marked(self):
-        for func in (
-            TLO.create_b30_template_clip,
-            TLO.start_background_clip_download,
-            TLO.get_background_download_jobs,
-            TLO.mark_background_download_synced,
-            TLO.dismiss_background_download_job,
-        ):
-            self.assertTrue(
-                (func.__doc__ or "").startswith("P2 待遷移"),
-                f"{func.__name__} 的 docstring 第一行沒有標 P2 待遷移",
-            )
+    def test_download_job_helpers_tolerate_unknown_save(self):
+        self.assertIsNone(TLO.mark_background_download_synced("no-such-save", "c"))
+        self.assertIsNone(TLO.dismiss_background_download_job("no-such-save", "c"))
 
 
 if __name__ == "__main__":

@@ -2,12 +2,14 @@
 TimelineUtils.py - Step 4-1 時間軸編輯器純資料操作輔助函式
 （片頭/片尾頁增刪改、主曲目片段增刪排序、總時長統計）
 
-v2 遷移（2026-12-08）：由舊 `utils/TimelineUtils.py` 搬入 core，只做三件事：
+v2 遷移（2026-12-08）：由舊 `utils/TimelineUtils.py` 搬入 core：
 1. import 改走 core.page_utils / core.paths / core.variables，不再依賴 utils。
-2. 依賴已刪除模組的函式（B30 模版卡生成、背景下載）保留函式名與簽名，改成
-   `raise NotReady(...)` 的 P2 樁（docstring 第一行標「P2 待遷移」）；純資料操作全部可跑。
+2. 純資料操作（片頭片尾／主軌增刪排序／入出點／過渡影片匯入）全部可跑。
 3. 新增 CLI 用的 load_video_config / save_video_config / set_clip_range。
-原本只服務背景下載的 `_BG_DL_JOBS` / 鎖 / 日誌 helper 一併移除：模組不再有可變全局狀態。
+4. 2026-12-11（T11～T14）：補上「未上軌曲目」查詢、插入位置純函式、B30 模版卡生成
+   （改用 `core.card_jobs.generate_one` 出圖）與背景下載任務表（真接 `core.crawler`／
+   `core.fetch_settings.init_downloader`）。背景下載的任務表是本模組唯一的可變全局狀態，
+   讀寫一律走 `_BG_DL_LOCK`；執行緒是 daemon，不阻塞呼叫方，也有逾時 watchdog。
 """
 
 import copy
@@ -17,12 +19,21 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
+from datetime import datetime
 from typing import Optional
 
 from core.contracts import CoreError, NotReady
 from core.page_utils import build_song_indexes, calculate_rating, parse_oped_text_markers, record_levels
-from core.paths import get_video_duration, is_artifact_valid, load_config, save_config
+from core.paths import (
+    DOWNLOADS_DIR,
+    get_video_duration,
+    is_artifact_valid,
+    load_config,
+    resolve_data_path,
+    save_config,
+)
 from core.schema import SECTIONS, VideoConfig, parse_video_config
 from core.variables import (
     CHUNI_CHAIN_TYPES,
@@ -156,11 +167,13 @@ def build_main_clip_from_b30(
     video_tag = f"{song.get('id', '')}-{diff_label}"
 
     img_path = os.path.normpath(os.path.join(images_path, clip_tag + ".png"))
-    if not is_artifact_valid(img_path):
+    # 存檔裡存的是相對路徑（`b30_datas\\...`、`videos\\downloads\\...`），存在性檢查要經
+    # resolve_data_path 錨到 DATA_ROOT，否則 GUI 沒 chdir 時會把「圖／片其實在」誤判成缺。
+    if not is_artifact_valid(resolve_data_path(img_path)):
         img_path = ""
 
     vid_path = os.path.normpath(os.path.join(videos_path, video_tag + ".mp4"))
-    if not is_artifact_valid(vid_path):
+    if not is_artifact_valid(resolve_data_path(vid_path)):
         vid_path = ""
 
     lvls = record_levels(song)
@@ -888,6 +901,133 @@ def load_save_score_pool(save_dir: str, region: str = "INT") -> tuple[list[dict]
     return ([], "")
 
 
+# ============================================================================
+# T11～T14：插入片段的查詢／位置純函式與 B30 模版卡生成
+# ============================================================================
+
+
+def _save_dir_of(save_paths) -> str:
+    """由存檔路徑組取出存檔目錄（鍵名沿用 `core.paths.get_data_paths`）。"""
+    for key in ("meta_file", "video_config", "data_file"):
+        value = str((save_paths or {}).get(key) or "").strip()
+        if value:
+            return os.path.dirname(value)
+    return ""
+
+
+def _save_region(save_paths) -> str:
+    """存檔的地區（CN／INT／JP）：讀 save_meta；缺檔時按 server 推回舊版預設。"""
+    meta_file = str((save_paths or {}).get("meta_file") or "").strip()
+    meta = {}
+    if meta_file:
+        meta_path = resolve_data_path(meta_file)
+        if os.path.isfile(meta_path):
+            try:
+                meta = load_config(meta_path, use_cache=False) or {}
+            except (OSError, ValueError):
+                meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    region = str(meta.get("region") or "").strip().upper()
+    if region:
+        return region
+    return "CN" if str(meta.get("server") or "").strip().lower() in ("fish", "lxns") else "INT"
+
+
+def _level_index_of(item) -> int:
+    """片段／成績的難度索引：壞值一律回 MASTER(3)，與舊版缺值預設一致。"""
+    try:
+        return int((item or {}).get("level_index", 3))
+    except (TypeError, ValueError, AttributeError):
+        return 3
+
+
+def _load_save_b30_records(save_paths, region: str = "INT") -> list[dict]:
+    """讀存檔成績清單：優先 b30_config.json（帶 clip_id），沒有才退回 load_save_score_pool。"""
+    data_file = str((save_paths or {}).get("data_file") or "").strip()
+    records: list[dict] = []
+    if data_file:
+        data_path = resolve_data_path(data_file)
+        if os.path.isfile(data_path):
+            try:
+                records = parse_b30_json_records(load_config(data_path, use_cache=False), region=region)
+            except (OSError, ValueError, TypeError):
+                records = []
+    if not records:
+        records, _label = load_save_score_pool(_save_dir_of(save_paths), region=region)
+    return records
+
+
+def list_unplaced_b30_songs(save_paths) -> list[dict]:
+    """列出存檔 B30 成績中「還沒排進主軌」的曲目（T11 未上軌曲目下拉的資料源）。
+
+    去重鍵與舊版一致：`(clip_id, level_index)` —— 同一首歌不同難度是不同片段，
+    所以兩者合起來才是「這條成績已在軌上」的判據。
+    沒有成績（或存檔缺檔）一律回空清單，不拋：這是查詢 helper，空清單就是空態。
+    回傳每項是正規化成績 dict，至少含 `clip_id`／`song_name`／`level_index`／
+    `level`／`rating`／`score`（另有 id／artist／level_cn／level_jp／level_int／
+    level_next／full_combo／full_chain／play_count；來源 JSON 沒有 clip_id 時該鍵為
+    ``None``，例如 all_records_raw.json 的原始成績）。
+    """
+    save_paths = save_paths if isinstance(save_paths, dict) else {}
+    region = _save_region(save_paths)
+    records = _load_save_b30_records(save_paths, region=region)
+    if not records:
+        return []
+
+    placed: set[tuple[str, int]] = set()
+    config_path = str(save_paths.get("video_config") or "").strip()
+    if config_path and os.path.isfile(resolve_data_path(config_path)):
+        try:
+            video_config = load_video_config(resolve_data_path(config_path))
+        except CoreError:
+            video_config = {}
+        for clip in (video_config.get("main") if isinstance(video_config, dict) else None) or []:
+            if isinstance(clip, dict):
+                placed.add((str(clip.get("clip_id") or ""), _level_index_of(clip)))
+
+    unplaced = []
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        if (str(rec.get("clip_id") or ""), _level_index_of(rec)) in placed:
+            continue
+        unplaced.append(rec)
+    return unplaced
+
+
+def resolve_insert_index(main_clips, mode: str = "after_current", current_idx=0) -> int:
+    """把「插入位置」選項換算成 `add_main_clip(insert_at=...)` 可用的整數索引。
+
+    - `after_current`：目前選取片段之後；`current_idx` 越界（含負數／非整數）一律當末尾。
+    - `n1_b30_boundary`：第一條 `clip_id` 以 `Best_` 開頭的片段之前（舊版 N1→B30 交界
+      的判據）；主軌沒有 Best_ 時回末尾。
+    - `end`：軌道末尾。
+
+    純函式：不改輸入、不碰檔案；未知 mode 丟 CoreError，讓呼叫端轉成人話。
+    """
+    clips = main_clips if isinstance(main_clips, list) else []
+    total = len(clips)
+    key = str(mode or "after_current").strip().lower()
+    if key == "after_current":
+        try:
+            idx = int(current_idx)
+        except (TypeError, ValueError):
+            idx = -1
+        return idx + 1 if 0 <= idx < total else total
+    if key == "n1_b30_boundary":
+        for i, clip in enumerate(clips):
+            if isinstance(clip, dict) and str(clip.get("clip_id") or "").startswith("Best_"):
+                return i
+        return total
+    if key == "end":
+        return total
+    raise CoreError(
+        "invalid_insert_mode",
+        f"未知的插入位置：{key or '（空）'}（只支援 after_current／n1_b30_boundary／end）",
+    )
+
+
 def create_b30_template_clip(
     record_detail: dict,
     style_cfg: dict,
@@ -898,17 +1038,301 @@ def create_b30_template_clip(
     duration: int = 10,
     region: str = "INT",
     is_other_card: bool = True,
+    *,
+    save_paths: Optional[dict] = None,
 ) -> dict:
-    """P2 待遷移：依成績欄位用當前 B30 模版生成成績底圖，並組裝為可插入時間軸的 main 片段。
+    """依一筆成績生成 B30 模版卡底圖，並組裝成可插入主軌的 main 片段。
 
-    依賴已刪除的 `utils.ImageUtils.generate_single_image`（卡片渲染整條鏈還沒搬進 core）。
-    函式名與簽名保留，P2 把卡片生成搬進 core 後接回；現在丟 NotReady，讓呼叫方顯示
-    「圖還沒生成」的提示而不是紅色錯誤。
+    前四個位置參數沿用舊版簽名（`images_dir`／`videos_dir` 是舊 UI 直接呼叫的形狀），
+    但出圖必須有存檔路徑組（`core.card_jobs.generate_one` 只吃 `save_paths`），所以新增
+    keyword-only 的 `save_paths`；只給前四個參數時丟 NotReady（缺前置，不是錯誤）。
+
+    流程：正規化成績 → 分配 Other_N（或沿用／去重既有 clip_id）→ `generate_one(force=True)`
+    出 `images/background/<clip_id>.png` → 檢查 `videos_dir` 是否已有本地譜面影片 →
+    組 main clip（底圖一定存在；影片缺就留 `video=""`，由呼叫端決定是否背景下載）。
+    `style_cfg` 保留只為簽名相容：底圖樣式由 `generate_one` 讀存檔自己的 customization.json。
     """
-    raise NotReady(
-        "B30 模版卡生成還沒遷移（依賴已刪除的 utils.ImageUtils.generate_single_image）",
-        hint="P2 把卡片渲染搬進 core 後，這條路才能建片段",
+    if save_paths is None:
+        raise NotReady(
+            "缺少存檔路徑（save_paths），無法生成 B30 模版卡底圖",
+            hint="由 insert_main_clip 或 UI 傳入存檔路徑組；不要只呼叫前四個參數",
+        )
+    if not isinstance(record_detail, dict) or not record_detail:
+        raise NotReady(
+            "缺少成績資料，無法生成 B30 模版卡",
+            hint="先從存檔成績或 JSON 選一筆曲目，再插入模版卡",
+        )
+    region_value = str(region or "").strip().upper() or _save_region(save_paths) or "INT"
+    try:
+        rec = _normalize_raw_score_record(record_detail, region=region_value)
+    except ValueError as exc:
+        raise CoreError("score_record_invalid", f"成績資料無法解析：{exc}") from exc
+
+    from core.card_library import next_other_clip_id
+
+    existing_ids = {
+        str(c.get("clip_id") or "")
+        for c in (existing_clips or []) if isinstance(c, dict)
+    }
+    raw_cid = str(rec.get("clip_id") or "").strip()
+    if is_other_card and not raw_cid.lower().startswith("other"):
+        raw_cid = next_other_clip_id(existing_ids)
+    elif not raw_cid or "_" not in raw_cid:
+        raw_cid = next_other_clip_id(existing_ids)
+    elif raw_cid in existing_ids:
+        prefix, num_part = raw_cid.split("_", 1)
+        n = int(num_part) + 1 if num_part.isdigit() else 1
+        while f"{prefix}_{n}" in existing_ids:
+            n += 1
+        raw_cid = f"{prefix}_{n}"
+    other_flag = bool(is_other_card or raw_cid.lower().startswith("other"))
+    rec["clip_id"] = raw_cid
+    rec["is_other_card"] = other_flag
+
+    from core import card_jobs
+
+    rendered = card_jobs.generate_one(save_paths, dict(rec), force=True)
+    if rendered.get("status") == "failed":
+        raise CoreError(
+            "card_generation_failed",
+            f"成績底圖生成失敗：{rendered.get('reason') or '未知原因'}",
+        )
+    card_path = card_jobs.card_image_path(save_paths, raw_cid)
+    if not is_artifact_valid(resolve_data_path(card_path)):
+        raise CoreError("card_generation_failed", f"成績底圖沒有生成成功（{card_path}）")
+
+    diff_label = REVERSE_LEVEL_LABELS.get(_level_index_of(rec), "MASTER")
+    candidate_video = str(video_path or "").strip()
+    if candidate_video and not is_artifact_valid(resolve_data_path(candidate_video)):
+        candidate_video = ""
+    song_id = rec.get("id")
+    if not candidate_video and song_id not in (None, "") and videos_dir:
+        auto_video = os.path.normpath(os.path.join(str(videos_dir), f"{song_id}-{diff_label}.mp4"))
+        if is_artifact_valid(resolve_data_path(auto_video)):
+            candidate_video = auto_video
+
+    dur_val = max(1, int(duration or 10))
+    level_val = rec.get("level")
+    clip = build_custom_main_clip(
+        str(rec.get("song_name") or ""),
+        artist=str(rec.get("artist") or ""),
+        level_index=_level_index_of(rec),
+        score=int(rec.get("score") or 0),
+        level=float(level_val) if level_val is not None else 0.0,
+        clip_id=raw_cid,
+        main_image=card_path,
+        video_path=candidate_video,
+        start=0,
+        duration=dur_val,
+        song_id=str(song_id or ""),
     )
+    # 底圖／影片以外的成績欄位以正規化結果為準（三服定數、rating、FC/AJ…），
+    # build_custom_main_clip 只是給合理預設，不該蓋掉真實成績。
+    clip.update({
+        "id": song_id,
+        "is_other_card": other_flag,
+        "level_cn": rec.get("level_cn"),
+        "level_jp": rec.get("level_jp"),
+        "level_int": rec.get("level_int"),
+        "level": rec.get("level"),
+        "level_next": rec.get("level_next"),
+        "rating": rec.get("rating"),
+        "full_combo": rec.get("full_combo"),
+        "full_chain": rec.get("full_chain"),
+        "play_count": rec.get("play_count"),
+    })
+    return clip
+
+
+# ============================================================================
+# T13：背景下載任務表（真接 core.crawler／core.fetch_settings）
+# ============================================================================
+
+_BG_DL_LOCK = threading.Lock()
+_BG_CONFIG_LOCK = threading.Lock()
+_BG_DL_JOBS: dict[str, dict] = {}
+_BG_DL_THREADS: dict[str, threading.Thread] = {}
+
+
+def _bg_timeout_seconds() -> float:
+    """背景下載逾時秒數；環境變數 `CHUGEN_BG_DL_TIMEOUT_SEC` 可覆寫（測試／除錯用）。"""
+    try:
+        return max(1.0, float(os.environ.get("CHUGEN_BG_DL_TIMEOUT_SEC") or 900))
+    except (TypeError, ValueError):
+        return 900.0
+
+
+_BG_DL_TIMEOUT_SEC = _bg_timeout_seconds()
+
+
+class _BackgroundDownloadTimeout(Exception):
+    """背景下載超過 watchdog 時限的內部訊號（不往外拋）。"""
+
+
+def _iso_now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _bg_job_key(save_id: str, clip_id: str) -> str:
+    return f"{save_id}:{clip_id}"
+
+
+def _bg_snapshot(job: dict) -> dict:
+    snap = dict(job)
+    snap["log"] = [dict(entry) for entry in job.get("log") or []]
+    return snap
+
+
+def _bg_log(job_id: str, message: str, level: str = "info") -> None:
+    ts = _iso_now()
+    with _BG_DL_LOCK:
+        job = _BG_DL_JOBS.get(job_id)
+        if job is None:
+            return
+        job.setdefault("log", []).append({"ts": ts, "level": level, "message": str(message)})
+        job["updated_at"] = ts
+
+
+def _bg_update(job_id: str, **fields) -> None:
+    ts = _iso_now()
+    with _BG_DL_LOCK:
+        job = _BG_DL_JOBS.get(job_id)
+        if job is None:
+            return
+        job.update(fields)
+        job["updated_at"] = ts
+
+
+def _bg_status(job_id: str):
+    with _BG_DL_LOCK:
+        job = _BG_DL_JOBS.get(job_id)
+        return None if job is None else job.get("status")
+
+
+def _prune_bg_threads() -> None:
+    with _BG_DL_LOCK:
+        for key in [k for k, thread in _BG_DL_THREADS.items() if not thread.is_alive()]:
+            _BG_DL_THREADS.pop(key, None)
+
+
+def _join_background_download_threads(timeout: float = 5.0) -> None:
+    """收尾用：等目前所有背景下載執行緒結束（daemon，不 join 也不會卡住進程）。"""
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    with _BG_DL_LOCK:
+        threads = list(_BG_DL_THREADS.values())
+    for thread in threads:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        thread.join(remaining)
+    _prune_bg_threads()
+
+
+def _bg_attach_video(video_config_path: str, clip_id: str, video_path: str) -> bool:
+    """把下載完成的影片路徑回寫到剪輯配置的指定片段；回傳是否真的寫了。"""
+    config_path = str(video_config_path or "").strip()
+    if not config_path or not os.path.isfile(config_path):
+        return False
+    with _BG_CONFIG_LOCK:
+        video_config = load_config(config_path, use_cache=False)
+        if not isinstance(video_config, dict):
+            return False
+        for clip in video_config.get("main") or []:
+            if isinstance(clip, dict) and str(clip.get("clip_id") or "") == str(clip_id):
+                clip["video"] = video_path
+                save_config(config_path, video_config)
+                return True
+    return False
+
+
+def _bg_on_timeout(job_id: str) -> None:
+    ts = _iso_now()
+    timeout_text = f"背景下載逾時（超過 {int(_BG_DL_TIMEOUT_SEC)} 秒）"
+    with _BG_DL_LOCK:
+        job = _BG_DL_JOBS.get(job_id)
+        if job is None or job.get("status") not in ("pending", "running"):
+            return
+        job["status"] = "failed"
+        job["error"] = timeout_text
+        job["updated_at"] = ts
+        job.setdefault("log", []).append(
+            {"ts": ts, "level": "error", "message": f"{timeout_text}，已標記失敗"})
+
+
+def _bg_download_worker(job_id, clip_id, song_record, video_config_path, videos_dir, g_config) -> None:
+    """背景下載執行緒本體：任何失敗都寫進任務表，不讓例外穿出執行緒。"""
+    timer = threading.Timer(_BG_DL_TIMEOUT_SEC, _bg_on_timeout, args=(job_id,))
+    timer.daemon = True
+    timer.start()
+    level_index = _level_index_of(song_record)
+    diff_label = REVERSE_LEVEL_LABELS.get(level_index, "MASTER")
+    song_label = str(song_record.get("song_name") or clip_id)
+    try:
+        _bg_update(job_id, status="running")
+        _bg_log(job_id, f"開始背景下載：{song_label}（{diff_label}）")
+
+        # 抓片底座在 core.data_utils／core.fetch_settings；這裡延遲 import，讓沒用到
+        # 背景下載的 CLI 路徑不必背 pandas／pytubefix／bilibili-api 的進口成本。
+        from core.fetch_settings import init_downloader, settings_from_config
+
+        settings = settings_from_config(dict(g_config or {}))
+        downloader = init_downloader(settings)
+        if downloader is None:
+            raise RuntimeError(
+                f"下載器未初始化（目前設定：{settings.get('downloader') or '未設定'}），"
+                "請到設定頁確認抓取來源"
+            )
+        if _bg_status(job_id) == "failed":
+            raise _BackgroundDownloadTimeout()
+
+        from core.data_utils import download_one_video, search_one_video
+        from core.video_cache import load_video_cache_index
+
+        _bg_log(job_id, f"搜尋譜面確認影片：{song_label}（{diff_label}）")
+        matched, search_info = search_one_video(downloader, dict(song_record))
+        if not matched.get("video_info_match"):
+            raise RuntimeError(f"找不到可用的譜面確認影片：{search_info or '搜尋沒有結果'}")
+        _bg_log(job_id, f"已匹配影片：{search_info}")
+        if _bg_status(job_id) == "failed":
+            raise _BackgroundDownloadTimeout()
+
+        io_dir = videos_dir if os.path.isabs(videos_dir) else resolve_data_path(videos_dir)
+        os.makedirs(io_dir, exist_ok=True)
+        result = download_one_video(
+            downloader,
+            matched,
+            io_dir,
+            high_res=bool(settings.get("download_high_res", False)),
+            cache_index=load_video_cache_index(),
+        )
+        if result.get("status") not in ("success", "skip"):
+            raise RuntimeError(result.get("info") or "影片下載失敗")
+        _bg_log(job_id, str(result.get("info") or "影片下載完成"))
+
+        video_id = matched.get("id")
+        stored_video = os.path.normpath(os.path.join(videos_dir, f"{video_id}-{diff_label}.mp4"))
+        if not is_artifact_valid(resolve_data_path(stored_video)):
+            raise RuntimeError(f"下載完成但找不到有效影片檔：{stored_video}")
+        if _bg_status(job_id) == "failed":
+            raise _BackgroundDownloadTimeout()
+
+        try:
+            config_updated = _bg_attach_video(video_config_path, clip_id, stored_video)
+        except Exception as exc:  # noqa: BLE001 - 下載成功但回寫失敗：留日誌，任務仍算下載完成
+            config_updated = False
+            _bg_log(job_id, f"影片下載成功，但回寫剪輯配置失敗：{exc}", level="warning")
+
+        _bg_update(job_id, status="ok", error="", video_path=stored_video,
+                   synced=bool(config_updated))
+        _bg_log(job_id, "背景下載完成" + ("，已回寫剪輯配置" if config_updated else "（尚未回寫剪輯配置）"))
+    except _BackgroundDownloadTimeout:
+        _bg_log(job_id, "任務已被標記失敗（逾時），下載結果不再改寫狀態", level="error")
+    except Exception as exc:  # noqa: BLE001 - 任何失敗都要落到任務表，不得靜默
+        message = str(exc) or type(exc).__name__
+        _bg_update(job_id, status="failed", error=message)
+        _bg_log(job_id, f"背景下載失敗：{message}", level="error")
+    finally:
+        timer.cancel()
 
 
 def start_background_clip_download(
@@ -919,44 +1343,98 @@ def start_background_clip_download(
     videos_dir: str,
     g_config: dict,
 ) -> dict:
-    """P2 待遷移：在背景執行緒搜尋並下載插入卡片對應的譜面確認影片。
+    """在背景執行緒搜尋並下載指定片段缺失的譜面確認影片（立即回任務快照）。
 
-    依賴已刪除的 `utils.DataUtils` / `utils.fetch_settings` / `utils.video_crawler`
-    整套抓片鏈。函式名與簽名保留，P2 把抓片搬進 core 後接回；現在丟 NotReady。
+    任務表鍵：`job_id`／`save_id`／`clip_id`／`song_name`／`level_index`／`status`
+    （pending／running／ok／failed）／`error`／`log`（每條 `{"ts", "level", "message"}`，
+    ts 是 ISO 時間）／`started_at`／`updated_at`／`video_path`／`synced`。
+    讀寫全走 `_BG_DL_LOCK`；本地已有有效影片時直接回 `status="ok"`、不開執行緒；
+    同一 `(save_id, clip_id)` 已在跑時回現有快照，不重複開執行緒。
+    找不到影片源／下載失敗一律寫進 `error` 與 `log` 並置 `status="failed"`，不吞錯。
     """
-    raise NotReady(
-        "背景下載還沒遷移（依賴已刪除的 utils.DataUtils / fetch_settings / video_crawler）",
-        hint="P2 把抓片鏈搬進 core 後，才會有背景下載任務",
+    save_id = str(save_id or "")
+    clip_id = str(clip_id or "")
+    if not clip_id:
+        raise ValueError("缺少 clip_id，無法建立背景下載任務")
+    if not isinstance(song_record, dict):
+        raise ValueError("song_record 必須是成績片段物件")
+    videos_dir = str(videos_dir or DOWNLOADS_DIR)
+    job_id = _bg_job_key(save_id, clip_id)
+    level_index = _level_index_of(song_record)
+    diff_label = REVERSE_LEVEL_LABELS.get(level_index, "MASTER")
+    song_label = str(song_record.get("song_name") or clip_id)
+    song_id = song_record.get("id")
+
+    # 本地已存在有效影片：直接沿用，不開執行緒（與舊版行為一致）
+    if song_id not in (None, ""):
+        expected_video = os.path.normpath(os.path.join(videos_dir, f"{song_id}-{diff_label}.mp4"))
+        if is_artifact_valid(resolve_data_path(expected_video)):
+            now = _iso_now()
+            job = {
+                "job_id": job_id, "save_id": save_id, "clip_id": clip_id,
+                "song_name": song_label, "level_index": level_index,
+                "status": "ok", "error": "",
+                "log": [{"ts": now, "level": "info",
+                         "message": f"本地已有有效影片，直接沿用：{expected_video}"}],
+                "started_at": now, "updated_at": now,
+                "video_path": expected_video, "synced": True,
+            }
+            with _BG_DL_LOCK:
+                _BG_DL_JOBS[job_id] = job
+            return _bg_snapshot(job)
+
+    with _BG_DL_LOCK:
+        existing = _BG_DL_JOBS.get(job_id)
+        if existing is not None and existing.get("status") in ("pending", "running"):
+            return _bg_snapshot(existing)
+        now = _iso_now()
+        job = {
+            "job_id": job_id, "save_id": save_id, "clip_id": clip_id,
+            "song_name": song_label, "level_index": level_index,
+            "status": "pending", "error": "",
+            "log": [{"ts": now, "level": "info",
+                     "message": f"建立背景下載任務：{song_label}（{diff_label}）"}],
+            "started_at": now, "updated_at": now,
+            "video_path": "", "synced": False,
+        }
+        _BG_DL_JOBS[job_id] = job
+        snapshot = _bg_snapshot(job)
+
+    _prune_bg_threads()
+    thread = threading.Thread(
+        target=_bg_download_worker,
+        args=(job_id, clip_id, dict(song_record), str(video_config_path or ""),
+              videos_dir, dict(g_config or {})),
+        name=f"bg_clip_dl_{clip_id}",
+        daemon=True,
     )
+    with _BG_DL_LOCK:
+        _BG_DL_THREADS[job_id] = thread
+    thread.start()
+    return snapshot
 
 
 def get_background_download_jobs(save_id: str) -> list[dict]:
-    """P2 待遷移：回傳指定存檔目前所有背景下載任務快照。
-
-    任務表由 `start_background_clip_download` 產生，該功能依賴已刪除的抓片模組；
-    P2 遷移前沒有任何任務可讀。刻意丟 NotReady 而不是回空清單——空清單會被誤讀成
-    「下載都結束了」，與事實相反。
-    """
-    raise NotReady(
-        "背景下載還沒遷移，沒有任務表可查",
-        hint="P2 把抓片鏈搬進 core 後，這裡才有任務快照",
-    )
+    """回傳指定存檔目前所有背景下載任務快照（依 started_at 排序，含完整 log）。"""
+    sid = str(save_id or "")
+    with _BG_DL_LOCK:
+        jobs = [_bg_snapshot(job) for job in _BG_DL_JOBS.values()
+                if str(job.get("save_id") or "") == sid]
+    jobs.sort(key=lambda job: str(job.get("started_at") or ""))
+    return jobs
 
 
 def mark_background_download_synced(save_id: str, clip_id: str) -> None:
-    """P2 待遷移：標記某筆背景下載任務已同步回剪輯配置。"""
-    raise NotReady(
-        "背景下載還沒遷移，沒有任務可標記為已同步",
-        hint="P2 把抓片鏈搬進 core 後，這裡才有任務可同步",
-    )
+    """標記某筆背景下載任務已同步回剪輯配置（任務不存在時無聲略過）。"""
+    job_id = _bg_job_key(str(save_id or ""), str(clip_id or ""))
+    _bg_update(job_id, synced=True)
+    _bg_log(job_id, "已標記為已同步回剪輯配置")
 
 
 def dismiss_background_download_job(save_id: str, clip_id: str) -> None:
-    """P2 待遷移：關閉（移除）某筆背景下載任務。"""
-    raise NotReady(
-        "背景下載還沒遷移，沒有任務可以關閉",
-        hint="P2 把抓片鏈搬進 core 後，這裡才有任務可關閉",
-    )
+    """關閉（移除）某筆背景下載任務；執行緒若還在跑，結果自然被丟棄。"""
+    with _BG_DL_LOCK:
+        _BG_DL_JOBS.pop(_bg_job_key(str(save_id or ""), str(clip_id or "")), None)
 
 
 def calc_timeline_summary(video_config: dict) -> dict:

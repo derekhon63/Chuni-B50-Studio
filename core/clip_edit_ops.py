@@ -61,6 +61,19 @@ def _name_of(item: dict, index: int) -> str:
     return f"片段 {index + 1}"
 
 
+def _video_exists(video) -> bool:
+    """該段引用的影片檔是否真的可用（存在且非零位元組）。
+
+    UI 紅線不准自己 `os.path.exists`，所以存在性由 core 回報。存檔裡的 `video` 可能是
+    `videos\\downloads\\...` 這種相對 `DATA_ROOT` 的格式，也可能是使用者挑的絕對路徑，
+    一律先 `paths.resolve_data_path` 再判；空字串（沒有指定來源）直接 False。
+    """
+    raw = str(video or "").strip()
+    if not raw:
+        return False
+    return paths.is_artifact_valid(paths.resolve_data_path(raw))
+
+
 def list_clips(save_paths, section="main") -> list[dict]:
     """列出一條軌道的片段（依目前順序），給清單式編輯器畫表用。"""
     name = _section(section)
@@ -68,6 +81,7 @@ def list_clips(save_paths, section="main") -> list[dict]:
     clips = []
     for index, item in enumerate(config.get(name) or []):
         item = item if isinstance(item, dict) else {}
+        video = str(item.get("video") or "")
         clips.append({
             "index": index,
             "clip_id": _clip_key(item),
@@ -75,7 +89,9 @@ def list_clips(save_paths, section="main") -> list[dict]:
             "start": item.get("start"),
             "end": item.get("end"),
             "duration": item.get("duration"),
-            "video": str(item.get("video") or ""),
+            "video": video,
+            # T10：UI 判斷「刪除本地視頻」是否可點，不准自己碰檔案系統
+            "video_exists": _video_exists(video),
             "is_transition": bool(item.get("is_transition")),
         })
     return clips
