@@ -269,7 +269,7 @@
   color: var(--rte-text);
 }
 .rte-shell .rte-help { border-color: #3a4556; }
-.rte-shell .rte-bar { background: var(--rte-soft); border-color: var(--rte-border); }
+.rte-shell .rte-bar { background: var(--rte-soft); border-color: var(--rte-border); flex-wrap: wrap; }
 .rte-shell .rte-btn { color: var(--rte-text); }
 .rte-shell .rte-btn:hover { background: rgba(148, 163, 184, 0.16); }
 .rte-shell .rte-btn.on {

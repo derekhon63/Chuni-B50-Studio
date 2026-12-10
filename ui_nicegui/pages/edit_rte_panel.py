@@ -43,8 +43,10 @@ GET_VALUE_JS = """(function () {
 # ---------------------------------------------------------------- 畫面小件
 def mount_host() -> None:
     """掛載點＋存檔狀態列（狀態文字由 JS 更新；失敗時同一個節點轉紅）。"""
-    ui.html('<div id="rte-host"></div>')
-    ui.html('<div id="rte-status" class="text-[11px] wb-muted">尚未保存改動</div>')
+    host = ui.html('<div id="rte-host"></div>').classes("w-full")
+    host.style("display:block;width:100%;max-width:100%")
+    status_el = ui.html('<div id="rte-status" class="text-[11px] wb-muted">尚未保存改動</div>').classes("w-full")
+    status_el.style("display:block;width:100%")
 
 
 def seg_line(index: int, seg: dict) -> None:
@@ -84,9 +86,9 @@ def _data(paths: dict, section: str, seg: dict) -> dict:
     return {
         "text": str(seg.get("text") or ""),
         "sync": True,
-        "minHeight": 150,
+        "minHeight": 280,
         "baseFontSize": 26,
-        "maxHeightVh": 55,
+        "maxHeightVh": 60,
         "debounceMs": 700,
         "fonts": fonts,
         "style": style,

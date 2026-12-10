@@ -86,8 +86,8 @@ def _comment_tab(session, state: dict, clip_id: str, refresh) -> None:
                 remove.disable()
             ui.button("生成評論圖", on_click=_render_comment_image(session, state, clip_id, media, show)
                       ).props("dense outline no-caps")
-        ui.label("打字停止後自動寫回這一段的文案，以及字體／字號／描邊／對齊；顏色、底色、"
-                 "行距 core 尚未提供寫入入口，狀態列會標示「本版未寫入」。").classes(
+        ui.label("打字停止後自動寫回這一段的文案；標題、顏色、底色、粗斜底刪、引用／列表與對齊"
+                 "皆直接寫入文案並即時合成到左側監視器。").classes(
             "text-[11px] wb-muted")
         ui.label("拆段／刪段／生成評論圖都以「已保存」的文案為準；「保存文案」會先取編輯器"
                  "目前的內容再寫檔。").classes("text-[11px] wb-muted")

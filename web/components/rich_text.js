@@ -416,14 +416,17 @@ function createEditor(host, setTriggerValue, memKey, memory) {
   const bar = document.createElement('div');
   bar.className = 'rte-bar';
   bar.innerHTML = [
-    '<select class="rte-style-select font" data-style="font_name" title="字体"></select>',
     '<span class="rte-menu-wrap">',
-    '  <button type="button" class="rte-btn" data-cmd="menu" data-val="weight" title="字重 / 标题 / 字号">字重<span class="rte-caret">▾</span></button>',
-    '  <div class="rte-menu" data-menu="weight"></div>',
+    '  <button type="button" class="rte-btn" data-cmd="menu" data-val="heading" title="标题">标题<span class="rte-caret">▾</span></button>',
+    '  <div class="rte-menu" data-menu="heading"></div>',
     '</span>',
     '<span class="rte-menu-wrap">',
-    '  <button type="button" class="rte-btn" data-cmd="menu" data-val="color" title="主文字色 / 描边 / 预设样式">颜色<span class="rte-caret">▾</span></button>',
+    '  <button type="button" class="rte-btn" data-cmd="menu" data-val="color" title="文字颜色">颜色<span class="rte-caret">▾</span></button>',
     '  <div class="rte-menu" data-menu="color"></div>',
+    '</span>',
+    '<span class="rte-menu-wrap">',
+    '  <button type="button" class="rte-btn" data-cmd="menu" data-val="bg" title="文字底色">底色<span class="rte-caret">▾</span></button>',
+    '  <div class="rte-menu" data-menu="bg"></div>',
     '</span>',
     '<span class="rte-sep"></span>',
     '<button type="button" class="rte-btn b" data-cmd="toggle" data-key="b" title="粗体 (Ctrl+B)">B</button>',
@@ -457,53 +460,49 @@ function createEditor(host, setTriggerValue, memKey, memory) {
   host.appendChild(wrap);
   S.editor = editor;
 
-  /* ---- 工具列：字體 / 字重(含字號) / 顏色(主色+描邊) ---- */
-  const weightMenuEl = bar.querySelector('.rte-menu[data-menu="weight"]');
-  weightMenuEl.innerHTML = [
-    '<div class="rte-menu-title">字重 / 标题</div>',
+  /* ---- 工具列：標題 / 文字顏色（含最近用過）/ 底色 ---- */
+  const PRESET_COLORS = ['#ffffff', '#ff6b6b', '#fde047', '#4ade80', '#60a5fa', '#c084fc', '#ff80bf', '#fb923c'];
+  const PRESET_BGS = ['#1e293b', '#7f1d1d', '#713f12', '#14532d', '#1e3a8a', '#581c87', '#831843', '#334155'];
+
+  const headingMenuEl = bar.querySelector('.rte-menu[data-menu="heading"]');
+  headingMenuEl.innerHTML = [
+    '<div class="rte-menu-title">标题</div>',
     '<div class="rte-weight-row">',
     '  <button type="button" class="rte-btn" data-cmd="weight-choice" data-val="p">正文</button>',
-    '  <button type="button" class="rte-btn" data-cmd="weight-choice" data-val="b">粗体</button>',
     '  <button type="button" class="rte-btn" data-cmd="weight-choice" data-val="h1">标题1</button>',
     '  <button type="button" class="rte-btn" data-cmd="weight-choice" data-val="h2">标题2</button>',
     '  <button type="button" class="rte-btn" data-cmd="weight-choice" data-val="h3">标题3</button>',
     '</div>',
-    '<div class="rte-menu-title">字号 (px)</div>',
-    '<select class="rte-style-select size" data-style="font_size" style="width:100%"></select>',
   ].join('');
-  const weightBtns = weightMenuEl.querySelectorAll('[data-cmd="weight-choice"]');
-  const sizeSel = weightMenuEl.querySelector('[data-style="font_size"]');
+  const weightBtns = headingMenuEl.querySelectorAll('[data-cmd="weight-choice"]');
 
   const colorMenuEl = bar.querySelector('.rte-menu[data-menu="color"]');
   colorMenuEl.innerHTML = [
-    '<div class="rte-menu-title">主文字色</div>',
-    '<label class="rte-field"><input type="color" data-style="color"><span data-color-hex="1"></span></label>',
+    '<div class="rte-menu-title">常用颜色</div>',
+    '<div class="rte-swatches" data-preset="color"></div>',
     '<div class="rte-menu-title">最近用过</div>',
     '<div class="rte-swatches" data-recent="color"></div>',
-    '<div class="rte-menu-title">框线（行内文字描边）</div>',
-    '<div class="rte-swatches" data-recent="stroke"></div>',
-    '<label class="rte-field">自定义框线 <input type="color" data-inline-stroke="color"></label>',
-    '<label class="rte-field"><input type="checkbox" data-inline-stroke="off"> 取消框线</label>',
-    '<div class="rte-menu-title">描边（片段默认，默认无颜色）</div>',
-    '<label class="rte-field"><input type="checkbox" data-stroke="enable"> 启用描边</label>',
-    '<label class="rte-field">描边色 <input type="color" data-stroke="color"></label>',
-    '<label class="rte-field">宽度 <input type="range" min="0" max="6" step="1" data-stroke="width"></label>',
-    '<div class="rte-menu-title">行距</div>',
-    '<label class="rte-field"><input type="range" min="0" max="24" step="1" data-stroke="lspace"></label>',
+    '<label class="rte-field">自定义 <input type="color" data-inline-color="color" value="#ff6b6b"></label>',
+    '<button type="button" class="rte-menu-btn" data-clear-kind="color" style="width:100%;margin-top:4px">清除颜色</button>',
   ].join('');
-  const fontSel = bar.querySelector('[data-style="font_name"]');
-  const colorInp = colorMenuEl.querySelector('input[data-style="color"]');
-  const colorHexEl = colorMenuEl.querySelector('[data-color-hex="1"]');
+
+  const bgMenuEl = bar.querySelector('.rte-menu[data-menu="bg"]');
+  bgMenuEl.innerHTML = [
+    '<div class="rte-menu-title">常用底色</div>',
+    '<div class="rte-swatches" data-preset="bg"></div>',
+    '<div class="rte-menu-title">最近用过</div>',
+    '<div class="rte-swatches" data-recent="bg"></div>',
+    '<label class="rte-field">自定义 <input type="color" data-inline-color="bg" value="#1e3a8a"></label>',
+    '<button type="button" class="rte-menu-btn" data-clear-kind="bg" style="width:100%;margin-top:4px">清除底色</button>',
+  ].join('');
+
+  const presetColorEl = colorMenuEl.querySelector('[data-preset="color"]');
   const recentColorEl = colorMenuEl.querySelector('[data-recent="color"]');
-  const recentStrokeEl = colorMenuEl.querySelector('[data-recent="stroke"]');
-  const inlineStrokeInp = colorMenuEl.querySelector('input[data-inline-stroke="color"]');
-  const inlineStrokeOff = colorMenuEl.querySelector('input[data-inline-stroke="off"]');
-  const strokeEnable = colorMenuEl.querySelector('[data-stroke="enable"]');
-  const strokeColor = colorMenuEl.querySelector('[data-stroke="color"]');
-  const strokeWidth = colorMenuEl.querySelector('[data-stroke="width"]');
-  const strokeLspace = colorMenuEl.querySelector('[data-stroke="lspace"]');
+  const inlineColorInp = colorMenuEl.querySelector('input[data-inline-color="color"]');
+  const presetBgEl = bgMenuEl.querySelector('[data-preset="bg"]');
+  const recentBgEl = bgMenuEl.querySelector('[data-recent="bg"]');
+  const inlineBgInp = bgMenuEl.querySelector('input[data-inline-color="bg"]');
   const alignStyleBtns = bar.querySelectorAll('[data-cmd="align"]');
-  const SIZE_CHOICES = [18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 40, 44, 48, 52, 56];
 
   S.style = {
     font_name: '',
@@ -572,8 +571,10 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     });
   }
   function renderRecentSwatches() {
+    renderSwatchesRow(presetColorEl, PRESET_COLORS, 'color');
     renderSwatchesRow(recentColorEl, S.recentColors, 'color');
-    renderSwatchesRow(recentStrokeEl, S.recentColors, 'stroke');
+    renderSwatchesRow(presetBgEl, PRESET_BGS, 'bg');
+    renderSwatchesRow(recentBgEl, S.recentColors, 'bg');
   }
   function rememberColor(hex) {
     const h = normHex(hex);
@@ -584,138 +585,50 @@ function createEditor(host, setTriggerValue, memKey, memory) {
   }
 
   function populateStyleOptions() {
-    const fonts = Array.isArray(S.fonts) ? S.fonts : [];
-    const curFont = String(S.style.font_name || '');
-    const want = fonts.slice();
-    if (curFont && want.indexOf(curFont) < 0) want.unshift(curFont);
-    fontSel.innerHTML = want.map(function (f) {
-      return '<option value="' + String(f).replace(/"/g, '&quot;') + '">' +
-        String(f).replace(/</g, '&lt;') + '</option>';
-    }).join('');
-    fontSel.value = curFont && want.indexOf(curFont) >= 0 ? curFont : (want[0] || '');
-
-    const curSize = Number(S.style.font_size) || 26;
-    const sizes = SIZE_CHOICES.slice();
-    if (sizes.indexOf(curSize) < 0) {
-      sizes.push(curSize);
-      sizes.sort(function (a, b) { return a - b; });
-    }
-    sizeSel.innerHTML = sizes.map(function (n) {
-      return '<option value="' + n + '">' + n + '</option>';
-    }).join('');
-    sizeSel.value = String(curSize);
+    renderRecentSwatches();
   }
 
   function refreshStyleControls() {
     S.style.font_size = Math.max(16, Math.min(56, Number(S.style.font_size) || 26));
-    if (S.fonts && S.fonts.length) {
-      if (!S.style.font_name || S.fonts.indexOf(S.style.font_name) < 0) {
-        S.style.font_name = S.fonts[0];
-      }
-    }
-    if (fontSel.options.length) fontSel.value = S.style.font_name;
-    if (!sizeSel.querySelector('option[value="' + String(S.style.font_size) + '"]')) {
-      populateStyleOptions();
-    }
-    sizeSel.value = String(S.style.font_size);
-    colorInp.value = normHex(S.style.color);
-    if (colorHexEl) colorHexEl.textContent = normHex(S.style.color);
-    strokeEnable.checked = !!S.style.stroke_enable;
-    strokeColor.value = normHex(S.style.stroke_color);
-    strokeWidth.value = String(Math.max(0, Math.min(6, Number(S.style.stroke_width) || 0)));
-    strokeLspace.value = String(Math.max(0, Math.min(24, Number(S.style.line_spacing) || 0)));
-    alignStyleBtns.forEach(function (b) {
-      b.classList.toggle('on', String(S.style.horizontal_align || 'left') === b.getAttribute('data-val'));
-    });
     // 讓編輯區預覽也貼近實際字體大小（換算成編輯器 15px 基準）
     const base = Number((S.data && S.data.baseFontSize) || 26);
     const ratio = Math.max(0.5, Math.min(2.4, S.style.font_size / Math.max(1, base)));
     host.style.setProperty('--rte-style-scale', String(ratio));
   }
 
-  function emitStyleNow() {
-    if (styleEmitTimer) {
-      clearTimeout(styleEmitTimer);
-      styleEmitTimer = 0;
-    }
-    S.styleEmitAt = Date.now();
-    try {
-      emitAction(host, {
-        type: 'style',
-        style: Object.assign({}, S.style),
-        nonce: String(Date.now()) + '_' + Math.random().toString(36).slice(2, 8),
-      });
-    } catch (err) {
-      /* 表單內不允許 trigger，忽略即可 */
-    }
-  }
-
-  function scheduleStyleEmit() {
-    if (styleEmitTimer) clearTimeout(styleEmitTimer);
-    styleEmitTimer = setTimeout(function () {
-      styleEmitTimer = 0;
-      emitStyleNow();
-    }, 220);
-  }
-
-  fontSel.addEventListener('change', function () {
-    S.style.font_name = fontSel.value;
-    scheduleStyleEmit();
-  });
-  sizeSel.addEventListener('change', function () {
-    S.style.font_size = Number(sizeSel.value) || 26;
-    scheduleStyleEmit();
-  });
-  colorInp.addEventListener('input', function () {
-    S.style.color = colorInp.value;
-    scheduleStyleEmit();
-  });
-  colorInp.addEventListener('change', function () {
-    rememberColor(colorInp.value);
-  });
-
-  // 最近用過色塊：點一下套到選取範圍（主文字色或行內框線）
-  colorMenuEl.addEventListener('click', function (ev) {
-    const sw = (ev.target && ev.target.closest) ? ev.target.closest('[data-swatch-cmd]') : null;
-    if (!sw) return;
-    ev.preventDefault();
-    const hex = sw.getAttribute('data-hex');
-    const cmd = sw.getAttribute('data-swatch-cmd');
-    if (!hex || !cmd) return;
-    doColor(cmd, hex);
-    rememberColor(hex);
-  });
-  if (inlineStrokeInp) {
-    inlineStrokeInp.addEventListener('input', function () {
-      const hex = normHex(inlineStrokeInp.value);
-      doColor('stroke', hex);
+  function bindColorMenu(menuEl, inpEl, kind) {
+    if (!menuEl) return;
+    menuEl.addEventListener('click', function (ev) {
+      const clearBtn = (ev.target && ev.target.closest) ? ev.target.closest('[data-clear-kind]') : null;
+      if (clearBtn) {
+        ev.preventDefault();
+        doClear(clearBtn.getAttribute('data-clear-kind') || kind);
+        closeMenus();
+        syncToolbar();
+        return;
+      }
+      const sw = (ev.target && ev.target.closest) ? ev.target.closest('[data-swatch-cmd]') : null;
+      if (!sw) return;
+      ev.preventDefault();
+      const hex = sw.getAttribute('data-hex');
+      const cmd = sw.getAttribute('data-swatch-cmd');
+      if (!hex || !cmd) return;
+      doColor(cmd, hex);
       rememberColor(hex);
+      closeMenus();
     });
+    if (inpEl) {
+      inpEl.addEventListener('change', function () {
+        const hex = normHex(inpEl.value);
+        doColor(kind, hex);
+        rememberColor(hex);
+        closeMenus();
+      });
+    }
   }
-  if (inlineStrokeOff) {
-    inlineStrokeOff.addEventListener('change', function () {
-      if (!inlineStrokeOff.checked) return;
-      doClear('stroke');
-      inlineStrokeOff.checked = false;
-      syncToolbar();
-    });
-  }
-  strokeEnable.addEventListener('change', function () {
-    S.style.stroke_enable = !!strokeEnable.checked;
-    scheduleStyleEmit();
-  });
-  strokeColor.addEventListener('input', function () {
-    S.style.stroke_color = strokeColor.value;
-    scheduleStyleEmit();
-  });
-  strokeWidth.addEventListener('input', function () {
-    S.style.stroke_width = Number(strokeWidth.value) || 0;
-    scheduleStyleEmit();
-  });
-  strokeLspace.addEventListener('input', function () {
-    S.style.line_spacing = Number(strokeLspace.value) || 0;
-    scheduleStyleEmit();
-  });
+  bindColorMenu(colorMenuEl, inlineColorInp, 'color');
+  bindColorMenu(bgMenuEl, inlineBgInp, 'bg');
+  renderRecentSwatches();
 
   /* ---- DOM -> model ---- */
   function blockTypeOf(el) {
