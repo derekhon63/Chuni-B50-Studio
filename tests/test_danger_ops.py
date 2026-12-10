@@ -336,6 +336,11 @@ class DangerOpsTest(unittest.TestCase):
         self.assertEqual(result["bytes_freed"], 0)
         self.assertEqual(result["skipped"], 0)
 
+    def test_is_within_rejects_root_itself(self):
+        self.assertFalse(danger_ops._is_within(self.data_root, self.data_root))
+        child = os.path.join(self.data_root, "videos", "downloads", "a.mp4")
+        self.assertTrue(danger_ops._is_within(child, self.data_root))
+
 
 if __name__ == "__main__":
     unittest.main()

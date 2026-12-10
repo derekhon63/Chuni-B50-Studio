@@ -301,13 +301,14 @@ def _manual_score_block(session, state: dict, refresh) -> None:
         if not song_name:
             widgets.notify_safe("請先填曲名", type="warning")
             return None
+        video_path = str(video.value or "").strip()
         record = {"song_name": song_name, "artist": str(artist.value or "").strip(),
                   "level_index": panel.int_or(diff.value, 3),
                   "level": panel.float_or(level.value, 0.0),
                   "score": panel.int_or(score.value, 0),
-                  "full_combo": str(combo.value or ""),
-                  "video_path": str(video.value or "").strip()}
-        return {"record": record, "insert_mode": panel.insert_mode_of(mode)}
+                  "full_combo": str(combo.value or ""), "video_path": video_path}
+        return {"record": record, "insert_mode": panel.insert_mode_of(mode),
+                "video_path": video_path}
 
     button.on_click(panel.insert_handler(
         session, state, refresh, "插入 B30 模版卡", "b30_template", build_payload, button,

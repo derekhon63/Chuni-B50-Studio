@@ -45,7 +45,8 @@ def _is_within(target, root) -> bool:
     target_norm = os.path.normcase(_real(target))
     root_norm = os.path.normcase(_real(root))
     try:
-        return os.path.commonpath([target_norm, root_norm]) == root_norm
+        return (os.path.commonpath([target_norm, root_norm]) == root_norm
+                and target_norm != root_norm)
     except ValueError:  # Windows 不同磁碟
         return False
 

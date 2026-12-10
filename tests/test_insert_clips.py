@@ -452,6 +452,18 @@ class InsertB30TemplateTest(SaveFixture):
         self.assertIn("找不到", job["error"])
         self.assertTrue(any("失敗" in entry.get("message", "") for entry in job["log"]))
 
+    def test_template_reads_record_video_path_without_bg_download(self):
+        self._patch("core.card_jobs.generate_one", side_effect=self._fake_generate_one)
+        local_mp4 = self._touch(os.path.join(self.downloads_dir, "manual-MASTER.mp4"))
+        rec = dict(self.record, video_path=local_mp4)
+        result = TC.insert_main_clip(
+            self.paths, "b30_template",
+            {"record": rec, "videos_dir": self.downloads_dir},
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertIsNone(result["download_job_id"])
+        self.assertTrue(self._main()[result["index"]]["video"].endswith("manual-MASTER.mp4"))
+
 
 class BackgroundDownloadJobTest(SaveFixture):
     def _start(self, downloader):
@@ -485,6 +497,7 @@ class BackgroundDownloadJobTest(SaveFixture):
         self.assertEqual(TLO.get_background_download_jobs(self.save_id), [])
 
     def test_local_video_reuse_returns_ok_without_thread(self):
+        self._write_config([make_main_clip("Other_9")])
         self._touch(os.path.join(self.downloads_dir, "4321-MASTER.mp4"))
         job = TLO.start_background_clip_download(
             self.save_id, "Other_9",
@@ -495,6 +508,7 @@ class BackgroundDownloadJobTest(SaveFixture):
         self.assertEqual(job["status"], "ok")
         self.assertTrue(job["synced"])
         self.assertTrue(job["video_path"].endswith("4321-MASTER.mp4"))
+        self.assertTrue(self._main()[0]["video"].endswith("4321-MASTER.mp4"))
 
 
 if __name__ == "__main__":

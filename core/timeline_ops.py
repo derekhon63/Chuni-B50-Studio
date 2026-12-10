@@ -1370,6 +1370,12 @@ def start_background_clip_download(
         expected_video = os.path.normpath(os.path.join(videos_dir, f"{song_id}-{diff_label}.mp4"))
         if is_artifact_valid(resolve_data_path(expected_video)):
             now = _iso_now()
+            synced = True
+            if str(video_config_path or "").strip() and os.path.isfile(str(video_config_path)):
+                try:
+                    synced = bool(_bg_attach_video(video_config_path, clip_id, expected_video))
+                except Exception:  # noqa: BLE001 - 回寫失敗只標未同步，不中斷沿用
+                    synced = False
             job = {
                 "job_id": job_id, "save_id": save_id, "clip_id": clip_id,
                 "song_name": song_label, "level_index": level_index,
@@ -1377,7 +1383,7 @@ def start_background_clip_download(
                 "log": [{"ts": now, "level": "info",
                          "message": f"本地已有有效影片，直接沿用：{expected_video}"}],
                 "started_at": now, "updated_at": now,
-                "video_path": expected_video, "synced": True,
+                "video_path": expected_video, "synced": synced,
             }
             with _BG_DL_LOCK:
                 _BG_DL_JOBS[job_id] = job

@@ -70,7 +70,7 @@ def _body(session, dialog, refresher, refresh) -> None:
                  ).classes("text-[11px] wb-muted")
     else:
         ui.label("「更新成績圖存檔路徑」會用當前模版重算 main_image 並覆寫 "
-                 "video_configs.json；其餘三顆都是刪檔，二次確認後不可撤銷。"
+                 "video_configs.json；其餘兩顆都是刪檔，二次確認後不可撤銷。"
                  ).classes("text-[11px] wb-muted")
 
 

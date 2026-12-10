@@ -565,7 +565,7 @@ def insert_main_clip(save_paths, kind, payload, *, section="main", current_idx=0
                 str(resolved_paths.get("image_dir") or ""),
                 videos_dir,
                 existing_clips=list(video_config.get("main") or []),
-                video_path=str(payload.get("video_path") or ""),
+                video_path=str(payload.get("video_path") or record.get("video_path") or ""),
                 duration=_as_insert_int(payload.get("duration"), 10, "時長"),
                 region=str(payload.get("region") or ""),
                 is_other_card=bool(payload.get("is_other_card", True)),

@@ -99,22 +99,22 @@ def insert_area(session, state: dict, refresh) -> None:
     """
 
     @ui.refreshable
-    def form_area() -> None:
-        edit_insert_panel.insert_form(state.get("insert_kind") or "b30_song",
-                                      session, state, refresh)
+    def area() -> None:
+        current = state.get("insert_kind") or "b30_song"
+        with ui.row().classes("gap-1 flex-wrap items-center"):
+            ui.label("新增類型").classes("text-xs wb-muted")
+            for kind, label in INSERT_MODES:
+                widgets.chip(label, current == kind,
+                             _pick_insert_kind(state, kind, area))
+        edit_insert_panel.insert_form(current, session, state, refresh)
 
-    with ui.row().classes("gap-1 flex-wrap items-center"):
-        ui.label("新增類型").classes("text-xs wb-muted")
-        for kind, label in INSERT_MODES:
-            widgets.chip(label, state.get("insert_kind") == kind,
-                         _pick_insert_kind(state, kind, form_area))
-    form_area()
+    area()
 
 
-def _pick_insert_kind(state: dict, kind: str, form_area):
+def _pick_insert_kind(state: dict, kind: str, area):
     def on_pick() -> None:
         state["insert_kind"] = kind
-        form_area.refresh()
+        area.refresh()
     return on_pick
 
 

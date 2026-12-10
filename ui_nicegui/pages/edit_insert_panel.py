@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 
 from nicegui import ui
@@ -277,7 +278,7 @@ def background_status_block(session, state: dict, refresh) -> None:
                 ui.button("知道了", on_click=_bg_dismiss(session, state, info, block)).props(
                     "dense flat no-caps")
                 if str((job or {}).get("status") or "") == "ok":
-                    ui.button("重新載入片段", on_click=_bg_reload(refresh)).props(
+                    ui.button("重新載入片段", on_click=_bg_reload(state, refresh)).props(
                         "dense flat no-caps")
         else:
             ui.timer(BG_POLL_SECONDS, _bg_poll(block), once=True)
@@ -328,10 +329,15 @@ def _bg_poll(block):
     return on_tick
 
 
-def _bg_reload(refresh):
-    """下載完成後重讀片段清單，讓剛寫回的 video 欄反映到時間軸與檢查器。"""
+def _bg_reload(state: dict, refresh):
+    """下載完成後清片段快取並重載畫面與播放器，讓剛寫回的 video 欄立刻生效。"""
     async def on_reload() -> None:
+        state["clips"] = []
         await refresh()
+        if widgets.ui_alive():
+            ui.run_javascript(
+                "window.chugenLoadPlayer && window.chugenLoadPlayer(%s, %d);"
+                % (json.dumps(state.get("section") or "main"), int(state.get("idx") or 0)))
     return on_reload
 
 
