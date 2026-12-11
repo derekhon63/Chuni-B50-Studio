@@ -100,7 +100,7 @@ body { background:var(--wb-bg); color:var(--wb-text); }
 .wb-row-on { background:var(--wb-hover); border-radius:6px; }
 .wb-todo { background:var(--wb-todo-bg); border:1px dashed var(--wb-todo-border); border-radius:6px; }
 .wb-split { height:1px; background:var(--wb-border-soft); width:100%; }
-.wb-cat { color:var(--wb-text); justify-content:flex-start; }
+.wb-cat { color:var(--wb-text) !important; justify-content:flex-start; }
 .wb-cat-on { background:var(--wb-on) !important; color:var(--wb-on-text) !important; }
 .wb-cat-rail { border-right:1px solid var(--wb-border-soft); }
 .wb-dialog-head { border-bottom:1px solid var(--wb-border-soft); }

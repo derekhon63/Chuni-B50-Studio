@@ -124,7 +124,7 @@ def build_settings_body(session, style_editor, dark_mode, initial_section: str =
                     classes = "w-full wb-cat"
                     if key == state["name"]:
                         classes += " wb-cat-on"
-                    ui.button(label, on_click=pick(key)).props(
+                    ui.button(label, on_click=pick(key), color=None).props(
                         "dense flat no-caps align=left").classes(classes)
             with ui.column().classes("flex-1 min-w-0 overflow-y-auto gap-2 p-4"):
                 _paint_section(session, style_editor, dark_mode, state["name"], body)
