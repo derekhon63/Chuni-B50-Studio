@@ -478,7 +478,8 @@ class WebAssetTest(unittest.TestCase):
         for selector_group in re.findall(r"([^{}]+)\{", css):
             for selector in selector_group.split(","):
                 selector = selector.strip()
-                if selector and not selector.startswith("#nle-shell"):
+                if selector and not (selector.startswith("#nle-shell")
+                                     or selector.startswith("body.body--dark #nle-shell")):
                     bad.append(selector)
         self.assertEqual(bad, [], "timeline.css 有未隔離的選擇器")
 
