@@ -48,6 +48,9 @@ class WorkbenchSession(EditSession):
         self._log: list[dict] = []
         # 套用模板後是否重畫已生成素材：預設開啟，開關統一在 ⑤ 設定頁。
         self.regen_on_apply_theme: bool = True
+        # 全域外觀與語言偏好：auto 跟隨系統；語言目前只記錄，切換尚未實作。
+        self.theme_mode: str = "auto"
+        self.language: str = "zh-TW"
 
     # ---------------------------------------------------------------- 活動記錄
     def log(self, text: str, level: str = "info") -> None:

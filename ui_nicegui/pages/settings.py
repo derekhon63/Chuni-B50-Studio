@@ -18,55 +18,19 @@ from nicegui import ui
 from core import data_utils, oauth_utils, save_state, settings_ops, sheet_constant_sync
 from core.contracts import CoreError, NotReady
 from core.paths import APP_ROOT, DATA_ROOT, open_file_explorer
-from ui_nicegui import oauth, shell, status, widgets
+from ui_nicegui import oauth, settings_dialog, shell, status, widgets
 from ui_nicegui.pages import settings_style_panel
 
-SECTIONS = (
-    ("library", "曲庫與資料"),
-    ("theme", "模板與樣式"),
-    ("versions", "版本與定數"),
-    ("videos", "逐首來源"),
-    ("regen", "素材重生成"),
-    ("login", "查分器登入"),
-    ("about", "關於"),
-)
 APP_VERSION = "v2（NiceGUI 工作台）"
 
 
 def register(session) -> None:
     @ui.page("/settings")
     async def settings_page():
-        with shell.frame("⑤ 設定", session=session, active="/settings"):
-            view = {"name": "library"}
-            # 頁面級編輯器：彈窗只在這裡建一次（放進 refreshable 會每次重畫多一份）。
-            style_editor = settings_style_panel.create_editor(session, on_changed=None)
-
-            def on_pick(name: str, refresher) -> None:
-                def pick() -> None:
-                    view["name"] = name
-                    refresher.refresh()
-                return pick
-
-            @ui.refreshable
-            def panel() -> None:
-                builders = {
-                    "library": _library,
-                    "theme": lambda s, p: _theme(s, p, style_editor),
-                    "versions": _versions,
-                    "videos": _videos,
-                    "regen": _regen,
-                    "login": _login,
-                    "about": _about,
-                }
-                builders[view["name"]](session, panel)
-
-            with ui.row().classes("w-full gap-3 items-start"):
-                with ui.column().classes("w-[190px] gap-1"):
-                    for key, label in SECTIONS:
-                        ui.button(label, on_click=on_pick(key, panel)).props(
-                            "dense flat no-caps align=left").classes("w-full")
-                with ui.column().classes("flex-1 gap-2"):
-                    panel()
+        with shell.frame("⑤ 設定", session=session, active="/settings") as ctx:
+            # 沿用外殼層已建好的同一份樣式編輯器與 dark_mode（不再另建彈窗）。
+            settings_dialog.build_settings_body(session, ctx["style_editor"],
+                                                ctx["dark_mode"])
 
 
 LIBRARY_COLUMNS = [
@@ -330,4 +294,14 @@ def _about(session, panel) -> None:
         _folder_buttons()
 
 
-__all__ = ["register"]
+__all__ = [
+    "APP_VERSION",
+    "register",
+    "_about",
+    "_library",
+    "_login",
+    "_regen",
+    "_theme",
+    "_versions",
+    "_videos",
+]

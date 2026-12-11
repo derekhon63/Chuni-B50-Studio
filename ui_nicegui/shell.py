@@ -13,7 +13,8 @@ from contextlib import contextmanager
 
 from nicegui import ui
 
-from ui_nicegui import status, widgets
+from ui_nicegui import settings_dialog, status, widgets
+from ui_nicegui.pages import settings_style_panel
 
 STAGES = (
     ("①", "存檔", "/save"),
@@ -21,32 +22,84 @@ STAGES = (
     ("③", "剪輯", "/edit"),
     ("④", "匯出", "/export"),
 )
-SETTINGS = ("⑤", "設定", "/settings")
 
+# 色票一律走 CSS 變數：`:root` 是淺色盤，`body.body--dark` 保留原本深色票。
 STYLE = """
-.nicegui-content { padding:0; }
+:root {
+  --wb-bg:#f4f6f9;
+  --wb-header:#ffffff;
+  --wb-rail:#f8fafc;
+  --wb-footer:#ffffff;
+  --wb-card:#ffffff;
+  --wb-stat:#f1f5f9;
+  --wb-border:#dbe2ea;
+  --wb-border-soft:#e6ecf3;
+  --wb-text:#1e293b;
+  --wb-muted:#64748b;
+  --wb-hover:#eef2f7;
+  --wb-step:#334155;
+  --wb-step-num:#64748b;
+  --wb-on:#1d4ed8;
+  --wb-on-text:#ffffff;
+  --wb-on-sub:#dbeafe;
+  --wb-chip:#f1f5f9;
+  --wb-chip-text:#334155;
+  --wb-chip-on:#1d3a6b;
+  --wb-todo-bg:#fff8e6;
+  --wb-todo-border:#d9b96a;
+}
+body.body--dark {
+  --wb-bg:#0f1218;
+  --wb-header:#12151c;
+  --wb-rail:#0d1016;
+  --wb-footer:#12151c;
+  --wb-card:#1a1f27;
+  --wb-stat:#151a21;
+  --wb-border:#2a3342;
+  --wb-border-soft:#232b37;
+  --wb-text:#e2e8f0;
+  --wb-muted:#93a1b5;
+  --wb-hover:#1e2632;
+  --wb-step:#c7d2e0;
+  --wb-step-num:#8fa0b8;
+  --wb-on:#1d4ed8;
+  --wb-on-text:#ffffff;
+  --wb-on-sub:#dbeafe;
+  --wb-chip:#151a21;
+  --wb-chip-text:#c7d2e0;
+  --wb-chip-on:#1d3a6b;
+  --wb-todo-bg:#211d16;
+  --wb-todo-border:#5a4a2a;
+}
+.nicegui-content { padding:0; min-width:0; }
 .q-btn, .q-tab, .q-item { text-transform:none; }
-body { background:#0f1218; }
+body { background:var(--wb-bg); color:var(--wb-text); }
 .wb-main { width:100%; max-width:100%; margin:0; padding:14px 18px 58px 18px; min-width:0; }
-.nicegui-content { min-width:0; }
-.wb-card { background:#1a1f27; border:1px solid #2a3342; border-radius:10px; min-width:0; }
-.wb-muted { color:#93a1b5; }
-.wb-stat { background:#151a21; border:1px solid #27303d; border-radius:8px; min-width:96px; }
-.wb-chip { border:1px solid #2c3644; border-radius:999px; padding:0 10px; min-height:26px;
-           font-size:12px; color:#c7d2e0; }
-.wb-chip-on { background:#1d3a6b; border-color:#2f6fbf; color:#fff; }
-.wb-step { display:flex; width:100%; text-decoration:none; color:#c7d2e0;
+.wb-header { background:var(--wb-header); border-bottom:1px solid var(--wb-border-soft); }
+.wb-rail { background:var(--wb-rail); border-right:1px solid var(--wb-border-soft); }
+.wb-footer { background:var(--wb-footer); border-top:1px solid var(--wb-border-soft); }
+.wb-card { background:var(--wb-card); border:1px solid var(--wb-border); border-radius:10px; min-width:0; }
+.wb-muted { color:var(--wb-muted); }
+.wb-stat { background:var(--wb-stat); border:1px solid var(--wb-border); border-radius:8px; min-width:96px; }
+.wb-chip { border:1px solid var(--wb-border); border-radius:999px; padding:0 10px; min-height:26px;
+           font-size:12px; color:var(--wb-chip-text); }
+.wb-chip-on { background:var(--wb-chip-on); border-color:#2f6fbf; color:#fff; }
+.wb-step { display:flex; width:100%; text-decoration:none; color:var(--wb-step);
            padding:7px 10px; border-radius:8px; margin-bottom:2px; }
-.wb-step:hover { background:#1e2632; }
-.wb-step-on { background:#1d4ed8; color:#fff; }
-.wb-step-num { width:18px; color:#8fa0b8; font-size:12px; }
-.wb-step-on .wb-step-num { color:#dbeafe; }
-.wb-step-sub { font-size:11px; color:#8fa0b8; }
-.wb-step-on .wb-step-sub { color:#dbeafe; }
-.wb-rail-title { font-size:10px; letter-spacing:.14em; color:#6f7f95; margin:6px 0 4px 10px; }
-.wb-row-on { background:#1c2634; border-radius:6px; }
-.wb-todo { background:#211d16; border:1px dashed #5a4a2a; border-radius:6px; }
-.wb-split { height:1px; background:#232b37; width:100%; }
+.wb-step:hover { background:var(--wb-hover); }
+.wb-step-on { background:var(--wb-on); color:var(--wb-on-text); }
+.wb-step-num { width:18px; color:var(--wb-step-num); font-size:12px; }
+.wb-step-on .wb-step-num { color:var(--wb-on-sub); }
+.wb-step-sub { font-size:11px; color:var(--wb-step-num); }
+.wb-step-on .wb-step-sub { color:var(--wb-on-sub); }
+.wb-rail-title { font-size:10px; letter-spacing:.14em; color:var(--wb-muted); margin:6px 0 4px 10px; }
+.wb-row-on { background:var(--wb-hover); border-radius:6px; }
+.wb-todo { background:var(--wb-todo-bg); border:1px dashed var(--wb-todo-border); border-radius:6px; }
+.wb-split { height:1px; background:var(--wb-border-soft); width:100%; }
+.wb-cat { color:var(--wb-text); justify-content:flex-start; }
+.wb-cat-on { background:var(--wb-on) !important; color:var(--wb-on-text) !important; }
+.wb-cat-rail { border-right:1px solid var(--wb-border-soft); }
+.wb-dialog-head { border-bottom:1px solid var(--wb-border-soft); }
 """
 
 
@@ -87,7 +140,7 @@ def _activity_bar(session) -> None:
                 ui.button("清空", on_click=clear_log).props("dense flat no-caps")
             _log_body(sess)
 
-    with ui.footer().classes("wb-footer w-full px-4 py-1").style("background:#12151c"):
+    with ui.footer().classes("wb-footer w-full px-4 py-1"):
         @ui.refreshable
         def bar() -> None:
             paths = session.paths()
@@ -128,9 +181,8 @@ def _activity_bar(session) -> None:
 
 
 # ---------------------------------------------------------------- 頁首
-def _header(title: str, session) -> None:
-    with ui.header().classes("wb-header items-center gap-3 px-4 py-2").style(
-            "background:#12151c;border-bottom:1px solid #232b37"):
+def _header(title: str, session, open_settings) -> None:
+    with ui.header().classes("wb-header items-center gap-3 px-4 py-2"):
         ui.label("CHU-GEN").classes("text-[10px] tracking-widest wb-muted")
         ui.label(title).classes("text-base font-bold")
         ui.space()
@@ -144,7 +196,8 @@ def _header(title: str, session) -> None:
                     save_button.set_text(text)
 
             ui.timer(1.5, refresh_save)
-        ui.link("設定", "/settings").classes("text-xs wb-muted")
+        ui.button(icon="settings", on_click=open_settings).props(
+            "dense flat round").tooltip("設定")
 
 
 def _goto_save() -> None:
@@ -152,17 +205,18 @@ def _goto_save() -> None:
 
 
 # ---------------------------------------------------------------- 左側流程列
-def _rail(session, active: str) -> None:
+def _rail(session, active: str, open_settings) -> None:
     with ui.left_drawer(fixed=True, bordered=True).props(
-            ":breakpoint=768").style(
-            "background:#0d1016;border-right:1px solid #232b37;width:206px"):
-        with ui.column().classes("w-full gap-0 p-2"):
+            ":breakpoint=768").classes("wb-rail").style("width:206px"):
+        with ui.column().classes("w-full h-full gap-0 p-2"):
             ui.label("流程").classes("wb-rail-title")
             badges = status.rail_badges(session) if session is not None else {}
             for number, label, path in STAGES:
                 _step(number, label, path, active, badges.get(path, ""))
+            ui.space()
             ui.element("div").classes("wb-split my-2")
-            _step(*SETTINGS, active, "全域設定與工具")
+            ui.button("設定", icon="settings", on_click=open_settings).props(
+                "dense flat no-caps align=left").classes("w-full wb-cat")
 
 
 def _step(number: str, label: str, path: str, active: str, sub: str) -> None:
@@ -179,12 +233,29 @@ def _step(number: str, label: str, path: str, active: str, sub: str) -> None:
 # ---------------------------------------------------------------- 入口
 @contextmanager
 def frame(title: str, *, session=None, active: str = ""):
-    """頁面外殼：頁首、左側流程列、內容區、底部活動列。內容區 yield 給頁面填。"""
+    """頁面外殼：頁首、左側流程列、內容區、底部活動列。內容區 yield 給頁面填。
+
+    yield 一個 dict（`dark_mode`／`style_editor`）：只有 ⑤ 設定頁需要拿同一份實例
+    再畫一次內容；其他頁照舊 `with shell.frame(...)` 即可。
+    """
     ui.add_head_html(f"<style>{STYLE}</style>")
-    _header(title, session)
-    _rail(session, active)
+    dark_mode = None
+    style_editor = None
+    dialog = None
+    if session is not None:
+        dark_mode = ui.dark_mode(settings_dialog.initial_dark_value(session))
+        # 樣式編輯器與設定彈窗都在 frame 層級各建一次（不放進 refreshable）。
+        style_editor = settings_style_panel.create_editor(session, on_changed=None)
+        dialog = settings_dialog.create_settings_dialog(session, style_editor, dark_mode)
+
+    def open_settings() -> None:
+        if dialog is not None:
+            dialog.open()
+
+    _header(title, session, open_settings)
+    _rail(session, active, open_settings)
     with ui.column().classes("wb-main gap-3"):
-        yield
+        yield {"dark_mode": dark_mode, "style_editor": style_editor}
     if session is not None:
         _activity_bar(session)
 
