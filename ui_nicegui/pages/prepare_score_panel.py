@@ -28,15 +28,15 @@ from nicegui import ui
 
 from core import b50_edit_ops
 from core.page_utils import calculate_rating
-from ui_nicegui import status, widgets
+from ui_nicegui import i18n, status, widgets
 
 SCORE_MAX = 1_010_000
 # 難度：B50 只收 EXPERT(2)／MASTER(3)／ULTIMA(4)，key＝存檔的 level_index，value＝顯示字。
 DIFFICULTY_LABELS = {2: "EXPERT", 3: "MASTER", 4: "ULTIMA"}
-COMBO_OPTIONS = {"": "空", "fullcombo": "fullcombo", "alljustice": "alljustice"}
-CHAIN_OPTIONS = {"": "空", "fullchain": "fullchain", "fullchain2": "fullchain2"}
-NO_LEVEL_HINT = "Rating 預覽：—（這筆記錄沒有 level 定數，存檔後由 core 依曲庫重算）"
-SAVED_HINT = "已保存；若底圖已生成，請到「② 一鍵產出」勾選強制重畫"
+COMBO_OPTIONS = {"": "", "fullcombo": "fullcombo", "alljustice": "alljustice"}
+CHAIN_OPTIONS = {"": "", "fullchain": "fullchain", "fullchain2": "fullchain2"}
+NO_LEVEL_HINT = "prepare.score.no_level_hint"
+SAVED_HINT = "prepare.score.saved_hint"
 # `level`／`level_next` 留空視為「不改」：core 的 `_validate_field` 不接受 None。
 BLANK_MEANS_KEEP = ("level", "level_next", "clip_id")
 
@@ -99,6 +99,10 @@ class ScoreEditor:
         self._container = None
         self._build_shell()
 
+    @property
+    def lang(self) -> str:
+        return self.session.language
+
     # ------------------------------------------------------------ 對外
     def open(self, index=None) -> None:
         """打開彈窗並重讀清單；`index` 是要定位的清單位置（None＝第一筆）。"""
@@ -110,7 +114,7 @@ class ScoreEditor:
         self._show_notice("")
         self._container.clear()
         with self._container:
-            ui.label("讀取成績清單……").classes("text-xs wb-muted")
+            ui.label(i18n.t("prepare.score.loading", self.lang)).classes("text-xs wb-muted")
         self._dialog.open()
         if self._loading:
             return
@@ -128,9 +132,11 @@ class ScoreEditor:
         self._dialog = ui.dialog().props("persistent")
         with self._dialog, widgets.card(padding="px-4 py-3"):
             with ui.row().classes("w-full items-center gap-2"):
-                ui.label("改 B50 分數").classes("text-sm font-bold")
+                ui.label(i18n.t("prepare.score.title", self.lang)).classes(
+                    "text-sm font-bold")
                 ui.space()
-                ui.button("關閉", on_click=self._close).props("dense flat no-caps")
+                ui.button(i18n.t("common.close", self.lang),
+                          on_click=self._close).props("dense flat no-caps")
             self._container = ui.column().classes("w-full gap-2 min-w-0")
             self._error = ui.label("").classes(
                 "text-xs wb-err whitespace-pre-line break-words min-w-0")
@@ -141,16 +147,16 @@ class ScoreEditor:
 
     def _close(self) -> None:
         self._dialog.close()
-
     # ------------------------------------------------------------ 讀清單
     async def _load(self) -> None:
         """讀成績清單（經 `run_task`）；成功才建表單，失敗只顯示錯誤列。"""
         self._loading = False
         paths = self.session.paths()
         if not paths:
-            self._show_load_error("尚未選擇存檔")
+            self._show_load_error(i18n.t("common.no_save", self.lang))
             return
-        result = await widgets.run_task(self.session, "讀 B50 成績",
+        result = await widgets.run_task(self.session,
+                                        i18n.t("prepare.score.load_task", self.lang),
                                         b50_edit_ops.load_b50_records, dict(paths))
         if not widgets.ui_alive():
             return
@@ -159,7 +165,7 @@ class ScoreEditor:
             return
         self._records = [rec for rec in (result["result"] or [])]
         if not self._records:
-            self._show_load_error("這份存檔還沒有成績記錄（b30_config.json 是空陣列）")
+            self._show_load_error(i18n.t("prepare.score.no_records", self.lang))
             return
         self._build()
         self._fill(self._requested)
@@ -169,51 +175,58 @@ class ScoreEditor:
         self._records = []
         self._container.clear()
         with self._container:
-            ui.label(f"讀不到成績清單：{text}").classes(
+            ui.label(i18n.t("prepare.score.load_failed", self.lang, error=text)).classes(
                 "text-xs wb-err whitespace-normal break-words min-w-0")
 
     # ------------------------------------------------------------ 表單
     def _build(self) -> None:
         """建一次表單（清單讀到之後）；之後換曲只改 `value`，不重建 DOM。"""
+        lang = self.lang
+        empty = i18n.t("common.empty", lang)
+        combo_options = {**COMBO_OPTIONS, "": empty}
+        chain_options = {**CHAIN_OPTIONS, "": empty}
         self._container.clear()
         with self._container:
-            self._song = ui.select(self._song_options(), label="選曲",
-                                   on_change=self._on_song_change).classes(
+            self._song = ui.select(self._song_options(), label=i18n.t(
+                "prepare.score.song", lang), on_change=self._on_song_change).classes(
                 "w-full").props("dense")
             with ui.row().classes("w-full gap-2 flex-wrap items-start"):
                 self._difficulty = ui.select(
-                    DIFFICULTY_LABELS, label="難度",
+                    DIFFICULTY_LABELS, label=i18n.t("prepare.score.difficulty", lang),
                     on_change=self._on_rating_input).classes("w-32").props("dense")
-                self._score = ui.number(label="分數", value=0, min=0, max=SCORE_MAX,
-                                        step=100, format="%d",
+                self._score = ui.number(label=i18n.t("prepare.score.score", lang), value=0,
+                                        min=0, max=SCORE_MAX, step=100, format="%d",
                                         on_change=self._on_rating_input).classes(
                     "w-40").props("dense")
-                self._level = ui.number(label="等級 level", step=0.1,
+                self._level = ui.number(label=i18n.t("prepare.score.level", lang), step=0.1,
                                         on_change=self._on_rating_input).classes(
                     "w-32").props("dense")
-                self._level_next = ui.number(label="下版本等級", step=0.1).classes(
+                self._level_next = ui.number(
+                    label=i18n.t("prepare.score.level_next", lang), step=0.1).classes(
                     "w-32").props("dense")
             with ui.row().classes("w-full gap-2 flex-wrap items-start"):
                 self._clip = ui.input(label="clip_id").classes("w-56").props("dense")
-                self._combo = ui.select(COMBO_OPTIONS, label="Combo").classes(
+                self._combo = ui.select(combo_options, label="Combo").classes(
                     "w-40").props("dense")
-                self._chain = ui.select(CHAIN_OPTIONS, label="Chain").classes(
+                self._chain = ui.select(chain_options, label="Chain").classes(
                     "w-40").props("dense")
-                self._plays = ui.number(label="遊玩次數", value=0, min=0, step=1,
-                                        format="%d").classes("w-32").props("dense")
-            self._rating = ui.label(NO_LEVEL_HINT).classes("text-xs wb-info")
+                self._plays = ui.number(label=i18n.t("prepare.score.play_count", lang),
+                                        value=0, min=0, step=1, format="%d").classes(
+                    "w-32").props("dense")
+            self._rating = ui.label(i18n.t(NO_LEVEL_HINT, lang)).classes("text-xs wb-info")
             self._level_note = ui.label("").classes("text-[11px] wb-muted")
             with ui.row().classes("w-full justify-end gap-2"):
-                ui.button("取消", on_click=self._close).props("dense flat no-caps")
-                ui.button("保存", on_click=self._save).props(
+                ui.button(i18n.t("common.cancel", lang),
+                          on_click=self._close).props("dense flat no-caps")
+                ui.button(i18n.t("common.save_changes", lang), on_click=self._save).props(
                     "dense unelevated color=primary no-caps")
-
     def _song_options(self) -> dict:
         """選曲下拉：`曲名｜難度｜分數`，value 是清單位置（core 的 index）。"""
         options = {}
         for i, record in enumerate(self._records):
             item = record if isinstance(record, dict) else {}
-            name = _text(item.get("song_name")) or f"第 {i + 1} 筆"
+            name = _text(item.get("song_name")) or i18n.t(
+                "prepare.score.record_no", self.lang, number=i + 1)
             difficulty = DIFFICULTY_LABELS.get(item.get("level_index"), "—")
             options[i] = f"{name}｜{difficulty}｜{_as_int(item.get('score'), 0)}"
         return options
@@ -283,20 +296,18 @@ class ScoreEditor:
         score = _as_int(getattr(self._score, "value", 0), 0)
         if not isinstance(constant, (int, float)) or isinstance(constant, bool) \
                 or float(constant) <= 0:
-            self._rating.text = NO_LEVEL_HINT
-            self._level_note.text = (
-                "這筆記錄的 level 是空的：在「等級 level」手填定數，預覽會即時更新。")
+            self._rating.text = i18n.t(NO_LEVEL_HINT, self.lang)
+            self._level_note.text = i18n.t("prepare.score.level_empty_hint", self.lang)
             return
         rating = calculate_rating(score, float(constant))
-        self._rating.text = f"Rating 預覽：{rating:.2f}（存檔後以 core 重算為準）"
+        self._rating.text = i18n.t("prepare.score.rating_preview", self.lang,
+                                   rating=rating)
         if from_saved:
-            self._level_note.text = (
-                f"預覽用的是存檔原等級 {float(constant):g}；等級留空＝不改，"
-                "存檔後由 core 依區服／曲庫重算。")
+            self._level_note.text = i18n.t(
+                "prepare.score.rating_saved", self.lang, level=float(constant))
             return
-        self._level_note.text = (
-            f"預覽用的是手填等級 {float(constant):g}（即時更新）；"
-            "存檔後仍以 core 依區服／曲庫重算為準。")
+        self._level_note.text = i18n.t(
+            "prepare.score.rating_manual", self.lang, level=float(constant))
 
     # ------------------------------------------------------------ 保存
     def _changed_fields(self) -> dict:
@@ -328,13 +339,14 @@ class ScoreEditor:
             return
         patch = self._changed_fields()
         if not patch:
-            self._show_notice("沒有改動")
+            self._show_notice(i18n.t("prepare.score.no_changes", self.lang))
             return
         paths = self.session.paths()
         if not paths:
-            self._show_error("尚未選擇存檔")
+            self._show_error(i18n.t("common.no_save", self.lang))
             return
-        result = await widgets.run_task(self.session, "保存成績",
+        result = await widgets.run_task(self.session,
+                                        i18n.t("prepare.score.save_task", self.lang),
                                         b50_edit_ops.update_b50_record,
                                         dict(paths), self._index, patch)
         if not result["ok"]:
@@ -342,9 +354,11 @@ class ScoreEditor:
             return
         payload = dict(result["result"] or {})
         record = dict(payload.get("record") or {})
-        title = _text(record.get("song_name")) or f"第 {self._index + 1} 筆"
-        self.session.log(f"成績已保存：{title}｜Rating {payload.get('rating')}", "ok")
-        widgets.notify_safe(SAVED_HINT, type="positive")
+        title = _text(record.get("song_name")) or i18n.t(
+            "prepare.score.record_no", self.lang, number=self._index + 1)
+        self.session.log(i18n.t("prepare.score.log_saved", self.lang, title=title,
+                                rating=payload.get("rating")), "ok")
+        widgets.notify_safe(i18n.t(SAVED_HINT, self.lang), type="positive")
         status.forget(self.session)
         self._dialog.close()
         await self._saved()

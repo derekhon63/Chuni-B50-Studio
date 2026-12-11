@@ -21,13 +21,13 @@ from nicegui import ui
 
 from core import timeline_commands, timeline_ops
 from core.variables import REVERSE_LEVEL_LABELS
-from ui_nicegui import widgets
+from ui_nicegui import i18n, widgets
 
-# 插入位置三選：UI 文案 → `timeline_ops.resolve_insert_index` 的 mode。
+# 插入位置三選：UI 文案 key → `timeline_ops.resolve_insert_index` 的 mode。
 INSERT_MODE_OPTIONS = {
-    "after_current": "當前段之後",
-    "n1_b30_boundary": "N1 與 B30 交界",
-    "end": "軌道末尾",
+    "after_current": "edit.insert.mode_after_current",
+    "n1_b30_boundary": "edit.insert.mode_n1_b30",
+    "end": "edit.insert.mode_end",
 }
 
 # T13 背景下載的輪詢週期（秒）：任務表是記憶體快照，每 2 秒讀一次很便宜。
@@ -46,7 +46,8 @@ def insert_form(kind: str, session, state: dict, refresh) -> None:
         "old_card": forms.old_card_form,
     }.get(str(kind or ""))
     if builder is None:
-        widgets.empty("未知的新增類型", "請改選「存檔曲目／過渡影片／B30 模版卡／舊卡」")
+        widgets.empty(i18n.t("edit.insert.unknown_kind", session.language),
+                      i18n.t("edit.insert.unknown_kind_hint", session.language))
         return
     builder(session, state, refresh)
 
@@ -115,9 +116,12 @@ def selected_index(select, total: int) -> int:
 
 
 # ---------------------------------------------------------------- 共用控件
-def insert_mode_select(label: str = "插入位置"):
+def insert_mode_select(session, label_key: str = "edit.insert.mode_label"):
     """插入位置三選；回傳的 select 值就是 core 的 `insert_mode`。"""
-    return ui.select(INSERT_MODE_OPTIONS, value="after_current", label=label).props(
+    labels = {mode: i18n.t(key, session.language)
+              for mode, key in INSERT_MODE_OPTIONS.items()}
+    return ui.select(labels, value="after_current",
+                     label=i18n.t(label_key, session.language)).props(
         "dense").classes("w-full")
 
 
@@ -159,13 +163,15 @@ def record_picker(session, state: dict, refresh, records: list) -> None:
     labels = {i: record_label(rec) for i, rec in enumerate(records)}
     pick = state.get("insert_record_pick")
     pick = pick if isinstance(pick, int) and 0 <= pick < len(records) else 0
-    select = ui.select(labels, value=pick, label="選擇成績記錄").props(
+    select = ui.select(labels, value=pick,
+                       label=i18n.t("edit.insert.pick_record", session.language)).props(
         "dense options-dense").classes("w-full")
     select.on_value_change(pick_changed(state, "insert_record_pick", select))
-    mode = insert_mode_select("插入位置（模版卡）")
-    button = ui.button("插入 B30 模版卡").props("dense no-caps")
+    mode = insert_mode_select(session, "edit.insert.mode_template")
+    label = i18n.t("edit.insert.insert_template", session.language)
+    button = ui.button(label).props("dense no-caps")
     button.on_click(insert_handler(
-        session, state, refresh, "插入 B30 模版卡", "b30_template",
+        session, state, refresh, label, "b30_template",
         _template_payload(records, select, mode), button, template_finish(session, state)))
 
 
@@ -186,11 +192,11 @@ def template_finish(session, state: dict):
     def on_finish(data: dict) -> str:
         job_id = str(data.get("download_job_id") or "")
         if not job_id:
-            return "已匹配本地影片並插入"
+            return i18n.t("edit.insert.matched", session.language)
         state["insert_bg"] = {"save_id": str(session.save_id or ""),
                               "clip_id": str(data.get("clip_id") or ""),
                               "job_id": job_id}
-        return "本地沒有影片，已開始背景下載（素材庫上方會自動更新）"
+        return i18n.t("edit.insert.bg_download", session.language)
     return on_finish
 
 
@@ -204,7 +210,8 @@ async def do_insert(session, state: dict, label: str, kind: str, payload: dict) 
         save_paths(session), kind, payload, current_idx=current_idx)
     if not result["ok"]:
         return {"ok": False, "index": -1, "clip_id": "", "download_job_id": None,
-                "message": "", "error": str(result.get("error") or "未知錯誤")}
+                "message": "", "error": str(result.get("error") or
+                                             i18n.t("common.unknown_error", session.language))}
     data = dict(result["result"] or {})
     data.setdefault("download_job_id", None)
     data.setdefault("message", "")
@@ -212,9 +219,10 @@ async def do_insert(session, state: dict, label: str, kind: str, payload: dict) 
     return data
 
 
-def insert_error_text(data: dict) -> str:
+def insert_error_text(data: dict, lang=None) -> str:
     """插入失敗要顯示的人話：core 的 `message` 優先（可能補充原因），其次 `error`。"""
-    return str((data or {}).get("message") or (data or {}).get("error") or "未知錯誤")
+    return str((data or {}).get("message") or (data or {}).get("error")
+               or i18n.t("common.unknown_error", lang))
 
 
 async def after_insert(session, state: dict, refresh, result: dict) -> None:
@@ -235,12 +243,15 @@ def insert_handler(session, state: dict, refresh, label: str, kind: str,
         if payload is None:
             return
         button.disable()
+        lang = session.language
         data = await do_insert(session, state, label, kind, payload)
         if not data.get("ok"):
             button.enable()
-            widgets.notify_safe(f"{label}失敗：{insert_error_text(data)}", type="negative")
+            widgets.notify_safe(i18n.t("edit.insert.failed", lang, label=label,
+                                       error=insert_error_text(data, lang)), type="negative")
             return
-        text = finish(data) if finish is not None else f"{label}完成"
+        text = finish(data) if finish is not None else i18n.t(
+            "edit.insert.done", lang, label=label)
         if not widgets.notify_safe(text, type="positive"):
             return
         await after_insert(session, state, refresh, data)
@@ -270,15 +281,17 @@ def background_status_block(session, state: dict, refresh) -> None:
         if not info:
             return
         job = _find_bg_job(session, info)
-        text, css, done = _bg_job_view(job)
+        text, css, done = _bg_job_view(job, session.language)
         prefix = f"[{info.get('clip_id')}] " if info.get("clip_id") else ""
         ui.label(prefix + text).classes(f"text-xs break-all {css}")
         if done:
             with ui.row().classes("gap-1 flex-wrap"):
-                ui.button("知道了", on_click=_bg_dismiss(session, state, info, block)).props(
+                ui.button(i18n.t("edit.bg.dismiss", session.language),
+                          on_click=_bg_dismiss(session, state, info, block)).props(
                     "dense flat no-caps")
                 if str((job or {}).get("status") or "") == "ok":
-                    ui.button("重新載入片段", on_click=_bg_reload(state, refresh)).props(
+                    ui.button(i18n.t("edit.bg.reload", session.language),
+                              on_click=_bg_reload(state, refresh)).props(
                         "dense flat no-caps")
         else:
             ui.timer(BG_POLL_SECONDS, _bg_poll(block), once=True)
@@ -305,21 +318,22 @@ def _last_log(job: dict) -> str:
     return str((entries[-1] or {}).get("message") or "") if entries else ""
 
 
-def _bg_job_view(job):
+def _bg_job_view(job, lang=None):
     """任務快照 → (顯示文字, 顏色 class, 是否已結束)；結束＝ok／failed／查無任務。"""
     if job is None:
-        return ("背景下載任務已結束或被關閉；請回時間軸確認該片段的影片欄。",
-                "wb-muted", True)
+        return (i18n.t("edit.bg.closed", lang), "wb-muted", True)
     status = str(job.get("status") or "")
     if status == "ok":
         if job.get("synced", True):
-            return ("下載完成並已寫回片段。", "wb-ok", True)
-        return ("下載完成，但回寫剪輯配置失敗：" + (_last_log(job) or "見活動記錄"),
+            return (i18n.t("edit.bg.done", lang), "wb-ok", True)
+        return (i18n.t("edit.bg.write_failed", lang,
+                       error=_last_log(job) or i18n.t("edit.bg.see_log", lang)),
                 "wb-warn", True)
     if status == "failed":
-        return (f"下載失敗：{job.get('error') or '未知錯誤'}"
-                f"（日誌末條：{_last_log(job) or '—'}）", "wb-err", True)
-    return ("背景下載中…（每 2 秒更新；完成後自動寫回片段）", "wb-info", False)
+        return (i18n.t("edit.bg.failed", lang,
+                       error=job.get('error') or i18n.t("common.unknown_error", lang),
+                       log=_last_log(job) or '—'), "wb-err", True)
+    return (i18n.t("edit.bg.running", lang), "wb-info", False)
 
 
 def _bg_poll(block):

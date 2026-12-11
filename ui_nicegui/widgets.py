@@ -15,6 +15,7 @@ from nicegui import context, run, ui
 
 from core import save_state
 from core.contracts import CoreError, NotReady
+from ui_nicegui import i18n
 
 PROGRESS_INTERVAL = 1.0
 
@@ -45,7 +46,7 @@ def notify_exception(exc: BaseException) -> None:
     elif isinstance(exc, CoreError):
         ui.notify(exc.message, type="negative")
     else:
-        ui.notify(f"未預期錯誤：{exc}", type="negative")
+        ui.notify(i18n.t("widgets.unexpected_error", error=exc), type="negative")
 
 
 # ---------------------------------------------------------------- 安全更新
@@ -85,21 +86,21 @@ async def run_task(session, label: str, fn: Callable[..., Any],
     工作台底部那條活動列據此顯示「現在在做什麼」。
     """
     session.activity = label
-    session.log(f"{label}：開始", "run")
+    session.log(i18n.t("widgets.log_start", label=label), "run")
     try:
         result = await run.io_bound(fn, *args, **kwargs)
     except (NotReady, CoreError) as exc:
         message = str(exc) if isinstance(exc, NotReady) else exc.message
-        session.log(f"{label}：{message}", "error")
+        session.log(i18n.t("widgets.log_error", label=label, error=message), "error")
         notify_exception(exc)
         return {"ok": False, "result": None, "error": message}
     except Exception as exc:  # noqa: BLE001 - 不能讓畫面停在「執行中」的假狀態
-        session.log(f"{label}：未預期錯誤 {exc!r}", "error")
-        ui.notify(f"{label}失敗：{exc}", type="negative")
+        session.log(i18n.t("widgets.log_unexpected", label=label, error=repr(exc)), "error")
+        ui.notify(i18n.t("widgets.task_failed", label=label, error=exc), type="negative")
         return {"ok": False, "result": None, "error": str(exc)}
     finally:
         session.activity = ""
-    session.log(f"{label}：完成", "ok")
+    session.log(i18n.t("widgets.log_done", label=label), "ok")
     return {"ok": True, "result": result, "error": ""}
 
 
@@ -123,14 +124,14 @@ def run_snapshot(paths: dict | None) -> dict:
 
 def last_run_text(last: dict) -> str:
     if not last:
-        return "閒置"
-    parts = [f"上次：{last.get('kind') or '工作'}"]
+        return i18n.t("widgets.idle")
+    parts = [i18n.t("widgets.last_run", kind=last.get("kind") or i18n.t("shell.job"))]
     for key in ("total", "ok", "failed"):
         value = last.get(key)
         if isinstance(value, int):
             parts.append(f"{key} {value}")
     if last.get("error"):
-        parts.append(f"錯誤：{last['error']}")
+        parts.append(i18n.t("widgets.last_error", error=last["error"]))
     return "｜".join(parts)
 
 
@@ -175,8 +176,8 @@ def empty(text: str, hint: str = "") -> None:
 def todo_placeholder(what: str, why: str) -> None:
     """core 還沒有這個入口時的可見佔位：按鈕禁用 + 寫明缺什麼，不做假動作。"""
     with ui.row().classes("items-center gap-2 wb-todo px-2 py-1 flex-wrap"):
-        ui.button(f"{what}（待補）").props("dense disable no-caps")
-        ui.label(f"TODO：{why}").classes(
+        ui.button(i18n.t("widgets.todo", what=what)).props("dense disable no-caps")
+        ui.label(i18n.t("widgets.todo_reason", why=why)).classes(
             "text-[11px] wb-muted whitespace-normal break-words min-w-0 flex-1")
 
 

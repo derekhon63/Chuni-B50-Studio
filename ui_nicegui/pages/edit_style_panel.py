@@ -20,12 +20,14 @@ from nicegui import ui
 
 from core import settings_ops
 from core.contracts import CoreError, NotReady
-from ui_nicegui import widgets
+from ui_nicegui import i18n, widgets
 from ui_nicegui.pages.edit_inspector import _refresh_preview
 
-# 對齊下拉：鍵＝寫進存檔的值（渲染器只認這幾個），值＝顯示用中文。
-H_ALIGN_CHOICES = {"left": "靠左", "center": "置中", "right": "靠右"}
-V_ALIGN_CHOICES = {"top": "靠上", "center": "置中", "bottom": "靠下"}
+# 對齊下拉：鍵＝寫進存檔的值（渲染器只認這幾個），值＝顯示文案 key。
+H_ALIGN_CHOICES = {"left": "edit.align.left", "center": "edit.align.center",
+                   "right": "edit.align.right"}
+V_ALIGN_CHOICES = {"top": "edit.align.top", "center": "edit.align.center",
+                   "bottom": "edit.align.bottom"}
 
 
 def style_tab(session, state: dict) -> None:
@@ -38,18 +40,22 @@ def style_tab(session, state: dict) -> None:
         ui.label(_error_text(exc)).classes("text-xs wb-warn")
         return
     current = settings_ops.text_render_params(style, section=section)
-    tag = "主片" if section == "main" else "片頭／片尾"
-    ui.label(f"文本渲染參數（{tag}｜與監視器預覽、成片同一份樣式）").classes("text-xs wb-muted")
-    controls = _form(current)
-    ui.button("保存文本渲染參數", on_click=_save(session, state, controls)).props(
-        "dense no-caps")
-    ui.label(f"字號 {settings_ops.TEXT_FONT_SIZE_RANGE[0]}～{settings_ops.TEXT_FONT_SIZE_RANGE[1]}、"
-             f"線寬 {settings_ops.TEXT_STROKE_WIDTH_RANGE[0]}～{settings_ops.TEXT_STROKE_WIDTH_RANGE[1]}"
-             "（渲染器的夾取範圍）；保存會先備份成 customization.json.bak，"
-             "並把 themes 標成 custom_（解鎖自訂樣式）。").classes("text-[11px] wb-muted")
+    tag = i18n.t("edit.style.main" if section == "main" else "edit.style.intro_ending",
+                 session.language)
+    ui.label(i18n.t("edit.style.title", session.language, tag=tag)).classes(
+        "text-xs wb-muted")
+    controls = _form(current, session.language)
+    ui.button(i18n.t("edit.style.save", session.language),
+              on_click=_save(session, state, controls)).props("dense no-caps")
+    ui.label(i18n.t("edit.style.hint", session.language,
+                    size_low=settings_ops.TEXT_FONT_SIZE_RANGE[0],
+                    size_high=settings_ops.TEXT_FONT_SIZE_RANGE[1],
+                    width_low=settings_ops.TEXT_STROKE_WIDTH_RANGE[0],
+                    width_high=settings_ops.TEXT_STROKE_WIDTH_RANGE[1])).classes(
+        "text-[11px] wb-muted")
 
 
-def _form(current: dict) -> dict:
+def _form(current: dict, lang=None) -> dict:
     """六個控件（初值全部來自 current，不寫死預設）；回傳控件 handle 給保存回呼讀值。"""
     options = {name: name for name in settings_ops.available_fonts()}
     if current["font"]:
@@ -58,23 +64,29 @@ def _form(current: dict) -> dict:
     size_low, size_high = settings_ops.TEXT_FONT_SIZE_RANGE
     width_low, width_high = settings_ops.TEXT_STROKE_WIDTH_RANGE
     with ui.row().classes("w-full gap-2 items-center"):
-        font = ui.select(options, value=current["font"] or None, label="字體").props(
+        font = ui.select(options, value=current["font"] or None,
+                         label=i18n.t("edit.style.font", lang)).props(
             "dense options-dense").classes("flex-1")
         if not options:
             font.disable()
-            ui.label("assets/fonts 下沒有可用字體（.otf／.ttf／.ttc）").classes(
-                "text-[11px] wb-warn")
-        size = ui.number("字號", value=current["size"], min=size_low, max=size_high,
-                         step=1).classes("w-24")
+            ui.label(i18n.t("edit.style.no_fonts", lang)).classes("text-[11px] wb-warn")
+        size = ui.number(i18n.t("edit.style.size", lang), value=current["size"],
+                         min=size_low, max=size_high, step=1).classes("w-24")
     with ui.row().classes("w-full gap-2 items-center"):
-        stroke_on = ui.checkbox("啟用描邊", value=current["stroke_enable"]).classes("text-xs")
-        width = ui.number("線寬", value=current["stroke_width"], min=width_low,
-                          max=width_high, step=1).classes("w-24")
+        stroke_on = ui.checkbox(i18n.t("edit.style.stroke_on", lang),
+                                value=current["stroke_enable"]).classes("text-xs")
+        width = ui.number(i18n.t("edit.style.stroke_width", lang), value=current["stroke_width"],
+                          min=width_low, max=width_high, step=1).classes("w-24")
     with ui.row().classes("w-full gap-2 items-center"):
-        horizontal = ui.select(H_ALIGN_CHOICES, value=current["horizontal"],
-                               label="水平對齊").props("dense").classes("flex-1")
-        vertical = ui.select(V_ALIGN_CHOICES, value=current["vertical"],
-                             label="垂直對齊").props("dense").classes("flex-1")
+        horizontal = ui.select({name: i18n.t(key, lang)
+                                for name, key in H_ALIGN_CHOICES.items()},
+                               value=current["horizontal"],
+                               label=i18n.t("edit.style.h_align", lang)).props(
+            "dense").classes("flex-1")
+        vertical = ui.select({name: i18n.t(key, lang) for name, key in V_ALIGN_CHOICES.items()},
+                             value=current["vertical"],
+                             label=i18n.t("edit.style.v_align", lang)).props(
+            "dense").classes("flex-1")
     return {"font": font, "size": size, "stroke_enable": stroke_on,
             "stroke_width": width, "horizontal": horizontal, "vertical": vertical}
 
@@ -91,9 +103,10 @@ def _save(session, state: dict, controls: dict):
             "vertical": str(controls["vertical"].value or ""),
         }
         result = await widgets.run_task(
-            session, "保存文本渲染參數", settings_ops.update_customization,
-            dict(session.paths() or {}), patch)
-        if not result["ok"] or not widgets.notify_safe("文本渲染參數已保存", type="positive"):
+            session, i18n.t("edit.style.save", session.language),
+            settings_ops.update_customization, dict(session.paths() or {}), patch)
+        if not result["ok"] or not widgets.notify_safe(
+                i18n.t("edit.style.saved", session.language), type="positive"):
             return
         _refresh_preview()
     return on_save

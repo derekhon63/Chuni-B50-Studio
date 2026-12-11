@@ -24,6 +24,7 @@ from nicegui import ui
 
 from core import settings_ops
 from core.contracts import CoreError, NotReady
+from ui_nicegui import i18n
 
 # `data.style` 的鍵（底線式，`web/components/rich_text.js` 的 applyData 認這組）。
 # core 目前只有 font_name／font_size／stroke_enable／stroke_width／horizontal_align 的寫入
@@ -41,24 +42,27 @@ GET_VALUE_JS = """(function () {
 
 
 # ---------------------------------------------------------------- 畫面小件
-def mount_host(show_status: bool = False) -> None:
+def mount_host(show_status: bool = False, lang=None) -> None:
     """掛載點；`show_status=True` 才多渲染存檔狀態列（預設不渲染，`#rte-status` 只在需要時存在）。"""
     host = ui.html('<div id="rte-host"></div>').classes("w-full")
     host.style("display:block;width:100%;max-width:100%")
     if not show_status:
         return
-    status_el = ui.html('<div id="rte-status" class="text-[11px] wb-muted">尚未保存改動</div>').classes("w-full")
+    status_el = ui.html('<div id="rte-status" class="text-[11px] wb-muted">%s</div>'
+                        % html.escape(i18n.t("edit.rte.status_unsaved", lang))).classes(
+        "w-full")
     status_el.style("display:block;width:100%")
 
 
-def seg_line(index: int, seg: dict) -> None:
+def seg_line(index: int, seg: dict, lang=None) -> None:
     """分段說明列：帶 `id="rte-seg-N"`，打字時由 JS 直接改 textContent（不 refresh）。"""
     ui.html('<div id="rte-seg-%d" class="text-[11px] wb-muted">%s</div>'
-            % (index, html.escape(seg_label(index, seg))))
+            % (index, html.escape(seg_label(index, seg, lang))))
 
 
-def seg_label(index: int, seg: dict) -> str:
-    return "段%d：%s｜%s" % (index + 1, seg_prefix(seg), _preview(seg.get("text")))
+def seg_label(index: int, seg: dict, lang=None) -> str:
+    return i18n.t("edit.rte.segment", lang, no=index + 1, prefix=seg_prefix(seg),
+                  preview=_preview(seg.get("text"), lang))
 
 
 def seg_prefix(seg: dict) -> str:
@@ -67,7 +71,8 @@ def seg_prefix(seg: dict) -> str:
 
 
 # ---------------------------------------------------------------- 掛載
-def attach(paths: dict, section: str, clip_id: str, seg_idx: int, seg: dict) -> None:
+def attach(paths: dict, section: str, clip_id: str, seg_idx: int, seg: dict,
+           lang=None) -> None:
     """把這一段的資料掛到 `#rte-host`（fire-and-forget；頁面建構期客戶端還沒連上，不能 await）。"""
     ctx = {
         "section": str(section or "main"),
@@ -75,7 +80,7 @@ def attach(paths: dict, section: str, clip_id: str, seg_idx: int, seg: dict) -> 
         "seg_idx": int(seg_idx),
         "seg_no": int(seg_idx) + 1,
         "seg_prefix": seg_prefix(seg),
-        "data": _data(paths, str(section or "main"), seg),
+        "data": _data(paths, str(section or "main"), seg, lang),
     }
     ui.run_javascript(
         "window.chugenRteAttach && window.chugenRteAttach("
@@ -83,7 +88,7 @@ def attach(paths: dict, section: str, clip_id: str, seg_idx: int, seg: dict) -> 
         % json.dumps(ctx, ensure_ascii=False))
 
 
-def _data(paths: dict, section: str, seg: dict) -> dict:
+def _data(paths: dict, section: str, seg: dict, lang=None) -> dict:
     fonts, style = _style_snapshot(paths, section)
     return {
         "text": str(seg.get("text") or ""),
@@ -94,7 +99,7 @@ def _data(paths: dict, section: str, seg: dict) -> dict:
         "debounceMs": 700,
         "fonts": fonts,
         "style": style,
-        "placeholder": "在這裡輸入這一段的文案：**粗體**、*斜體*、[center] 置中，左側監視器會即時合成。",
+        "placeholder": i18n.t("edit.text.placeholder", lang),
     }
 
 
@@ -144,14 +149,14 @@ _PREVIEW_LINE_RE = re.compile(r"^\s*(#{1,3}|>|[-*])\s+", re.MULTILINE)
 _PREVIEW_MARK_RE = re.compile(r"[*~`]")
 
 
-def _preview(text) -> str:
+def _preview(text, lang=None) -> str:
     """剝掉渲染器語法再截 40 字（順序與 JS 相同：<…> → [對齊] → 行首 #/>/-/* → *~` → 壓空白）。"""
     plain = _PREVIEW_TAG_RE.sub("", str(text or ""))
     plain = _PREVIEW_ALIGN_RE.sub("", plain)
     plain = _PREVIEW_LINE_RE.sub("", plain)
     plain = _PREVIEW_MARK_RE.sub("", plain)
     plain = " ".join(plain.split())
-    return plain[:40] or "（空）"
+    return plain[:40] or i18n.t("common.empty", lang)
 
 
 __all__ = ["GET_VALUE_JS", "attach", "mark_saved", "mount_host", "seg_label", "seg_line",

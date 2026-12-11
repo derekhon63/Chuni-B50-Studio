@@ -20,6 +20,52 @@ const DEMO_TEXT = {
   color: '彩色文字', bg: '底色文字', size: '字号', stroke: '描边',
 };
 
+/* ---------- 雙語：掛載後替換工具列（不改 HTML 模板結構） ---------- */
+function rteTr(key, fallback) {
+  const dict = window.__chugenI18n || {};
+  const text = dict['js.rte.' + key];
+  return (typeof text === 'string' && text) ? text : fallback;
+}
+
+const RTE_TEXT_KEYS = {
+  '标题': 'heading', '颜色': 'color', '底色': 'background',
+  '引用': 'quote', '列表': 'bullet',
+  '左': 'align_left', '中': 'align_center', '右': 'align_right',
+  '正文': 'body', '标题1': 'heading1', '标题2': 'heading2', '标题3': 'heading3',
+  '常用颜色': 'common_colors', '最近用过': 'recent_colors',
+  '自定义': 'custom', '清除颜色': 'clear_color',
+  '常用底色': 'common_backgrounds', '清除底色': 'clear_background',
+  '（还没有用过）': 'no_recent',
+};
+
+const RTE_TITLE_KEYS = {
+  '标题': 'heading', '文字颜色': 'color_title', '文字底色': 'background_title',
+  '粗体 (Ctrl+B)': 'bold_title', '斜体 (Ctrl+I)': 'italic_title',
+  '下划线 (Ctrl+U)': 'underline_title', '删除线': 'strike_title',
+  '引用': 'quote', '列表': 'bullet',
+  '整段靠左（写入行首标记，可与引用/标题并存）': 'align_left_title',
+  '整段居中（写入行首标记，可与引用/标题并存）': 'align_center_title',
+  '整段靠右（写入行首标记，可与引用/标题并存）': 'align_right_title',
+};
+
+function translateRte(root) {
+  if (!root) return;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  nodes.forEach(function (node) {
+    const raw = node.nodeValue || '';
+    const key = RTE_TEXT_KEYS[raw.trim()];
+    if (!key) return;
+    node.nodeValue = raw.replace(raw.trim(), rteTr(key, raw.trim()));
+  });
+  root.querySelectorAll('[title]').forEach(function (el) {
+    const key = RTE_TITLE_KEYS[el.getAttribute('title')];
+    if (key) el.setAttribute('title', rteTr(key, el.getAttribute('title')));
+  });
+}
+
+
 /* ---------- 樣式 run 基礎工具 ---------- */
 
 function mkRun(text, style) {
@@ -555,7 +601,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     if (!colors || !colors.length) {
       const empty = document.createElement('span');
       empty.className = 'rte-swatch-empty';
-      empty.textContent = '（还没有用过）';
+      empty.textContent = rteTr('no_recent', '（还没有用过）');
       el.appendChild(empty);
       return;
     }
@@ -1153,7 +1199,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
         if (v) styleAtCaret[k] = v;
       });
       styleAtCaret[key] = true;
-      const res = replaceRange(blocks, sel.a, sel.a, DEMO_TEXT[key] || '文字', { insertStyle: styleAtCaret });
+      const res = replaceRange(blocks, sel.a, sel.a, rteTr('demo.' + key, DEMO_TEXT[key] || '文字'), { insertStyle: styleAtCaret });
       afterModelEdit(res.blocks, res.caret, res.caret, 80);
       return;
     }
@@ -1175,7 +1221,7 @@ function createEditor(host, setTriggerValue, memKey, memory) {
         if (v) styleAtCaret[k] = v;
       });
       styleAtCaret[key] = value;
-      const res = replaceRange(blocks, sel.a, sel.a, DEMO_TEXT[key] || '文字', { insertStyle: styleAtCaret });
+      const res = replaceRange(blocks, sel.a, sel.a, rteTr('demo.' + key, DEMO_TEXT[key] || '文字'), { insertStyle: styleAtCaret });
       afterModelEdit(res.blocks, res.caret, res.caret, 80);
       return;
     }
@@ -1602,6 +1648,8 @@ function createEditor(host, setTriggerValue, memKey, memory) {
     refreshStyleControls();
     renderRecentSwatches();
   }
+
+  translateRte(host);
 
   return {
     applyData: applyData,

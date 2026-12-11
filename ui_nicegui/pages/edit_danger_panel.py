@@ -18,14 +18,15 @@ import inspect
 from nicegui import ui
 
 from core import danger_ops, paths, settings_ops
-from ui_nicegui import confirm_dialog, widgets
+from ui_nicegui import confirm_dialog, i18n, widgets
 from ui_nicegui.pages import edit_panels
 
 
 def danger_card(session, state: dict, refresh) -> None:
     """頁面級建一次：確認彈窗在 refreshable 外，按鈕與現況資訊在 `body` 內可重畫。"""
     dialog = confirm_dialog.create()
-    with ui.expansion("高級設置 / 存檔遷移 / 危險區域").classes("w-full wb-card"):
+    with ui.expansion(i18n.t("edit.danger.title", session.language)).classes(
+            "w-full wb-card"):
 
         @ui.refreshable
         def body() -> None:
@@ -44,34 +45,38 @@ def _body(session, dialog, refresher, refresh) -> None:
     count = len(payload.get("main") or []) if payload else 0
 
     with ui.row().classes("gap-2 flex-wrap"):
-        ui.button("打開配置文件夾", on_click=_open_save_dir(session)).props("dense flat")
-        ui.button("打開譜面確認下載文件夾", on_click=_open_downloads).props("dense flat")
+        ui.button(i18n.t("edit.danger.open_config_folder", session.language),
+                  on_click=_open_save_dir(session)).props("dense flat")
+        ui.button(i18n.t("edit.danger.open_downloads_folder", session.language),
+                  on_click=_open_downloads).props("dense flat")
 
     if has_config:
-        ui.label(f"剪輯配置：{config_path}").classes(
+        ui.label(i18n.t("edit.danger.config_path", session.language, path=config_path)).classes(
             "text-[11px] wb-muted whitespace-normal break-words min-w-0")
     else:
-        ui.label("這份存檔還沒有剪輯配置"
-                 + (f"（預計路徑：{config_path}）" if config_path else "")).classes(
+        ui.label(i18n.t("edit.danger.no_config", session.language)
+                 + (i18n.t("edit.danger.expected_path", session.language, path=config_path)
+                    if config_path else "")).classes(
             "text-[11px] wb-warn whitespace-normal break-words min-w-0")
 
     with ui.row().classes("gap-2 flex-wrap items-center"):
-        ui.button("更新成績圖存檔路徑", on_click=_relink_picker(
+        ui.button(i18n.t("edit.danger.relink", session.language), on_click=_relink_picker(
             session, dialog, count, config_path, refresher, refresh)).props(
             "dense no-caps" + ("" if has_config else " disable"))
-        ui.button("刪除視頻配置文件", on_click=_delete_config_picker(
-            session, dialog, config_path, refresher, refresh)).props(
+        ui.button(i18n.t("edit.danger.delete_config", session.language),
+                  on_click=_delete_config_picker(
+                      session, dialog, config_path, refresher, refresh)).props(
             "dense no-caps color=negative" + ("" if has_config else " disable"))
-        ui.button("刪除所有已下載視頻", on_click=_clear_downloads_picker(
-            session, dialog, refresher, refresh)).props(
+        ui.button(i18n.t("edit.danger.clear_downloads", session.language),
+                  on_click=_clear_downloads_picker(
+                      session, dialog, refresher, refresh)).props(
             "dense no-caps color=negative")
     if not has_config:
-        ui.label("這份存檔還沒有剪輯配置；「更新成績圖路徑」與「刪除視頻配置文件」先停用。"
-                 ).classes("text-[11px] wb-muted")
+        ui.label(i18n.t("edit.danger.no_config_hint", session.language)).classes(
+            "text-[11px] wb-muted")
     else:
-        ui.label("「更新成績圖存檔路徑」會用當前模版重算 main_image 並覆寫 "
-                 "video_configs.json；其餘兩顆都是刪檔，二次確認後不可撤銷。"
-                 ).classes("text-[11px] wb-muted")
+        ui.label(i18n.t("edit.danger.hint", session.language)).classes(
+            "text-[11px] wb-muted")
 
 
 def _open_save_dir(session):
@@ -89,11 +94,11 @@ def _open_downloads() -> None:
 def _relink_picker(session, dialog, count: int, config_path: str, refresher, refresh):
     async def on_confirm():
         result = await widgets.run_task(
-            session, "更新成績圖存檔路徑", danger_ops.relink_main_image_paths,
-            dict(session.paths() or {}))
+            session, i18n.t("edit.task.relink", session.language),
+            danger_ops.relink_main_image_paths, dict(session.paths() or {}))
         if not result["ok"]:
             return result["error"] or False
-        message = _relink_text(result["result"] or {})
+        message = _relink_text(result["result"] or {}, session.language)
         session.log(message, "ok")
         widgets.notify_safe(message, type="positive")
         await _refresh_all(refresher, refresh)
@@ -101,22 +106,23 @@ def _relink_picker(session, dialog, count: int, config_path: str, refresher, ref
 
     def on_relink() -> None:
         dialog.open(
-            title="更新成績圖存檔路徑？",
-            body=(f"將用當前模版重算 {count} 筆 main_image，並覆寫：\n"
-                  f"{config_path}\n"
-                  "缺圖的段落路徑會先指對，待 ② 準備頁生成卡片後即可命中。"),
-            confirm_text="確定更新",
+            title=i18n.t("edit.danger.relink_title", session.language),
+            body=i18n.t("edit.danger.relink_body", session.language,
+                        count=count, path=config_path),
+            confirm_text=i18n.t("edit.danger.relink_confirm", session.language),
             on_confirm=on_confirm)
 
     return on_relink
 
 
-def _relink_text(result: dict) -> str:
+def _relink_text(result: dict, lang=None) -> str:
     names = [_basename(item) for item in (result.get("missing_files") or [])]
-    text = (f"已更新 {int(result.get('updated') or 0)} 筆／跳過 "
-            f"{int(result.get('skipped') or 0)} 筆／缺圖 {len(names)} 張")
+    text = i18n.t("edit.danger.relink_done", lang,
+                  updated=int(result.get('updated') or 0),
+                  skipped=int(result.get('skipped') or 0), missing=len(names))
     if names:
-        text += f"（{'、'.join(names[:3])}{'…' if len(names) > 3 else ''}）"
+        text += i18n.t("edit.danger.missing_names", lang,
+                       names='、'.join(names[:3]) + ('…' if len(names) > 3 else ''))
     return text
 
 
@@ -124,31 +130,33 @@ def _relink_text(result: dict) -> str:
 def _delete_config_picker(session, dialog, config_path: str, refresher, refresh):
     async def on_confirm():
         result = await widgets.run_task(
-            session, "刪除視頻配置文件", danger_ops.delete_video_config,
-            dict(session.paths() or {}))
+            session, i18n.t("edit.task.delete_config", session.language),
+            danger_ops.delete_video_config, dict(session.paths() or {}))
         if not result["ok"]:
-            return _config_error_text(result.get("error") or "")
-        session.log("已刪除視頻配置文件", "ok")
-        widgets.notify_safe("已刪除視頻配置文件；需要時回 ② 準備頁重新生成。", type="positive")
+            return _config_error_text(result.get("error") or "", session.language)
+        session.log(i18n.t("edit.danger.config_deleted_log", session.language), "ok")
+        widgets.notify_safe(i18n.t("edit.danger.config_deleted", session.language),
+                            type="positive")
         await _refresh_all(refresher, refresh)
         return True
 
     def on_delete() -> None:
         name = _basename(config_path) or "video_configs.json"
         dialog.open(
-            title="刪除視頻配置文件？",
-            body=(f"檔名：{name}\n路徑：{config_path}\n"
-                  "會刪掉整份剪輯時間軸（片段、文案、貼圖設定），不可撤銷。"),
+            title=i18n.t("edit.danger.delete_config_title", session.language),
+            body=i18n.t("edit.danger.delete_config_body", session.language,
+                        name=name, path=config_path),
+            confirm_text=i18n.t("common.delete", session.language),
             on_confirm=on_confirm)
 
     return on_delete
 
 
-def _config_error_text(message: str) -> str:
+def _config_error_text(message: str, lang=None) -> str:
     """`video_config_missing` 已經是人話；這裡再把「沒有剪輯配置」收斂成一句。"""
     text = str(message or "")
     if "video_config_missing" in text or "沒有剪輯配置" in text:
-        return "這份存檔還沒有剪輯配置，不用刪。"
+        return i18n.t("edit.danger.no_config_to_delete", lang)
     return text or False
 
 
@@ -156,10 +164,11 @@ def _config_error_text(message: str) -> str:
 def _clear_downloads_picker(session, dialog, refresher, refresh):
     async def on_confirm():
         result = await widgets.run_task(
-            session, "刪除所有已下載視頻", danger_ops.clear_downloads)
+            session, i18n.t("edit.task.clear_downloads", session.language),
+            danger_ops.clear_downloads)
         if not result["ok"]:
             return result["error"] or False
-        message = _clear_text(result["result"] or {})
+        message = _clear_text(result["result"] or {}, session.language)
         session.log(message, "ok")
         widgets.notify_safe(message, type="positive")
         await _refresh_all(refresher, refresh)
@@ -167,34 +176,36 @@ def _clear_downloads_picker(session, dialog, refresher, refresh):
 
     async def on_scan() -> None:
         result = await widgets.run_task(
-            session, "檢查已下載視頻", danger_ops.inspect_downloads)
+            session, i18n.t("edit.task.inspect_downloads", session.language),
+            danger_ops.inspect_downloads)
         if not result["ok"]:
             return
         info = result["result"] or {}
         files = int(info.get("files") or 0)
         if files <= 0:
-            widgets.notify_safe("目前沒有已下載視頻")
+            widgets.notify_safe(i18n.t("edit.danger.no_downloads", session.language))
             return
         if not widgets.ui_alive():
             return
         dialog.open(
-            title=f"刪除所有已下載視頻？（{files} 個檔案）",
-            body=(f"將刪除 {files} 個檔案、共 {_size_text(info.get('bytes'))}：\n"
-                  f"{info.get('path') or ''}\n"
-                  "只刪下載暫存，不動任何存檔的成品影片；此操作不可撤銷。"),
+            title=i18n.t("edit.danger.clear_title", session.language, files=files),
+            body=i18n.t("edit.danger.clear_body", session.language, files=files,
+                        size=_size_text(info.get('bytes')), path=info.get('path') or ''),
+            confirm_text=i18n.t("common.delete", session.language),
             on_confirm=on_confirm)
 
     return on_scan
 
 
-def _clear_text(result: dict) -> str:
+def _clear_text(result: dict, lang=None) -> str:
     failed = [item for item in (result.get("failed") or []) if isinstance(item, dict)]
     names = [str(item.get("name") or "") for item in failed]
-    text = (f"已刪 {int(result.get('deleted') or 0)} 個檔案／釋放 "
-            f"{_size_text(result.get('bytes_freed'))}")
+    text = i18n.t("edit.danger.clear_done", lang,
+                  deleted=int(result.get('deleted') or 0),
+                  size=_size_text(result.get('bytes_freed')))
     if failed:
-        text += (f"；失敗 {len(failed)} 個"
-                 f"（{'、'.join(names[:3])}{'…' if len(names) > 3 else ''}）")
+        text += i18n.t("edit.danger.clear_failed", lang, count=len(failed),
+                       names='、'.join(names[:3]) + ('…' if len(names) > 3 else ''))
     return text
 
 

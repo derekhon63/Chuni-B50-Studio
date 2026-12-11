@@ -20,7 +20,7 @@ from nicegui import ui
 
 from core import settings_ops
 from core.contracts import CoreError
-from ui_nicegui import widgets
+from ui_nicegui import i18n, widgets
 
 
 def read_form(paths: dict) -> dict:
@@ -57,12 +57,14 @@ def _read_darkness(paths: dict) -> tuple:
     缺鍵／壞值一律回渲染器的退讓值 0.0（`preview`／`render_cpu` 讀的是
     `float(cfg.get("darkness") or 0)`，0＝不修改）。
     """
+    lang = i18n.current_lang()
     if not paths:
-        return None, "尚未選擇存檔（先到 ① 存檔載入一份）"
+        return None, i18n.t("export.darkness.no_save", lang)
     try:
         style = settings_ops.read_customization(paths)
     except CoreError as exc:
-        hint = "先在 ② 準備套用模板" if exc.code == "customization_missing" else exc.message
+        hint = (i18n.t("export.darkness.apply_theme_hint", lang)
+                if exc.code == "customization_missing" else exc.message)
         return None, hint
     value = style.get("darkness")
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -77,61 +79,72 @@ def params_card(session, state: dict, plan_block, result_block) -> None:
     保存成功 → 清 `state["plan"]` 並 refresh `plan_block`：參數變了全局指紋就變，
     但不整頁重繪；失敗的人話由 `widgets.run_task` 直接跳通知，同時留一行在結果卡。
     """
+    lang = session.language
     form = state.get("form") or {}
     values = form.get("settings") or {}
     with widgets.card():
-        ui.label("畫面參數（存進 global_config.yaml）").classes("text-sm font-bold")
+        ui.label(i18n.t("export.params.title", lang)).classes("text-sm font-bold")
         if not values:
-            ui.label(f"讀不到目前的畫面參數：{state.get('form_error') or '內容不完整'}"
+            ui.label(i18n.t("export.params.read_failed", lang,
+                            error=state.get("form_error")
+                            or i18n.t("export.params.incomplete", lang))
                      ).classes("text-xs wb-err")
             return
         low, high = settings_ops.RENDER_BITRATE_RANGE
         choices = {item["codec"]: item["label"] for item in form.get("choices") or []}
         resolution = list(values.get("resolution") or [])
         with ui.row().classes("items-center gap-3 flex-wrap"):
-            width = ui.number("寬", value=resolution[0] if resolution else None,
+            width = ui.number(i18n.t("export.params.width", lang),
+                              value=resolution[0] if resolution else None,
                               min=16, step=2, precision=0).classes("w-24")
-            height = ui.number("高", value=resolution[1] if len(resolution) > 1 else None,
+            height = ui.number(i18n.t("export.params.height", lang),
+                               value=resolution[1] if len(resolution) > 1 else None,
                                min=16, step=2, precision=0).classes("w-24")
-            bitrate = ui.number("碼率 (kbps)", value=values.get("bitrate"), min=low,
+            bitrate = ui.number(i18n.t("export.params.bitrate", lang),
+                                value=values.get("bitrate"), min=low,
                                 max=high, step=100, precision=0).classes("w-32")
         with ui.row().classes("items-center gap-3 flex-wrap"):
-            trans_on = ui.switch("啟用過渡", value=bool(values.get("trans_enabled")))
-            trans_time = ui.number("過渡時長 (秒)", value=values.get("trans_duration"),
+            trans_on = ui.switch(i18n.t("export.params.trans_enabled", lang),
+                                 value=bool(values.get("trans_enabled")))
+            trans_time = ui.number(i18n.t("export.params.trans_duration", lang),
+                                   value=values.get("trans_duration"),
                                    min=0, step=0.1).classes("w-32")
             encoder = ui.select(choices, value=str(values.get("encoder") or ""),
-                                label="編碼器").classes("w-96")
-        darkness = _darkness_row(form)
+                                label=i18n.t("export.params.encoder", lang)).classes("w-96")
+        darkness = _darkness_row(form, lang)
 
         async def on_save_params() -> None:
             result = await widgets.run_task(
-                session, "保存畫面參數", settings_ops.apply_render_settings,
+                session, i18n.t("export.params.task.save", lang),
+                settings_ops.apply_render_settings,
                 _payload(width, height, bitrate, trans_on, trans_time, encoder))
             if not result["ok"]:
-                state["lines"] = [f"保存畫面參數失敗：{result['error']}"]
+                state["lines"] = [i18n.t("export.params.save_failed", lang,
+                                         error=result["error"])]
             else:
                 state["form"] = dict(state.get("form") or {},
                                      settings=result["result"] or {})
                 state["plan"] = {}
-                state["lines"] = [_params_line(result["result"] or {})]
+                state["lines"] = [_params_line(result["result"] or {}, lang)]
                 if widgets.ui_alive():
-                    ui.notify("畫面參數已保存", type="positive")
+                    ui.notify(i18n.t("export.params.saved", lang), type="positive")
             if not widgets.ui_alive():
                 return
             result_block.refresh()
             await plan_block.refresh()
 
         with ui.row().classes("items-center gap-2 flex-wrap"):
-            ui.button("保存畫面參數", on_click=on_save_params).props("outline")
+            ui.button(i18n.t("export.params.save", lang),
+                      on_click=on_save_params).props("outline")
             if form.get("darkness_available"):
-                ui.button("保存背景亮度",
+                ui.button(i18n.t("export.darkness.save", lang),
                           on_click=darkness_saver(session, state, darkness, plan_block,
                                                   result_block)).props("outline")
-        widgets.note("存檔後立刻進匯出計畫：分辨率／碼率／過渡／編碼器都會換掉渲染指紋。")
-        widgets.note("保存會由 core 整份重寫 global_config.yaml（鍵值保留，既有註解不保留）。")
+        widgets.note(i18n.t("export.params.note_fingerprint", lang))
+        widgets.note(i18n.t("export.params.note_rewrite", lang))
 
 
-def _darkness_row(form: dict):
+def _darkness_row(form: dict, lang: str):
     """背景亮度控件（存檔 `customization.json["darkness"]`）；回控件本身供保存用。
 
     沒有樣式檔的存檔 → 控件禁用＋人話提示：亮度是「這份存檔」的屬性，沒套模板時寫不進去，
@@ -140,15 +153,15 @@ def _darkness_row(form: dict):
     available = bool(form.get("darkness_available"))
     dim, bright = settings_ops.DARKNESS_RANGE
     with ui.row().classes("items-center gap-3 flex-wrap"):
-        darkness = ui.number("背景亮度", value=float(form.get("darkness") or 0.0),
+        darkness = ui.number(i18n.t("export.darkness.label", lang),
+                             value=float(form.get("darkness") or 0.0),
                              min=dim, max=bright, step=0.05).classes("w-32")
         if not available:
             darkness.disable()
         hint = str(form.get("darkness_hint") or "").strip()
         if hint:
-            widgets.note(f"背景亮度目前在這裡不能調：{hint}")
-    widgets.note("背景亮度寫在『當前存檔』的 customization.json（.bak 備份＋custom_ 語義），"
-                 "0＝不修改。")
+            widgets.note(i18n.t("export.darkness.unavailable", lang, hint=hint))
+    widgets.note(i18n.t("export.darkness.note", lang))
     return darkness
 
 
@@ -163,35 +176,42 @@ def _payload(width, height, bitrate, trans_on, trans_time, encoder) -> dict:
     }
 
 
-def _params_line(values: dict) -> str:
+def _params_line(values: dict, lang: str) -> str:
     resolution = "×".join(str(value) for value in (values.get("resolution") or []))
-    return (f"畫面參數已保存：{resolution or '—'}｜碼率 {values.get('bitrate')} kbps"
-            f"｜過渡 {'開' if values.get('trans_enabled') else '關'} "
-            f"{values.get('trans_duration')} 秒"
-            f"｜編碼器 {values.get('encoder') or '自動'}")
+    return i18n.t(
+        "export.params.saved_line", lang,
+        resolution=resolution or "—",
+        bitrate=values.get("bitrate"),
+        transition=i18n.t("common.on" if values.get("trans_enabled")
+                          else "common.off", lang),
+        duration=values.get("trans_duration"),
+        encoder=values.get("encoder") or i18n.t("export.params.encoder_auto", lang))
 
 
 def darkness_saver(session, state: dict, number, plan_block, result_block):
     """產生「保存背景亮度」的具名回呼（寫當前存檔的 `darkness`，不碰 global_config）。"""
 
     async def on_save_darkness() -> None:
+        lang = session.language
         paths = session.paths()
         if not paths:
-            ui.notify("尚未選擇存檔", type="warning")
+            ui.notify(i18n.t("common.no_save", lang), type="warning")
             return
         result = await widgets.run_task(
-            session, "保存背景亮度", settings_ops.update_customization,
-            dict(paths), {"darkness": number.value})
+            session, i18n.t("export.darkness.task.save", lang),
+            settings_ops.update_customization, dict(paths), {"darkness": number.value})
         if not result["ok"]:
-            state["lines"] = [f"保存背景亮度失敗：{result['error']}"]
+            state["lines"] = [i18n.t("export.darkness.save_failed", lang,
+                                     error=result["error"])]
         else:
             saved = result["result"] or {}
             state["form"] = dict(state.get("form") or {}, darkness=saved.get("darkness"),
                                  darkness_available=True, darkness_hint="")
             state["plan"] = {}
-            state["lines"] = [f"背景亮度已保存：{saved.get('darkness')}"]
+            state["lines"] = [i18n.t("export.darkness.saved_line", lang,
+                                     value=saved.get("darkness"))]
             if widgets.ui_alive():
-                ui.notify("背景亮度已保存", type="positive")
+                ui.notify(i18n.t("export.darkness.saved", lang), type="positive")
         if not widgets.ui_alive():
             return
         result_block.refresh()

@@ -10,21 +10,23 @@ from __future__ import annotations
 
 from nicegui import ui
 
-from ui_nicegui import widgets
+from core import settings_ops
+from ui_nicegui import i18n, widgets
 
 SECTIONS = (
-    ("general", "一般設定"),
-    ("downloader", "影片下載器"),
-    ("library", "曲庫與資料"),
-    ("theme", "模板與樣式"),
-    ("versions", "版本與定數"),
-    ("videos", "逐首來源"),
-    ("regen", "素材重生成"),
-    ("login", "查分器登入"),
-    ("about", "關於"),
+    ("general", "settings.section.general"),
+    ("downloader", "settings.section.downloader"),
+    ("library", "settings.section.library"),
+    ("theme", "settings.section.theme"),
+    ("versions", "settings.section.versions"),
+    ("videos", "settings.section.videos"),
+    ("regen", "settings.section.regen"),
+    ("login", "settings.section.login"),
+    ("about", "settings.section.about"),
 )
-THEME_MODES = {"auto": "跟隨系統", "light": "淺色", "dark": "深色"}
-LANGUAGES = {"zh-TW": "繁體中文", "zh-CN": "簡體中文"}
+THEME_MODES = {"auto": "settings.theme.auto", "light": "settings.theme.light",
+               "dark": "settings.theme.dark"}
+LANGUAGES = {"zh-CN": "简体中文", "zh-TW": "繁體中文"}
 
 
 def initial_dark_value(session):
@@ -37,39 +39,58 @@ def initial_dark_value(session):
     return None
 
 
-def apply_theme_mode(session, dark_mode, mode: str) -> None:
+def apply_theme_mode(session, dark_mode, mode: str) -> str:
     """寫回 session 並同步這一頁的 `ui.dark_mode`；未知值一律回退「跟隨系統」。"""
     value = mode if mode in THEME_MODES else "auto"
     session.theme_mode = value
-    if dark_mode is None:
-        return
-    if value == "light":
-        dark_mode.disable()
-    elif value == "dark":
-        dark_mode.enable()
-    else:
-        dark_mode.auto()
+    if dark_mode is not None:
+        if value == "light":
+            dark_mode.disable()
+        elif value == "dark":
+            dark_mode.enable()
+        else:
+            dark_mode.auto()
+    return value
+
+
+def _save_prefs(**changes) -> None:
+    """持久化 UI 偏好；失敗只跳通知，不假裝已寫入。"""
+    try:
+        settings_ops.save_ui_prefs(**changes)
+    except Exception as exc:  # noqa: BLE001 - 設定頁要把失敗變成人話
+        widgets.notify_exception(exc)
 
 
 def _general(session, dark_mode) -> None:
-    """一般設定：外觀主題三態＋介面語言（TODO，先禁用）。"""
+    """一般設定：外觀主題三態＋介面語言（切換後全站重載）。"""
+    lang = session.language
     with widgets.card():
-        ui.label("一般設定").classes("text-sm font-bold")
-        ui.label("外觀主題").classes("text-xs font-bold")
+        ui.label(i18n.t("settings.general", lang)).classes("text-sm font-bold")
+        ui.label(i18n.t("settings.appearance", lang)).classes("text-xs font-bold")
         mode = str(getattr(session, "theme_mode", "auto") or "auto")
+        labels = {key: i18n.t(value, lang) for key, value in THEME_MODES.items()}
 
         def on_theme_change(event) -> None:
-            apply_theme_mode(session, dark_mode, str(event.value or "auto"))
+            value = apply_theme_mode(session, dark_mode, str(event.value or "auto"))
+            _save_prefs(theme_mode=value)
 
-        ui.toggle(THEME_MODES, value=mode if mode in THEME_MODES else "auto",
+        ui.toggle(labels, value=mode if mode in THEME_MODES else "auto",
                   on_change=on_theme_change).props("dense")
-        widgets.note("「跟隨系統」會隨作業系統的淺／深色設定即時切換。")
+        widgets.note(i18n.t("settings.theme.auto_hint", lang))
 
-        ui.label("介面語言").classes("text-xs font-bold mt-2")
-        ui.select(LANGUAGES, value=str(getattr(session, "language", "zh-TW") or "zh-TW"),
-                  label="語言").props("dense outlined disable").classes("w-56")
-        ui.label("TODO（發布前實作）：目前只記錄語言偏好，介面文字仍固定繁體中文。"
-                 ).classes("text-[11px] text-amber-600")
+        ui.label(i18n.t("settings.language", lang)).classes("text-xs font-bold mt-2")
+
+        def on_language_change(event) -> None:
+            value = i18n.normalize_lang(event.value)
+            if value == session.language:
+                return
+            _save_prefs(language=value)
+            session.language = value
+            ui.navigate.reload()
+
+        ui.select(LANGUAGES, value=session.language,
+                  label=i18n.t("settings.language_label", lang),
+                  on_change=on_language_change).props("dense outlined").classes("w-56")
 
 
 def _paint_section(session, style_editor, dark_mode, name: str, panel) -> None:
@@ -97,7 +118,7 @@ def _paint_section(session, style_editor, dark_mode, name: str, panel) -> None:
     }
     builder = builders.get(name)
     if builder is None:
-        widgets.empty("找不到這個設定分組", "")
+        widgets.empty(i18n.t("settings.section_missing", session.language), "")
         return
     builder(session, panel)
 
@@ -124,7 +145,8 @@ def build_settings_body(session, style_editor, dark_mode, initial_section: str =
                     classes = "w-full wb-cat"
                     if key == state["name"]:
                         classes += " wb-cat-on"
-                    ui.button(label, on_click=pick(key), color=None).props(
+                    ui.button(i18n.t(label, session.language), on_click=pick(key),
+                              color=None).props(
                         "dense flat no-caps align=left").classes(classes)
             with ui.column().classes("flex-1 min-w-0 overflow-y-auto gap-2 p-4"):
                 _paint_section(session, style_editor, dark_mode, state["name"], body)
@@ -136,18 +158,19 @@ def build_settings_body(session, style_editor, dark_mode, initial_section: str =
 def create_settings_dialog(session, style_editor, dark_mode):
     """建唯一一份設定彈窗：寬 92vw／上限 960px、高 82vh，頂列標題＋關閉鈕。"""
     dialog = ui.dialog()
+    lang = session.language
     with dialog, ui.card().props("flat").classes(
             "wb-dialog-card w-[92vw] max-w-[960px] h-[82vh] p-0 gap-0 "
             "flex flex-col overflow-hidden"):
         with ui.row().classes("w-full items-center gap-2 px-4 py-2 wb-dialog-head"):
-            ui.label("設定").classes("text-base font-bold")
+            ui.label(i18n.t("settings.title", lang)).classes("text-base font-bold")
             ui.space()
 
             def on_close() -> None:
                 dialog.close()
 
             ui.button(icon="close", on_click=on_close, color=None).props(
-                "dense flat round").tooltip("關閉")
+                "dense flat round").tooltip(i18n.t("settings.close", lang))
         build_settings_body(session, style_editor, dark_mode)
     return dialog
 

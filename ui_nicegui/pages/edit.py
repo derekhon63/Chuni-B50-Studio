@@ -28,7 +28,7 @@ import json
 from nicegui import ui
 
 from core import clip_edit_ops, frontend_assets
-from ui_nicegui import shell, widgets
+from ui_nicegui import i18n, shell, widgets
 from ui_nicegui.pages import edit_panels, edit_player
 
 TIMELINE_JS = r"""
@@ -59,6 +59,12 @@ RTE_GLUE_JS = r"""
    成功才動畫面：狀態列寫「已保存 HH:MM:SS」、段說明列就地換字、重抓左側監視器圖層；
    失敗只把 message 寫進狀態列（不 throw、不寫錯誤級 console 訊息；驗收會查 console 錯誤數）。
    整段只有「賦值」，沒有 top-level return（`ui.run_javascript` 會把代碼包進函式執行）。 */
+function rteText(key, vars) {
+  var tpl = (window.__chugenEditText || {})[key] || '';
+  return String(tpl).replace(/\{(\w+)\}/g, function (_, name) {
+    return (vars && vars[name] != null) ? String(vars[name]) : '';
+  });
+}
 window.chugenRteStatus = function (text, bad) {
   var el = document.getElementById('rte-status');
   if (!el) return false;
@@ -96,16 +102,16 @@ window.chugenRteAttach = function (host, ctx) {
       .replace(/[*~`]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
-    return s ? s.slice(0, 40) : '（空）';
+    return s ? s.slice(0, 40) : rteText('empty');
   }
   function paintSeg(text) {
     var el = document.getElementById('rte-seg-' + segIdx);
     if (!el) return;
-    el.textContent = '段' + segNo + '：' + segPrefix + '｜' + preview(text);
+    el.textContent = rteText('segment', {no: segNo, prefix: segPrefix, preview: preview(text)});
   }
   function markSaved(text) {
     if (typeof text === 'string') paintSeg(text);
-    window.chugenRteStatus('已保存 ' + stamp(), false);
+    window.chugenRteStatus(rteText('saved', {time: stamp()}), false);
     return true;
   }
   // 外部顯式保存入口（若日後恢復）可在寫檔成功後呼叫 markSaved，不重建編輯器。
@@ -127,11 +133,13 @@ window.chugenRteAttach = function (host, ctx) {
     }).then(function (res) {
       return res.json();
     }).catch(function (err) {
-      return { ok: false, message: '連線失敗：' + (err && err.message ? err.message : '未知錯誤') };
+      return { ok: false, message: rteText('connect_failed', {
+        error: (err && err.message) ? err.message : rteText('unknown_error') }) };
     });
   }
   function failText(res) {
-    return '保存失敗：' + ((res && res.message) ? res.message : '未知錯誤');
+    return rteText('save_failed', {
+      error: (res && res.message) ? res.message : rteText('unknown_error') });
   }
   // 同一個編輯器只允許一筆寫檔在飛：打字與拉滑桿都會連續觸發，兩筆 POST 併發會讓
   // 「讀檔→改→原子寫回」交錯，後到的舊內容可能蓋掉新內容。排隊後仍是最後一次為準。
@@ -146,8 +154,8 @@ window.chugenRteAttach = function (host, ctx) {
       return;
     }
     var ignored = (res.ignored || []).join('、');
-    window.chugenRteStatus(
-      '已保存 ' + stamp() + (ignored ? '（本版未寫入：' + ignored + '）' : ''), false);
+    window.chugenRteStatus(rteText(ignored ? 'saved_ignored' : 'saved',
+      {time: stamp(), ignored: ignored}), false);
     repaint();
   }
   function onAction(payload) {
@@ -184,7 +192,17 @@ window.chugenRteAttach = function (host, ctx) {
 """
 
 
-def _install_assets() -> None:
+RTE_TEXT_KEYS = ("segment", "saved", "saved_ignored", "connect_failed", "save_failed")
+
+
+def _rte_texts(lang=None) -> dict:
+    texts = {key: i18n.t("edit.rte." + key, lang) for key in RTE_TEXT_KEYS}
+    texts["empty"] = i18n.t("common.empty", lang)
+    texts["unknown_error"] = i18n.t("common.unknown_error", lang)
+    return texts
+
+
+def _install_assets(session) -> None:
     """注入前端資產（CSS＋JS），必須在舞台骨架之前呼叫。
 
     監視器一建好就會 fire-and-forget 叫 `chugenSelectIfChanged`／`chugenPlayer.load`；
@@ -195,6 +213,8 @@ def _install_assets() -> None:
         ui.add_css(frontend_assets.read_asset(name))
     for name in ("timeline.js", "player.js", "rich_text.js"):
         ui.run_javascript(frontend_assets.read_asset(name))
+    ui.run_javascript("window.__chugenEditText = %s;"
+                      % json.dumps(_rte_texts(session.language), ensure_ascii=False))
     ui.run_javascript(TIMELINE_JS)
     ui.run_javascript(RTE_GLUE_JS)
 
@@ -202,19 +222,21 @@ def _install_assets() -> None:
 def register(session) -> None:
     @ui.page("/edit")
     async def edit_page():
-        with shell.frame("③ 剪輯", session=session, active="/edit"):
+        with shell.frame(i18n.t("edit.title", session.language), session=session,
+                         active="/edit"):
             state = {"section": "main", "idx": 0, "text_seg": 0, "clips": [],
                      "clips_key": None, "mounted": False,
                      # 素材庫（T11～T14）的頁面級狀態：插入類型與 T13 背景下載任務。
                      "insert_kind": "b30_song", "insert_bg": None}
-            _install_assets()
+            _install_assets(session)
             targets: list = []
 
             @ui.refreshable
             async def top_panels() -> None:
                 """狀態條＋B50 版本：換存檔／改片段後重畫，不含舞台。"""
                 if not session.paths():
-                    widgets.empty("尚未選擇存檔", "先到「① 存檔」建立或載入一份")
+                    widgets.empty(i18n.t("common.no_save", session.language),
+                                  i18n.t("edit.no_save_hint", session.language))
                     return
                 await _load_clips(session, state)
                 if not widgets.ui_alive():
@@ -263,7 +285,8 @@ async def _load_clips(session, state: dict) -> None:
     key = (session.username, session.save_id, state["section"])
     if state["clips_key"] == key and state["clips"]:
         return
-    result = await widgets.run_task(session, "讀片段清單", clip_edit_ops.list_clips,
+    result = await widgets.run_task(session, i18n.t("edit.task.read_clips", session.language),
+                                    clip_edit_ops.list_clips,
                                     dict(session.paths() or {}), state["section"])
     state["clips"] = list(result["result"] or []) if result["ok"] else []
     state["clips_key"] = key

@@ -13,7 +13,7 @@ from nicegui import run, ui
 
 from core import settings_ops
 from core.contracts import CoreError
-from ui_nicegui import widgets
+from ui_nicegui import i18n, widgets
 
 # 下載器下拉只留這兩個；舊設定 `youtube`（pytubefix）不再列選項，讀到時自動改選 yt-dlp。
 DOWNLOADER_OPTIONS = {"bilibili": "Bilibili", "yt-dlp": "YouTube (yt-dlp)"}
@@ -42,23 +42,25 @@ def _as_float(value, fallback: float) -> float:
         return fallback
 
 
-def _login_text(payload: dict) -> str:
+def _login_text(payload: dict, lang) -> str:
     """`bilibili_*` 的結構化結果 → 一行狀態文字。"""
     if payload.get("logged_in"):
         name = str(payload.get("username") or "").strip()
-        return f"已登入：{name}" if name else "已登入（未取得帳號名）"
-    return str(payload.get("message") or "未登入")
+        return (i18n.t("settings.downloader.logged_in", lang, name=name) if name
+                else i18n.t("settings.downloader.logged_in_no_name", lang))
+    return str(payload.get("message")
+               or i18n.t("settings.downloader.not_logged_in", lang))
 
 
-def _credential_text() -> str:
+def _credential_text(lang) -> str:
     """不連網的初始狀態：只說有沒有憑證檔，真正有效性交給「檢查登入狀態」。"""
     try:
         exists = bool(settings_ops.credential_state()[0])
     except OSError:
         exists = False
     if exists:
-        return "已檢測到本機 B 站憑證（按「檢查登入狀態」連網驗證）"
-    return "未登入（掃碼登入後才能下載 480P 以上畫質）"
+        return i18n.t("settings.downloader.credential_found", lang)
+    return i18n.t("settings.downloader.credential_missing", lang)
 
 
 def _sync_visibility(value: str, ytdlp_box, bili_box) -> None:
@@ -74,14 +76,16 @@ def _stop_timer(store: dict) -> None:
 
 def _open_qr_dialog(session, started: dict, on_success) -> None:
     """顯示 QR 圖並每 2 秒輪詢；成功／過期／錯誤就停 timer。"""
+    lang = session.language
     qr_session = started.get("session")
     timer = {"handle": None}
     guard = {"busy": False}
     dialog = ui.dialog()
     with dialog, ui.card().classes("items-center gap-2 w-80"):
-        ui.label("B 站掃碼登入").classes("text-sm font-bold")
+        ui.label(i18n.t("settings.downloader.qr_title", lang)).classes(
+            "text-sm font-bold")
         ui.image(str(started.get("qr_data_url") or "")).classes("w-56 h-56")
-        status = ui.label("請用 B 站手機 App 掃碼；每 2 秒自動檢查。").classes(
+        status = ui.label(i18n.t("settings.downloader.qr_hint", lang)).classes(
             "text-xs text-center")
 
         def close() -> None:
@@ -99,7 +103,8 @@ def _open_qr_dialog(session, started: dict, on_success) -> None:
                 _stop_timer(timer)
                 return
             except Exception as exc:  # noqa: BLE001 - 輪詢失敗只顯示，不關掉對話框
-                status.set_text(f"查詢掃碼狀態失敗：{exc}")
+                status.set_text(i18n.t("settings.downloader.qr_poll_failed", lang,
+                                       error=exc))
                 return
             finally:
                 guard["busy"] = False
@@ -109,38 +114,44 @@ def _open_qr_dialog(session, started: dict, on_success) -> None:
                 _stop_timer(timer)
             if state == "success":
                 on_success(result)
-                session.log("B 站掃碼登入成功", "ok")
+                session.log(i18n.t("settings.downloader.qr_success", lang), "ok")
                 dialog.close()
 
         timer["handle"] = ui.timer(QR_POLL_SECONDS, poll, active=True)
-        ui.button("關閉", on_click=close).props("dense flat")
+        ui.button(i18n.t("common.close", lang), on_click=close).props("dense flat")
     dialog.open()
 
 
 def downloader(session, panel) -> None:
     """「影片下載器」分組：下載器／代理／平台選項／搜尋與並行／儲存。"""
+    lang = session.language
     try:
         current = settings_ops.read_settings()["settings"]
     except CoreError as exc:
         with widgets.card():
-            ui.label(f"讀不到下載器設定：{exc.message}").classes("text-xs wb-err")
+            ui.label(i18n.t("settings.downloader.read_failed", lang,
+                            error=exc.message)).classes("text-xs wb-err")
         return
 
     saved = str(current.get("downloader") or "bilibili")
     choice = {"value": _downloader_choice(saved)}
 
     with widgets.card():
-        ui.label("影片下載器").classes("text-sm font-bold")
+        ui.label(i18n.t("settings.section.downloader", lang)).classes("text-sm font-bold")
         if saved == "youtube":
-            ui.label("偵測到舊設定 youtube（pytubefix）：該方案已不再提供，這裡會改用 yt-dlp。"
+            ui.label(i18n.t("settings.downloader.legacy_youtube", lang)
                      ).classes("text-[11px] text-amber-600")
         downloader_select = ui.select(DOWNLOADER_OPTIONS, value=choice["value"],
-                                      label="下載器").props(
+                                      label=i18n.t("settings.downloader.select_label",
+                                                   lang)).props(
             "dense outlined").classes("w-64")
     with widgets.card():
-        ui.label("代理").classes("text-sm font-bold")
-        proxy_switch = ui.switch("使用代理", value=bool(current.get("use_proxy")))
-        proxy_input = ui.input("代理位址", value=str(current.get("proxy_address") or "")).props(
+        ui.label(i18n.t("settings.downloader.proxy_title", lang)).classes(
+            "text-sm font-bold")
+        proxy_switch = ui.switch(i18n.t("settings.downloader.use_proxy", lang),
+                                 value=bool(current.get("use_proxy")))
+        proxy_input = ui.input(i18n.t("settings.downloader.proxy_address", lang),
+                               value=str(current.get("proxy_address") or "")).props(
             "dense outlined").classes("w-64")
         proxy_input.set_enabled(bool(proxy_switch.value))
 
@@ -148,20 +159,20 @@ def downloader(session, panel) -> None:
             proxy_input.set_enabled(bool(event.value))
 
         proxy_switch.on_value_change(on_proxy_change)
-        widgets.note("格式可寫 127.0.0.1:7890；未勾選時代理欄位停用。")
+        widgets.note(i18n.t("settings.downloader.proxy_note", lang))
 
     with widgets.card() as ytdlp_box:
         ui.label("YouTube (yt-dlp)").classes("text-sm font-bold")
-        channel = ui.input("優先從頻道搜尋（留空＝全站搜尋）",
+        channel = ui.input(i18n.t("settings.downloader.channel", lang),
                            value=str(current.get("youtube_channel") or "")
                            or "@chunithm_humen").props("dense outlined").classes("w-80")
-        widgets.note("yt-dlp 方案免 OAuth／PO Token／API Key，也不需要登入 YouTube 帳號。")
+        widgets.note(i18n.t("settings.downloader.ytdlp_note", lang))
 
     with widgets.card() as bili_box:
         ui.label("Bilibili").classes("text-sm font-bold")
-        visitor = ui.switch("不登錄 B 站帳號（遊客模式）",
+        visitor = ui.switch(i18n.t("settings.downloader.visitor", lang),
                             value=bool(current.get("no_credential")))
-        high_res = ui.switch("下載高解析度影片",
+        high_res = ui.switch(i18n.t("settings.downloader.high_res", lang),
                              value=bool(current.get("download_high_res")))
         high_res.set_enabled(not visitor.value)
 
@@ -169,21 +180,22 @@ def downloader(session, panel) -> None:
             high_res.set_enabled(not bool(event.value))
 
         visitor.on_value_change(on_visitor_change)
-        login_label = ui.label(_credential_text()).classes("text-xs")
+        login_label = ui.label(_credential_text(lang)).classes("text-xs")
 
         def apply_login_result(payload: dict) -> None:
-            login_label.set_text(_login_text(payload))
+            login_label.set_text(_login_text(payload, lang))
 
         async def on_check_login() -> None:
             result = await widgets.run_task(
-                session, "檢查 B 站登入狀態", settings_ops.bilibili_check_login)
+                session, i18n.t("settings.downloader.task.check_login", lang),
+                settings_ops.bilibili_check_login)
             if result["ok"]:
                 apply_login_result(dict(result["result"] or {}))
 
         async def on_qr_login() -> None:
             proxy = str(proxy_input.value or "") if proxy_switch.value else None
             result = await widgets.run_task(
-                session, "取得 B 站登入二維碼",
+                session, i18n.t("settings.downloader.task.qr", lang),
                 settings_ops.bilibili_start_qr_login, proxy)
             if result["ok"]:
                 _open_qr_dialog(session, dict(result["result"] or {}), apply_login_result)
@@ -195,46 +207,60 @@ def downloader(session, panel) -> None:
                 ui.notify(exc.message, type="negative")
                 return
             apply_login_result(result)
-            session.log("已登出 B 站", "warn")
-            ui.notify(str(result.get("message") or "已登出"), type="info")
+            session.log(i18n.t("settings.downloader.logged_out", lang), "warn")
+            ui.notify(str(result.get("message")
+                          or i18n.t("settings.downloader.logout_done", lang)),
+                      type="info")
 
         with ui.row().classes("gap-2"):
-            ui.button("掃碼登入", on_click=on_qr_login).props("dense")
-            ui.button("檢查登入狀態", on_click=on_check_login).props("dense flat")
-            ui.button("登出", on_click=on_logout).props("dense flat")
-        widgets.note("憑證只寫本機 cred_datas/；掃碼成功後下載器會在下一輪重新建立。")
+            ui.button(i18n.t("settings.downloader.qr_login", lang),
+                      on_click=on_qr_login).props("dense")
+            ui.button(i18n.t("settings.downloader.check_login", lang),
+                      on_click=on_check_login).props("dense flat")
+            ui.button(i18n.t("settings.downloader.logout", lang),
+                      on_click=on_logout).props("dense flat")
+        widgets.note(i18n.t("settings.downloader.cred_note", lang))
 
     with widgets.card():
-        ui.label("搜尋與並行").classes("text-sm font-bold")
+        ui.label(i18n.t("settings.downloader.search_title", lang)).classes(
+            "text-sm font-bold")
         wait = list(current.get("search_wait_time") or [5, 10])
         with ui.row().classes("gap-3 flex-wrap items-end"):
-            max_results = ui.number("保留候選條數",
-                                    value=_as_int(current.get("search_max_results"), 5),
-                                    min=1, max=20, precision=0).props(
+            max_results = ui.number(
+                i18n.t("settings.downloader.max_results", lang),
+                value=_as_int(current.get("search_max_results"), 5),
+                min=1, max=20, precision=0).props(
                 "dense outlined").classes("w-36")
-            scan_pages = ui.number("掃描頁數",
-                                   value=_as_int(current.get("search_scan_pages"), 2),
-                                   min=1, max=3, precision=0).props(
+            scan_pages = ui.number(
+                i18n.t("settings.downloader.scan_pages", lang),
+                value=_as_int(current.get("search_scan_pages"), 2),
+                min=1, max=3, precision=0).props(
                 "dense outlined").classes("w-32")
-            wait_low = ui.number("搜尋間隔下限（秒）", value=_as_float(wait[0], 5),
-                                 min=WAIT_RANGE[0], max=WAIT_RANGE[1]).props(
+            wait_low = ui.number(
+                i18n.t("settings.downloader.wait_low", lang),
+                value=_as_float(wait[0], 5),
+                min=WAIT_RANGE[0], max=WAIT_RANGE[1]).props(
                 "dense outlined").classes("w-40")
-            wait_high = ui.number("搜尋間隔上限（秒）", value=_as_float(wait[1], 10),
-                                  min=WAIT_RANGE[0], max=WAIT_RANGE[1]).props(
+            wait_high = ui.number(
+                i18n.t("settings.downloader.wait_high", lang),
+                value=_as_float(wait[1], 10),
+                min=WAIT_RANGE[0], max=WAIT_RANGE[1]).props(
                 "dense outlined").classes("w-40")
         with ui.row().classes("gap-3 flex-wrap items-end"):
             search_concurrency = ui.number(
-                "併發搜尋數", value=_as_int(current.get("search_concurrency"), 3),
+                i18n.t("settings.downloader.search_concurrency", lang),
+                value=_as_int(current.get("search_concurrency"), 3),
                 min=settings_ops.SEARCH_CONCURRENCY_RANGE[0],
                 max=settings_ops.SEARCH_CONCURRENCY_RANGE[1], precision=0).props(
                 "dense outlined").classes("w-36")
             download_concurrency = ui.number(
-                "併發下載數", value=_as_int(current.get("download_concurrency"), 4),
+                i18n.t("settings.downloader.download_concurrency", lang),
+                value=_as_int(current.get("download_concurrency"), 4),
                 min=settings_ops.DOWNLOAD_CONCURRENCY_RANGE[0],
                 max=settings_ops.DOWNLOAD_CONCURRENCY_RANGE[1], precision=0).props(
                 "dense outlined").classes("w-36")
-        widgets.note("併發搜尋數：YouTube 建議 3、B 站建議 1（風控較嚴，過高容易被限流）。")
-        widgets.note("併發下載數預設 4；頻寬吃緊時可調低，調高不一定更快。")
+        widgets.note(i18n.t("settings.downloader.search_note", lang))
+        widgets.note(i18n.t("settings.downloader.download_note", lang))
 
         def on_save() -> None:
             payload = dict(current)
@@ -257,10 +283,10 @@ def downloader(session, panel) -> None:
             except CoreError as exc:
                 ui.notify(exc.message, type="negative")
                 return
-            session.log("下載器設定已儲存", "ok")
-            ui.notify("下載器設定已儲存", type="positive")
+            session.log(i18n.t("settings.downloader.saved", lang), "ok")
+            ui.notify(i18n.t("settings.downloader.saved", lang), type="positive")
 
-        ui.button("儲存下載器設定", on_click=on_save).props(
+        ui.button(i18n.t("settings.downloader.save", lang), on_click=on_save).props(
             "dense unelevated color=primary")
 
     def on_downloader_change(event) -> None:

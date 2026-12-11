@@ -21,7 +21,7 @@ from nicegui import ui
 
 from core import clip_edit_ops
 from core.contracts import CoreError, NotReady
-from ui_nicegui import widgets
+from ui_nicegui import i18n, widgets
 from ui_nicegui.pages import edit_rte_panel
 
 
@@ -31,30 +31,33 @@ def inspector_card(session, state: dict, item: dict | None, clip_id: str, refres
     with widgets.card(padding="px-3 py-2"):
         if item is None or not clip_id:
             # 主軌 0 段也要留「素材庫」：否則第一段永遠插不進來（T11～T14 的死路）。
-            ui.label("主軌目前沒有選中片段；可在「素材庫」插入第一段。").classes(
+            ui.label(i18n.t("edit.inspector.no_clip", session.language)).classes(
                 "text-xs wb-muted")
         with ui.tabs().classes("w-full") as tabs:
-            tab_comment = ui.tab("評論 & 貼圖")
-            tab_style = ui.tab("樣式")
-            tab_media = ui.tab("素材庫")
+            tab_comment = ui.tab(i18n.t("edit.tab.comment", session.language))
+            tab_style = ui.tab(i18n.t("edit.tab.style", session.language))
+            tab_media = ui.tab(i18n.t("edit.tab.media", session.language))
         with ui.tab_panels(tabs, value=tab_comment).classes("w-full"):
             with ui.tab_panel(tab_comment):
                 if item is None or not clip_id:
-                    _no_clip_hint("文案／分段")
+                    _no_clip_hint(i18n.t("edit.tab.text_segments", session.language),
+                                  session.language)
                 else:
                     _comment_tab(session, state, clip_id)
             with ui.tab_panel(tab_style):
                 if item is None or not clip_id:
-                    _no_clip_hint("樣式")
+                    _no_clip_hint(i18n.t("edit.tab.style", session.language),
+                                  session.language)
                 else:
                     _style_tab(session, state)
             with ui.tab_panel(tab_media):
                 _media_tab(session, state, clip_id, refresh)
 
 
-def _no_clip_hint(what: str) -> None:
+def _no_clip_hint(what: str, lang=None) -> None:
     """未選中片段時的非破壞性提示（不建表單、不讀檔）。"""
-    ui.label(f"{what}要先在主軌選定或新增一段片段。").classes("text-xs wb-muted")
+    ui.label(i18n.t("edit.inspector.no_clip_hint", lang, what=what)).classes(
+        "text-xs wb-muted")
 
 
 # ---------------------------------------------------------------- 文案／分段
@@ -68,28 +71,31 @@ def _comment_tab(session, state: dict, clip_id: str) -> None:
             return
         segs = list(detail.get("text_segments") or [])
         if not segs:
-            ui.label("這一段沒有可編輯的文案分段（請回時間軸確認片段）。").classes("text-xs wb-muted")
+            ui.label(i18n.t("edit.text.no_segments", session.language)).classes(
+                "text-xs wb-muted")
             return
         seg_idx = _seg_index(state, len(segs))
         if len(segs) > 1:
             with ui.row().classes("w-full items-center gap-2"):
-                options = {i: f"段{i + 1}｜{s['start']}–{s['end']}s"
+                options = {i: i18n.t("edit.text.segment_option", session.language,
+                                     index=i + 1, start=s['start'], end=s['end'])
                            for i, s in enumerate(segs)}
-                pick = ui.select(options, value=seg_idx, label="文字分段").props(
+                pick = ui.select(options, value=seg_idx, label=i18n.t(
+                    "edit.text.segment_label", session.language)).props(
                     "dense options-dense").classes("flex-1")
                 pick.on_value_change(_pick_segment(state, body))
-        ui.label(_editor_label(state)).classes("text-xs wb-muted")
-        edit_rte_panel.mount_host()
+        ui.label(_editor_label(state, session.language)).classes("text-xs wb-muted")
+        edit_rte_panel.mount_host(lang=session.language)
         edit_rte_panel.attach(dict(session.paths() or {}), state["section"], clip_id,
-                              seg_idx, segs[seg_idx])
+                              seg_idx, segs[seg_idx], session.language)
         edit_overlay_panel.overlay_section(session, state, clip_id)
 
     body()
 
 
-def _editor_label(state: dict) -> str:
-    return ("評論／字幕文本（左側監視器即時合成）" if state["section"] == "main"
-            else "介紹頁文本（支援 [静音] [无底图]）")
+def _editor_label(state: dict, lang=None) -> str:
+    key = "edit.text.editor_main" if state["section"] == "main" else "edit.text.editor_intro"
+    return i18n.t(key, lang)
 
 
 def _pick_segment(state: dict, body):

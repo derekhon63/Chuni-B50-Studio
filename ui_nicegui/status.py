@@ -11,6 +11,7 @@ import time
 from core import prepare_ops, save_index, timeline_ops
 from core.contracts import CoreError, NotReady
 from core.paths import is_artifact_valid
+from ui_nicegui import i18n
 
 TTL_SECONDS = 8.0
 _cache: dict[tuple, tuple[float, dict]] = {}
@@ -44,7 +45,8 @@ def _prepare_plan(session) -> dict:
     except CoreError as exc:
         return {"ready": False, "note": exc.message}
     except Exception as exc:  # noqa: BLE001 - 徽章不該把整頁弄掛
-        return {"ready": False, "note": f"讀不到準備計畫：{exc}"}
+        return {"ready": False,
+                "note": i18n.t("status.prepare_read_failed", session.language, error=exc)}
     cards = plan.get("cards") or {}
     videos = plan.get("videos") or {}
     return {
@@ -64,7 +66,7 @@ def _prepare_plan(session) -> dict:
 
 def prepare_summary(session) -> dict:
     if not session.paths():
-        return {"ready": False, "note": "尚未選擇存檔"}
+        return {"ready": False, "note": i18n.t("common.no_save", session.language)}
     key = (session.root, session.username, session.save_id, "prepare")
     return _cached(key, lambda: _prepare_plan(session))
 
@@ -80,7 +82,8 @@ def _timeline_summary(session) -> dict:
     except CoreError as exc:
         return {"ready": False, "note": exc.message}
     except Exception as exc:  # noqa: BLE001 - 同上
-        return {"ready": False, "note": f"讀不到剪輯配置：{exc}"}
+        return {"ready": False,
+                "note": i18n.t("status.timeline_read_failed", session.language, error=exc)}
     return {
         "ready": True,
         "main": int(summary.get("main_count") or 0),
@@ -92,7 +95,7 @@ def _timeline_summary(session) -> dict:
 
 def timeline_summary(session) -> dict:
     if not session.paths():
-        return {"ready": False, "note": "尚未選擇存檔"}
+        return {"ready": False, "note": i18n.t("common.no_save", session.language)}
     key = (session.root, session.username, session.save_id, "timeline")
     return _cached(key, lambda: _timeline_summary(session))
 
@@ -118,24 +121,28 @@ def save_rows(session) -> list[dict]:
 def rail_badges(session) -> dict[str, str]:
     """左側導航要顯示的一行小字（拿不到就留空，不擋導航）。"""
     badges: dict[str, str] = {}
+    lang = session.language
     rows = save_rows(session)
-    badges["/save"] = f"{len(rows)} 份存檔" if rows else "尚未建檔"
+    badges["/save"] = (i18n.t("status.saves", lang, count=len(rows)) if rows
+                       else i18n.t("status.no_save_created", lang))
 
     prepare = prepare_summary(session)
     if not prepare.get("ready"):
-        badges["/prepare"] = "待選存檔"
+        badges["/prepare"] = i18n.t("status.pick_save", lang)
     else:
         pending = prepare["cards_missing"] + prepare["videos_missing"]
-        badges["/prepare"] = (f"{pending} 項待處理" if pending
-                              else f"{prepare['total']} 首就緒")
+        badges["/prepare"] = (i18n.t("status.pending", lang, count=pending) if pending
+                              else i18n.t("status.ready", lang, count=prepare["total"]))
 
     timeline = timeline_summary(session)
     if not timeline.get("ready"):
-        badges["/edit"] = "待選存檔"
+        badges["/edit"] = i18n.t("status.pick_save", lang)
     else:
         minutes, seconds = divmod(timeline["seconds"], 60)
-        badges["/edit"] = (f"主軌 {timeline['main']} 段｜{minutes}:{seconds:02d}"
-                           if timeline["main"] or timeline["intro"] else "尚無片段")
+        badges["/edit"] = (i18n.t("status.main_track", lang, count=timeline["main"],
+                                  time=f"{minutes}:{seconds:02d}")
+                           if timeline["main"] or timeline["intro"]
+                           else i18n.t("status.no_clips", lang))
 
     badges["/export"] = badges.get("/edit", "")
     return badges

@@ -23,24 +23,26 @@ from nicegui import ui
 from core import danger_ops, data_utils, page_utils, save_index, save_ops
 from core.contracts import CoreError, NotReady
 from core.paths import get_user_version_dir, is_artifact_valid, open_file_explorer
-from ui_nicegui import confirm_dialog, shell, status, widgets
+from ui_nicegui import confirm_dialog, i18n, shell, status, widgets
 from ui_nicegui.pages import save_cn_panel, save_library
 from ui_nicegui.pages.save_cn_panel import DATA_TYPES, SERVERS
 
 REGIONS = {
-    "CN": ("國服", "水魚／落雪查分器（官方 OAuth，免帳號密碼）"),
-    "INT": ("國際服", "上傳 CHUNITHM-NET 匯出的 JSON"),
-    "JP": ("日服", "上傳 CHUNITHM-NET 匯出的 JSON"),
-    "OTHER": ("其他", "上傳 CSV 或直接貼成績（rating 用日服定數）"),
+    "CN": ("save.region.cn", "save.region.cn_hint"),
+    "INT": ("save.region.int", "save.region.upload_hint"),
+    "JP": ("save.region.jp", "save.region.upload_hint"),
+    "OTHER": ("save.region.other", "save.region.other_hint"),
 }
+PREVIEW_COLUMNS = (("song", "save.col.song"), ("difficulty", "save.col.difficulty"),
+                   ("score", "save.col.score"))
 
 
 def register(session) -> None:
     @ui.page("/save")
     async def save_page():
-        with shell.frame("① 存檔", session=session, active="/save"):
-            ui.label("左邊是既有存檔，右邊按你玩的區服取得成績。").classes(
-                "text-xs wb-muted")
+        lang = session.language
+        with shell.frame(i18n.t("save.title", lang), session=session, active="/save"):
+            ui.label(i18n.t("save.intro", lang)).classes("text-xs wb-muted")
             view = {"region": "", "server": "fish", "data_type": "全都要",
                     "pool": data_utils.POOL_BRIEF, "grouped": True, "text": "",
                     "records": [], "filename": "", "note": ""}
@@ -57,16 +59,18 @@ def register(session) -> None:
                 rows = status.save_rows(session)
                 with widgets.card():
                     with ui.row().classes("w-full items-center gap-2"):
-                        ui.label(f"我的存檔（顯示 {len(rows)} 份）").classes(
+                        ui.label(i18n.t("save.my_saves", lang, count=len(rows))).classes(
                             "text-sm font-bold")
-                        ui.button("重新整理", on_click=save_list.refresh,
+                        ui.button(i18n.t("common.refresh", lang), on_click=save_list.refresh,
                                   color=None).props("dense flat no-caps")
                     if not rows:
-                        widgets.empty(f"{session.username or '這個玩家'} 還沒有存檔",
-                                      "用右邊的表單取得第一份")
+                        who = session.username or i18n.t("save.this_player", lang)
+                        widgets.empty(i18n.t("save.empty_title", lang, username=who),
+                                      i18n.t("save.empty_hint", lang))
                         return
                     metas = await widgets.run_task(
-                        session, "讀存檔摘要", _metas_of, rows, session.root)
+                        session, i18n.t("save.read_meta_task", lang), _metas_of, rows,
+                        session.root)
                     if not widgets.ui_alive():
                         return
                     infos = metas["result"] if metas["ok"] else {}
@@ -75,14 +79,18 @@ def register(session) -> None:
                                         save_list, delete_dialog)
 
             async def _save_row(sess, row: dict, info: dict, refresher, dialog) -> None:
-                server = SERVERS.get(str(info.get("server") or ""), str(info.get("server") or "—"))
+                row_lang = sess.language
+                server_key = str(info.get("server") or "")
+                server = (i18n.t(SERVERS[server_key], row_lang) if server_key in SERVERS
+                          else (server_key or "—"))
                 created = str(info.get("created") or "").replace("T", " ")[:16] or row["save_id"]
                 with ui.row().classes("w-full items-center gap-2 py-1" +
                                      (" wb-row-on" if row["active"] else "")):
                     with ui.column().classes("gap-0 flex-1"):
                         ui.label(f"{row['username']}／{row['save_id']}").classes("text-sm")
-                        ui.label(f"{info.get('region') or '—'}·{server}·{created}"
-                                 + ("" if row["has_config"] else "·尚未產剪輯配置")
+                        suffix = "" if row["has_config"] else "·" + i18n.t(
+                            "save.no_clip_config", row_lang)
+                        ui.label(f"{info.get('region') or '—'}·{server}·{created}" + suffix
                                  ).classes("text-[11px] wb-muted")
 
                     async def on_load() -> None:
@@ -93,10 +101,11 @@ def register(session) -> None:
                         open_file_explorer(
                             get_user_version_dir(row["username"], row["save_id"], sess.root))
 
-                    ui.button("加載", on_click=on_load).props(
+                    ui.button(i18n.t("save.load", row_lang), on_click=on_load).props(
                         "dense " + ("unelevated color=primary" if row["active"] else "outline"))
-                    ui.button("資料夾", on_click=on_open, color=None).props("dense flat")
-                    ui.button("刪除", on_click=_delete_picker(
+                    ui.button(i18n.t("common.folder", row_lang), on_click=on_open,
+                              color=None).props("dense flat")
+                    ui.button(i18n.t("common.delete", row_lang), on_click=_delete_picker(
                         sess, row, dialog, refresher)).props(
                         "dense flat no-caps color=negative")
 
@@ -106,20 +115,21 @@ def register(session) -> None:
 
             with right:
                 with widgets.card():
-                    ui.label("新建／取得成績").classes("text-sm font-bold")
+                    ui.label(i18n.t("save.new_or_fetch", lang)).classes("text-sm font-bold")
                     ready = data_utils.music_data_state().get("core_ready")
                     if not ready:
-                        ui.label("譜面資料尚未就緒：程式啟動時會在背景補齊，稍後重新整理；"
-                                 "連網後重開仍未就緒就是網路問題。").classes(
+                        ui.label(i18n.t("save.data_not_ready", lang)).classes(
                             "text-xs wb-warn")
-                    ui.label("先選區服，才會出現對應的取得方式。").classes("text-xs wb-muted")
-                    username_input = ui.input("玩家名稱（存檔資料夾名）").classes("w-full")
-                    save_id_input = ui.input("存檔名（可留空＝用現在時間）").classes("w-full")
+                    ui.label(i18n.t("save.pick_region_hint", lang)).classes("text-xs wb-muted")
+                    username_input = ui.input(i18n.t("save.username_label", lang)).classes(
+                        "w-full")
+                    save_id_input = ui.input(i18n.t("save.save_id_label", lang)).classes(
+                        "w-full")
 
                     @ui.refreshable
                     def form() -> None:
                         if not view["region"]:
-                            ui.label("↑ 先選一個區服").classes("text-xs wb-muted")
+                            ui.label(i18n.t("save.pick_region", lang)).classes("text-xs wb-muted")
                             return
                         if view["region"] == "CN":
                             save_cn_panel.cn_form(
@@ -127,10 +137,10 @@ def register(session) -> None:
                                 on_created)
                             return
                         _upload_form(session, view, form)
-                        ui.button("建立存檔", on_click=_build_picker(
+                        ui.button(i18n.t("save.create", lang), on_click=_build_picker(
                             session, view, username_input, save_id_input, save_list)).props(
                             "unelevated color=primary").classes("w-full")
-                        widgets.note("建檔後會自動切換到新存檔，清單立即更新。")
+                        widgets.note(i18n.t("save.auto_switch_hint", lang))
 
                     async def on_created(created: dict) -> None:
                         """國服面板建檔成功後接手：切到新存檔並重畫左邊清單。"""
@@ -142,10 +152,9 @@ def register(session) -> None:
                         form.refresh()
 
                     with ui.row().classes("gap-2 flex-wrap"):
-                        for key, (label, hint) in REGIONS.items():
-                            widgets.chip(
-                                label, view["region"] == key,
-                                _region_picker(view, key, refresh_panel))
+                        for key, (label_key, _hint) in REGIONS.items():
+                            widgets.chip(i18n.t(label_key, lang), view["region"] == key,
+                                         _region_picker(view, key, refresh_panel))
 
                     form()
 
@@ -170,17 +179,19 @@ def _select(session, username: str, save_id: str) -> None:
     session.select_save(username, save_id)
     save_index.remember_last_save(username, save_id, root=session.root)
     status.forget(session)
-    session.log(f"切換存檔：{username}／{save_id}")
+    session.log(i18n.t("save.log_switch", session.language,
+                       username=username, save_id=save_id))
 
 
 def _delete_picker(session, row: dict, dialog, refresher):
     """回一個具名點擊回呼：開確認彈窗，確認後才真的刪（IO 全走 core）。"""
     username, save_id = row["username"], row["save_id"]
+    lang = session.language
 
     async def on_confirm():
         result = await widgets.run_task(
-            session, f"刪除存檔 {username}／{save_id}", danger_ops.delete_save,
-            username, save_id, root=session.root)
+            session, i18n.t("save.delete_task", lang, username=username, save_id=save_id),
+            danger_ops.delete_save, username, save_id, root=session.root)
         if not result["ok"]:
             return result["error"] or False
         await _after_delete(session, row, refresher)
@@ -188,9 +199,9 @@ def _delete_picker(session, row: dict, dialog, refresher):
 
     def on_delete() -> None:
         dialog.open(
-            title=f"你要刪除【{username} - {save_id}】？",
-            body="會一併清除該存檔的 Best50 資料、卡片圖與影片，不可撤銷。",
-            confirm_text="確定刪除",
+            title=i18n.t("save.delete_title", lang, username=username, save_id=save_id),
+            body=i18n.t("save.delete_body", lang),
+            confirm_text=i18n.t("save.delete_confirm", lang),
             on_confirm=on_confirm)
 
     return on_delete
@@ -198,6 +209,7 @@ def _delete_picker(session, row: dict, dialog, refresher):
 
 async def _after_delete(session, row: dict, refresher) -> None:
     """刪檔成功後收尾：刪的是目前存檔才改錨點（最新一份），再重畫清單。"""
+    lang = session.language
     label = f"{row['username']}／{row['save_id']}"
     if row["active"]:
         latest = save_index.latest_entry(root=session.root)
@@ -207,10 +219,10 @@ async def _after_delete(session, row: dict, refresher) -> None:
             session.select_save("", "")
             save_index.clear_last_save(root=session.root)
         status.forget(session)
-    session.log(f"刪除存檔：{label}", "ok")
+    session.log(i18n.t("save.log_deleted", lang, label=label), "ok")
     if widgets.ui_alive():
         await refresher.refresh()
-    widgets.notify_safe(f"已刪除存檔 {label}", type="positive")
+    widgets.notify_safe(i18n.t("save.deleted_notify", lang, label=label), type="positive")
 
 
 def _region_picker(view: dict, key: str, refresh) -> None:
@@ -224,27 +236,30 @@ def _region_picker(view: dict, key: str, refresh) -> None:
 
 def _build_picker(session, view: dict, name_input, id_input, refresher):
     async def on_build() -> None:
+        lang = session.language
         username = (name_input.value or "").strip()
         if not username:
-            ui.notify("先填玩家名稱", type="warning")
+            ui.notify(i18n.t("save.need_username", lang), type="warning")
             return
         region = "JP" if view["region"] == "OTHER" else view["region"]
         if not (view["text"] or "").strip():
-            ui.notify("先上傳檔案或貼成績", type="warning")
+            ui.notify(i18n.t("save.need_records", lang), type="warning")
             return
         source = "csv" if view["region"] == "OTHER" else "monkey"
         result = await widgets.run_task(
-            session, "建立存檔", _create, username, source, view["text"], region,
-            view["server"], (id_input.value or "").strip() or None, session.root)
+            session, i18n.t("save.create_task", lang), _create, username, source,
+            view["text"], region, view["server"],
+            (id_input.value or "").strip() or None, session.root)
         alive = widgets.ui_alive()
         if not result["ok"]:
-            view["note"] = f"建檔失敗：{result['error']}"
+            view["note"] = i18n.t("save.create_failed", lang, error=result["error"])
             if alive:
                 refresher.refresh()
             return
         created = result["result"]
         _select(session, created["username"], created["save_id"])
-        view["note"] = (f"已建立 {created['save_id']}：{created['count']} 首（{created['region']}）")
+        view["note"] = i18n.t("save.created_note", lang, save_id=created["save_id"],
+                              count=created["count"], region=created["region"])
         session.log(view["note"], "ok")
         if alive:
             await refresher.refresh()
@@ -261,14 +276,16 @@ def _create(username, source, text, region, server, save_id, root) -> dict:
 
 # ---------------------------------------------------------------- 其他區服（上傳）
 def _upload_form(session, view: dict, form) -> None:
+    lang = session.language
     is_json = view["region"] in ("INT", "JP")
-    label = "上傳 CHUNITHM-NET 匯出的 JSON" if is_json else "上傳 CSV（.csv／.txt）"
+    label = (i18n.t("save.upload_json", lang) if is_json
+             else i18n.t("save.upload_csv", lang))
 
     async def on_upload(event) -> None:
         raw = event.content.read()
         view["filename"] = getattr(event, "name", "") or ""
         decoded = await widgets.run_task(
-            session, "解碼上傳檔案", data_utils.safe_decode, raw)
+            session, i18n.t("save.decode_task", lang), data_utils.safe_decode, raw)
         view["text"] = (decoded["result"] if decoded["ok"] else "") or ""
         if not widgets.ui_alive():
             return
@@ -280,44 +297,51 @@ def _upload_form(session, view: dict, form) -> None:
     ui.upload(on_upload=on_upload, auto_upload=True, max_file_size=4 * 1024 * 1024,
               label=label).props("flat dense").classes("w-full")
     if view["region"] == "OTHER":
-        area = ui.textarea("或直接貼成績（每行一筆）", value=view["text"]).classes("w-full")
+        area = ui.textarea(i18n.t("save.paste_label", lang), value=view["text"]
+                           ).classes("w-full")
 
         async def on_paste() -> None:
             view["text"] = area.value or ""
             await _parse(session, view, form)
 
-        ui.button("解析貼上的內容", on_click=on_paste).props("dense")
+        ui.button(i18n.t("save.parse_paste", lang), on_click=on_paste).props("dense")
     else:
         area = None
     with ui.row().classes("gap-2 flex-wrap items-center"):
-        ui.label("要建立哪種存檔").classes("text-xs wb-muted")
+        ui.label(i18n.t("save.data_type_label", lang)).classes("text-xs wb-muted")
         for key in DATA_TYPES:
-            widgets.chip(DATA_TYPES[key], view["data_type"] == key,
+            widgets.chip(i18n.t(DATA_TYPES[key], lang), view["data_type"] == key,
                          _type_picker(view, key, form))
     if view["filename"]:
-        ui.label(f"已讀取：{view['filename']}").classes("text-[11px] wb-muted")
+        ui.label(i18n.t("save.loaded_file", lang, filename=view["filename"])).classes(
+            "text-[11px] wb-muted")
     if view["records"]:
-        ui.label(f"解析到 {len(view['records'])} 筆（預覽前 8 筆）").classes("text-xs")
-        rows = [{"曲名": r.get("song_name") or r.get("title") or "",
-                 "難度": r.get("level_index") or r.get("difficulty") or "",
-                 "分數": r.get("score")} for r in view["records"][:8]]
-        ui.table(columns=[{"name": k, "label": k, "field": k} for k in ("曲名", "難度", "分數")],
-                 rows=rows, row_key="曲名").props("dense flat").classes("w-full")
+        ui.label(i18n.t("save.preview_count", lang, count=len(view["records"]))).classes(
+            "text-xs")
+        rows = [{"song": r.get("song_name") or r.get("title") or "",
+                 "difficulty": r.get("level_index") or r.get("difficulty") or "",
+                 "score": r.get("score")} for r in view["records"][:8]]
+        columns = [{"name": name, "label": i18n.t(label_key, lang), "field": name}
+                   for name, label_key in PREVIEW_COLUMNS]
+        ui.table(columns=columns, rows=rows, row_key="song").props(
+            "dense flat").classes("w-full")
     if view.get("note"):
         ui.label(view["note"]).classes("text-[11px] wb-muted")
 
 
 async def _parse(session, view: dict, form) -> None:
+    lang = session.language
     source = "csv" if view["region"] == "OTHER" else "monkey"
-    result = await widgets.run_task(session, "解析成績", save_ops.parse_records,
-                                    source, view["text"])
+    result = await widgets.run_task(session, i18n.t("save.parse_task", lang),
+                                    save_ops.parse_records, source, view["text"])
     if not result["ok"]:
         view["records"] = []
-        view["note"] = f"解析失敗：{result['error']}"
+        view["note"] = i18n.t("save.parse_failed", lang, error=result["error"])
     else:
         records = list(result["result"] or [])
         view["records"] = records
-        view["note"] = f"解析到 {len(records)} 筆" if records else "沒有解析到任何成績"
+        view["note"] = (i18n.t("save.parsed_count", lang, count=len(records))
+                        if records else i18n.t("save.parsed_none", lang))
     if widgets.ui_alive():
         form.refresh()
 

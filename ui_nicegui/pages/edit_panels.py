@@ -20,10 +20,11 @@ from nicegui import ui
 
 from core import b50_edit_ops
 from core.contracts import CoreError, NotReady
-from ui_nicegui import confirm_dialog, status, widgets
+from ui_nicegui import confirm_dialog, i18n, status, widgets
 from ui_nicegui.pages import edit_inspector
 
-SECTIONS = {"main": "主軌", "intro": "片頭", "ending": "片尾"}
+SECTIONS = {"main": "edit.section.main", "intro": "edit.section.intro",
+            "ending": "edit.section.ending"}
 
 
 # ---------------------------------------------------------------- 頂部狀態條
@@ -32,19 +33,21 @@ def status_bar(session, state: dict, on_jump) -> None:
     with widgets.card(padding="px-3 py-2"):
         with ui.row().classes("w-full items-center gap-3"):
             if summary.get("ready"):
-                text = (f"序列：片頭 {summary['intro']} ｜ 曲目 {summary['main']}"
-                        f" ｜ 片尾 {summary['ending']}")
+                text = i18n.t("edit.timeline.serial", session.language,
+                              intro=summary['intro'], main=summary['main'],
+                              ending=summary['ending'])
                 minutes, seconds = divmod(summary["seconds"], 60)
                 ui.label(text).classes("text-sm")
-                ui.label(f"總長 {minutes:02d}:{seconds:02d}").classes(
+                ui.label(i18n.t("edit.timeline.total", session.language,
+                                time=f"{minutes:02d}:{seconds:02d}")).classes(
                     "text-xs wb-muted w-24")
             else:
-                ui.label("這份存檔還沒有剪輯配置").classes("text-xs wb-warn")
+                ui.label(i18n.t("edit.no_config", session.language)).classes("text-xs wb-warn")
             ui.space()
-            ui.label("改動已即時保存").classes(
+            ui.label(i18n.t("edit.autosaved", session.language)).classes(
                 "px-2 py-1 rounded text-[11px] wb-muted").style(
                 "background:var(--wb-stat)")
-            ui.button("下一步 生成影片", on_click=on_jump).props(
+            ui.button(i18n.t("edit.next_export", session.language), on_click=on_jump).props(
                 "dense outline").classes("text-xs")
 
 
@@ -77,23 +80,23 @@ def version_card(session, state=None, on_switched=None) -> None:
     if len(versions) <= 1:
         return
     active = str(info.get("active_version") or "")
-    labels = _version_labels(versions, active)
+    labels = _version_labels(versions, active, session.language)
     if not labels:
         return
     default = active if active in labels else next(iter(labels))
     with widgets.card(padding="px-3 py-2"):
         with ui.row().classes("w-full items-center gap-3"):
-            pick = ui.select(labels, value=default, label="B50 版本").classes(
-                "w-72").props("dense")
-            ui.button("切換到此版本", on_click=_switch_clicked(
-                session, state, pick, labels, on_switched)).props(
+            pick = ui.select(labels, value=default, label=i18n.t(
+                "edit.version.label", session.language)).classes("w-72").props("dense")
+            ui.button(i18n.t("edit.version.switch", session.language),
+                      on_click=_switch_clicked(
+                          session, state, pick, labels, on_switched)).props(
                 "dense outline no-caps")
-        ui.label("切換會重建主軌，並按曲目搬移評論／樣式／貼圖／入出點；"
-                 "自訂與過渡片段保留在後方，現有配置會自動備份。").classes(
+        ui.label(i18n.t("edit.version.hint", session.language)).classes(
             "text-[11px] wb-muted")
 
 
-def _version_labels(versions, active: str) -> dict:
+def _version_labels(versions, active: str, lang=None) -> dict:
     """下拉選項：生效那一版標「（目前使用）」，其餘照 core 給的 label。"""
     labels = {}
     for item in versions:
@@ -101,7 +104,8 @@ def _version_labels(versions, active: str) -> dict:
         if not version:
             continue
         label = str(item.get("label") or version)
-        labels[version] = f"{label}（目前使用）" if version == active else label
+        labels[version] = i18n.t("edit.version.active_suffix", lang, label=label) \
+            if version == active else label
     return labels
 
 
@@ -111,15 +115,15 @@ def _switch_clicked(session, state, pick, labels: dict, on_switched):
     async def on_switch_clicked() -> None:
         version = str(pick.value or "")
         if not version:
-            widgets.notify_safe("先選一個版本", type="warning")
+            widgets.notify_safe(i18n.t("edit.version.pick_first", session.language),
+                                type="warning")
             return
         label = labels.get(version, version)
         dialog = _version_confirm(state)
         dialog.open(
-            title=f"切換到版本 {label}？",
-            body="會重建主軌並按曲目搬移評論／樣式／貼圖／入出點；自訂與過渡片段保留在"
-                 "後方；現有配置會自動備份。",
-            confirm_text="切換",
+            title=i18n.t("edit.version.confirm_title", session.language, label=label),
+            body=i18n.t("edit.version.confirm_body", session.language),
+            confirm_text=i18n.t("edit.version.confirm_action", session.language),
             on_confirm=_switch_confirm(session, state, version, on_switched))
 
     return on_switch_clicked
@@ -131,24 +135,28 @@ def _switch_confirm(session, state, version: str, on_switched):
     async def on_confirm_switch():
         paths = session.paths()
         if not paths:
-            return "尚未選擇存檔"
-        result = await widgets.run_task(session, "切換 B50 版本",
-                                        b50_edit_ops.switch_b50_version,
-                                        dict(paths), version)
+            return i18n.t("common.no_save", session.language)
+        result = await widgets.run_task(
+            session, i18n.t("edit.task.switch_version", session.language),
+            b50_edit_ops.switch_b50_version, dict(paths), version)
         if not result["ok"]:
-            return str(result["error"] or "切換失敗")
+            return str(result["error"] or i18n.t("edit.version.switch_failed",
+                                                 session.language))
         payload = dict(result["result"] or {})
         _reset_after_switch(session, state)
         main_count = _as_count(payload.get("main_count"))
         carried = _as_count(payload.get("carried"))
         extras = _as_count(payload.get("extras"))
-        session.log(f"B50 版本已切換為 {payload.get('b50_version') or version}："
-                    f"主軌 {main_count} 首、沿用 {carried} 首、自訂 {extras} 段", "ok")
-        backup_note = "｜已備份" if payload.get("backup") else "｜原本沒有剪輯配置，未備份"
+        session.log(i18n.t("edit.version.switched_log", session.language,
+                           version=payload.get('b50_version') or version, main=main_count,
+                           carried=carried, extras=extras), "ok")
+        backup_note = (i18n.t("edit.version.backed_up", session.language)
+                       if payload.get("backup")
+                       else i18n.t("edit.version.not_backed_up", session.language))
         status.forget(session)
         widgets.notify_safe(
-            f"已切換：主軌 {main_count} 首｜沿用 {carried} 首｜自訂 {extras} 段"
-            f"{backup_note}", type="positive")
+            i18n.t("edit.version.switched", session.language, main=main_count,
+                   carried=carried, extras=extras, backup=backup_note), type="positive")
         await _call_switched(on_switched)
         return True
 
@@ -223,11 +231,13 @@ def inspector_card(session, state: dict, refresh) -> None:
 def timeline_card(session, state: dict) -> None:
     with widgets.card(padding="px-3 py-2"):
         with ui.row().classes("w-full items-center gap-2"):
-            ui.label("時間軸").classes("text-sm font-bold")
-            ui.label(f"選中：{SECTIONS[state['section']]} #{state['idx'] + 1}"
-                     ).classes("text-[11px] wb-muted")
+            ui.label(i18n.t("edit.timeline.title", session.language)).classes(
+                "text-sm font-bold")
+            ui.label(i18n.t("edit.timeline.selected", session.language,
+                            section=i18n.t(SECTIONS[state['section']], session.language),
+                            index=state['idx'] + 1)).classes("text-[11px] wb-muted")
             ui.space()
-            ui.button("重新載入", on_click=_reload_timeline,
+            ui.button(i18n.t("common.reload", session.language), on_click=_reload_timeline,
                       color=None).props("dense flat no-caps")
         host = ui.html('<div style="width:100%;max-width:100%;overflow-x:auto;overflow-y:hidden">'
                        '<div id="nle-host" style="min-width:1200px"></div></div>')

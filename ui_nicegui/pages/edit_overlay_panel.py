@@ -19,7 +19,7 @@ from __future__ import annotations
 from nicegui import ui
 
 from core import clip_edit_ops, paths
-from ui_nicegui import widgets
+from ui_nicegui import i18n, widgets
 from ui_nicegui.pages import edit_insert_panel
 from ui_nicegui.pages.edit_inspector import (
     _as_float,
@@ -28,12 +28,12 @@ from ui_nicegui.pages.edit_inspector import (
     _refresh_preview,
 )
 
-# 新增片段類型：chip 文案 → `edit_insert_panel.insert_form` 的 kind。
+# 新增片段類型：chip 文案 key → `edit_insert_panel.insert_form` 的 kind。
 INSERT_MODES = (
-    ("b30_song", "存檔曲目"),
-    ("transition", "過渡影片"),
-    ("b30_template", "B30 模版卡"),
-    ("old_card", "舊卡"),
+    ("b30_song", "edit.kind.b30_song"),
+    ("transition", "edit.kind.transition"),
+    ("b30_template", "edit.kind.b30_template"),
+    ("old_card", "edit.kind.old_card"),
 )
 
 # 貼圖數值控件的 (鍵, 步進, 下界, 上界)：座標是 0–1 比例，scale 契約是 (0.01, 2.0]。
@@ -66,24 +66,27 @@ def overlay_section(session, state: dict, clip_id: str) -> None:
         if items is None:
             detail = _load_detail(session, state, clip_id) or {}
             items = list(detail.get("overlay_images") or [])
-        ui.label(f"目前貼圖圖層：{len(items)} 張" if items else "目前貼圖圖層：—").classes(
-            "text-[11px] wb-muted")
+        if items:
+            ui.label(i18n.t("edit.overlay.current", session.language,
+                            count=len(items))).classes("text-[11px] wb-muted")
+        else:
+            ui.label(i18n.t("edit.overlay.current_empty", session.language)).classes(
+                "text-[11px] wb-muted")
         for overlay in items:
             _overlay_row(session, state, clip_id, overlay, cache, lists)
 
-    ui.label("插入圖片圖層（座標是 0–1 比例，scale 0.01–2.0，opacity 0–1）").classes(
-        "text-xs wb-muted")
+    ui.label(i18n.t("edit.overlay.hint", session.language)).classes("text-xs wb-muted")
     path_input = ui.input(
-        "本機圖片路徑／data 內相對路徑",
-        placeholder="例如 b30_datas\\overlay\\logo.png 或 D:\\pics\\a.png",
+        i18n.t("edit.overlay.path_label", session.language),
+        placeholder=i18n.t("edit.overlay.path_placeholder", session.language),
     ).props("dense outlined").classes("w-full")
     new_fields = _overlay_controls({"x": 0.5, "y": 0.5, "scale": 0.25, "opacity": 1.0})
     with ui.row().classes("gap-2 items-center flex-wrap"):
         ui.button(
-            "新增貼圖圖層",
+            i18n.t("edit.overlay.add", session.language),
             on_click=_add_overlay(session, state, clip_id, path_input, new_fields, cache, lists),
         ).props("dense no-caps")
-        ui.label("UI 不驗檔；路徑不存在時 core 會擋（overlay_path_missing）。").classes(
+        ui.label(i18n.t("edit.overlay.path_note", session.language)).classes(
             "text-[11px] wb-muted")
     lists()
 
@@ -99,9 +102,10 @@ def insert_area(session, state: dict, refresh) -> None:
     def area() -> None:
         current = state.get("insert_kind") or "b30_song"
         with ui.row().classes("gap-1 flex-wrap items-center"):
-            ui.label("新增類型").classes("text-xs wb-muted")
-            for kind, label in INSERT_MODES:
-                widgets.chip(label, current == kind,
+            ui.label(i18n.t("edit.insert.kind_label", session.language)).classes(
+                "text-xs wb-muted")
+            for kind, label_key in INSERT_MODES:
+                widgets.chip(i18n.t(label_key, session.language), current == kind,
                              _pick_insert_kind(state, kind, area))
         edit_insert_panel.insert_form(current, session, state, refresh)
 
@@ -127,11 +131,11 @@ def _overlay_row(session, state: dict, clip_id: str, overlay: dict, cache: dict,
         fields = _overlay_controls(overlay)
         with ui.row().classes("gap-2"):
             ui.button(
-                "保存這張",
+                i18n.t("edit.overlay.save", session.language),
                 on_click=_save_overlay(session, state, clip_id, overlay, fields, cache, lists),
             ).props("dense no-caps")
             ui.button(
-                "刪除圖層",
+                i18n.t("edit.overlay.delete", session.language),
                 on_click=_delete_overlay(session, state, clip_id, overlay, cache, lists),
             ).props("dense flat no-caps")
 
@@ -160,9 +164,11 @@ def _add_overlay(session, state: dict, clip_id: str, path_input, fields: dict,
         overlay = _overlay_payload({}, fields)
         overlay["path"] = str(path_input.value or "").strip()
         if not overlay["path"]:
-            widgets.notify_safe("請先填入圖片路徑", type="warning")
+            widgets.notify_safe(i18n.t("edit.overlay.path_required", session.language),
+                                type="warning")
             return
-        await _apply_overlay(session, state, clip_id, overlay, cache, lists, "貼圖已新增")
+        await _apply_overlay(session, state, clip_id, overlay, cache, lists,
+                             i18n.t("edit.overlay.added", session.language))
     return on_add
 
 
@@ -170,7 +176,7 @@ def _save_overlay(session, state: dict, clip_id: str, overlay: dict, fields: dic
                   cache: dict, lists):
     async def on_save() -> None:
         await _apply_overlay(session, state, clip_id, _overlay_payload(overlay, fields),
-                             cache, lists, "貼圖已保存")
+                             cache, lists, i18n.t("edit.overlay.saved", session.language))
     return on_save
 
 
@@ -178,7 +184,8 @@ async def _apply_overlay(session, state: dict, clip_id: str, overlay: dict,
                          cache: dict, lists, done: str) -> None:
     """新增／覆蓋一張貼圖；成功後用回傳的 `overlay_images` 就地重繪清單（不整頁重來）。"""
     result = await widgets.run_task(
-        session, "保存貼圖圖層", clip_edit_ops.upsert_overlay_image,
+        session, i18n.t("edit.task.save_overlay", session.language),
+        clip_edit_ops.upsert_overlay_image,
         dict(session.paths() or {}), state["section"], clip_id, overlay)
     if not result["ok"] or not widgets.notify_safe(done, type="positive"):
         return
@@ -190,10 +197,12 @@ async def _apply_overlay(session, state: dict, clip_id: str, overlay: dict,
 def _delete_overlay(session, state: dict, clip_id: str, overlay: dict, cache: dict, lists):
     async def on_delete() -> None:
         result = await widgets.run_task(
-            session, "刪除貼圖圖層", clip_edit_ops.delete_overlay_image,
+            session, i18n.t("edit.task.delete_overlay", session.language),
+            clip_edit_ops.delete_overlay_image,
             dict(session.paths() or {}), state["section"], clip_id,
             str(overlay.get("id") or ""))
-        if not result["ok"] or not widgets.notify_safe("貼圖已刪除", type="positive"):
+        if not result["ok"] or not widgets.notify_safe(
+                i18n.t("edit.overlay.deleted", session.language), type="positive"):
             return
         cache["items"] = list((result["result"] or {}).get("overlay_images") or [])
         lists.refresh()

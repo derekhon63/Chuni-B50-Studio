@@ -69,8 +69,11 @@ from __future__ import annotations
 import base64
 import io
 import os
+import re
+import tempfile
+import time
 
-from core import save_state, schema, theme_jobs, version_picker, video_cache
+from core import paths, save_state, schema, theme_jobs, version_picker, video_cache
 from core.contracts import CoreError
 from core.fetch_settings import (SETTING_KEYS, apply_fetch_settings, credential_state,
                                  settings_from_config)
@@ -127,6 +130,175 @@ def _read_config_guarded() -> dict:
     if not isinstance(config, dict):
         raise CoreError("settings_unreadable", "global_config.yaml 的內容不是一個映射")
     return config
+
+
+# --------------------------------------------------------------------- UI 偏好
+#
+# `global_config.yaml` 的 `ui` 區段只放兩件事：介面語言與外觀主題。這裡刻意不走
+# `write_global_config`（yaml.dump 會把全檔註解洗掉），而是只改 `ui` 區塊的文字，
+# 其餘欄位、順序與註解原樣保留。壞檔不硬寫，寧可報錯也不吞掉使用者設定。
+
+_UI_DEFAULTS = {"language": "zh-CN", "theme_mode": "auto"}
+_UI_THEME_MODES = ("auto", "light", "dark")
+_UI_BLOCK_KEY = re.compile(r"^ui\s*:\s*(.*)$")
+_UI_FIELD = re.compile(r"^(\s+)(language|theme_mode)\s*:\s*([^#\r\n]*?)(\s+#.*)?$")
+
+
+def _ui_language(value) -> str:
+    """語言代碼正規化；不認識的值（含空的）一律回預設簡體中文。"""
+    text = str(value or "").strip().lower().replace("_", "-")
+    if text in {"zh-tw", "zh-hant", "zh-hk", "tw"}:
+        return "zh-TW"
+    return "zh-CN"
+
+
+def _ui_theme(value) -> str:
+    """外觀主題正規化；不認識的值一律回 auto。"""
+    text = str(value or "").strip().lower()
+    return text if text in _UI_THEME_MODES else "auto"
+
+
+def _ui_path(config_path=None) -> str:
+    """呼叫當下才解析路徑，測試可 patch `core.paths.GLOBAL_CONFIG_PATH`。"""
+    return str(config_path or paths.GLOBAL_CONFIG_PATH)
+
+
+def _load_ui_yaml(path: str):
+    """回 `(mapping, raw_text)`；缺檔回 `({}, "")`，壞檔／非映射丟 CoreError。
+
+    讀偏好時容錯、寫偏好時不容錯：寫入前一定要能完整解析舊檔，否則重建整份
+    YAML 等於把使用者其他設定洗掉。
+    """
+    if not os.path.exists(path):
+        return {}, ""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            raw = handle.read()
+    except OSError as exc:
+        raise CoreError("ui_prefs_unreadable", f"讀不到 global_config.yaml：{exc}") from exc
+    try:
+        import yaml
+
+        data = yaml.load(raw, Loader=yaml.FullLoader) if raw.strip() else {}
+    except Exception as exc:  # noqa: BLE001 - yaml 的例外型別跨版本不一致
+        raise CoreError("ui_prefs_invalid", f"global_config.yaml 解析失敗：{exc}") from exc
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise CoreError("ui_prefs_invalid", "global_config.yaml 的內容不是一個映射")
+    return data, raw
+
+
+def _ui_prefs_from(config: dict) -> dict:
+    section = config.get("ui") if isinstance(config, dict) else None
+    section = section if isinstance(section, dict) else {}
+    return {
+        "language": _ui_language(section.get("language")),
+        "theme_mode": _ui_theme(section.get("theme_mode")),
+    }
+
+
+def read_ui_prefs(config_path=None) -> dict:
+    """讀 `global_config.yaml` 的 `ui` 區段，缺檔／壞檔／非法值一律回預設。"""
+    path = _ui_path(config_path)
+    try:
+        config, _raw = _load_ui_yaml(path)
+    except CoreError:
+        return dict(_UI_DEFAULTS)
+    return _ui_prefs_from(config)
+
+
+def _replace_ui_block(raw: str, prefs: dict) -> str:
+    """只替換／插入 `ui` 區塊，其他行（含註解）逐字保留。"""
+    newline = "\r\n" if "\r\n" in raw else "\n"
+    lines = raw.splitlines()
+    start = next((i for i, line in enumerate(lines) if _UI_BLOCK_KEY.match(line)), None)
+    block = [f"ui:", f"  language: {prefs['language']}",
+             f"  theme_mode: {prefs['theme_mode']}"]
+
+    if start is None:
+        if lines and lines[-1].strip():
+            lines.append("")
+        lines.extend(block)
+        return newline.join(lines) + newline
+
+    match = _UI_BLOCK_KEY.match(lines[start])
+    inline = (match.group(1) if match else "").strip()
+    if inline and not inline.startswith("#"):
+        end = start + 1
+        while end < len(lines) and (not lines[end].strip() or lines[end][:1].isspace()):
+            end += 1
+        lines[start:end] = block
+        return newline.join(lines) + newline
+
+    end = start + 1
+    while end < len(lines) and (not lines[end].strip() or lines[end][:1].isspace()):
+        end += 1
+    body = lines[start + 1:end]
+    indent = "  "
+    for line in body:
+        field = _UI_FIELD.match(line)
+        if field:
+            indent = field.group(1)
+            break
+
+    found = set()
+    for index, line in enumerate(body):
+        field = _UI_FIELD.match(line)
+        if not field:
+            continue
+        key = field.group(2)
+        comment = field.group(4) or ""
+        body[index] = f"{field.group(1)}{key}: {prefs[key]}{comment}"
+        found.add(key)
+    missing = [key for key in ("language", "theme_mode") if key not in found]
+    if missing:
+        insert_at = 0
+        while insert_at < len(body) and not body[insert_at].strip():
+            insert_at += 1
+        body[insert_at:insert_at] = [f"{indent}{key}: {prefs[key]}" for key in missing]
+    lines[start + 1:end] = body
+    return newline.join(lines) + newline
+
+
+def save_ui_prefs(language=None, theme_mode=None, config_path=None) -> dict:
+    """把介面語言／外觀主題寫回 `global_config.yaml` 的 `ui` 區段。
+
+    - 只改傳入的欄位；`None` 表示沿用目前值（含缺檔時的預設值）。
+    - 不認識的語言／主題收斂成 `zh-CN`／`auto`，不寫入壞值。
+    - 保留 `ui` 以外的所有欄位與註解，也保留 `ui` 區塊內的附註。
+    - 解析失敗／寫檔失敗丟 `CoreError`，不留下半份檔案。
+    """
+    path = _ui_path(config_path)
+    config, raw = _load_ui_yaml(path)
+    current = _ui_prefs_from(config)
+    prefs = {
+        "language": current["language"] if language is None else _ui_language(language),
+        "theme_mode": current["theme_mode"] if theme_mode is None else _ui_theme(theme_mode),
+    }
+    text = _replace_ui_block(raw, prefs)
+    directory = os.path.dirname(path) or "."
+    try:
+        os.makedirs(directory, exist_ok=True)
+        handle, tmp_path = tempfile.mkstemp(prefix=".global_config.", suffix=".tmp",
+                                            dir=directory, text=True)
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8", newline="") as stream:
+                stream.write(text)
+            for _ in range(20):
+                try:
+                    os.replace(tmp_path, path)
+                    break
+                except PermissionError:
+                    time.sleep(0.03)
+            else:
+                raise PermissionError(f"{path} 一直被占用，本次未更新")
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+    except OSError as exc:
+        raise CoreError("ui_prefs_write_failed", f"UI 偏好寫回失敗：{exc}") from exc
+    return dict(prefs)
 
 
 def _split_settings(config: dict) -> dict:

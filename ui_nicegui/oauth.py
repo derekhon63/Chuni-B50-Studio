@@ -13,6 +13,7 @@ core 侧的 `core.oauth_utils` 负责端点/客户端配置、PKCE、换票/刷�
 """
 from __future__ import annotations
 
+import json
 import secrets
 import socket
 import sys
@@ -39,6 +40,7 @@ from core.oauth_utils import (
     save_fish_token,
     save_lxns_token,
 )
+from ui_nicegui import i18n
 
 # 两家的差异只在授权端点、client_id、scope 与换票/落盘函数上
 _AUTH_FLOWS = {
@@ -62,9 +64,9 @@ _AUTH_FLOWS = {
 
 # 用户在授权页上拒绝时查分器回传的 error 值
 _CALLBACK_ERRORS = {
-    "access_denied": "您取消了授权。",
-    "consent_required": "非法授权：未获得用户同意。",
-    "server_error": "查分器服务端出错。",
+    "access_denied": "oauth.cancel",
+    "consent_required": "oauth.consent_required",
+    "server_error": "oauth.server_error",
 }
 
 # 进程级运行时盒子：授权中间态与监听列表放这里而不放模块全局。若同一进程里
@@ -82,15 +84,19 @@ if not _rt:
 _auth_lock = _rt["auth_lock"]
 _callback_servers = _rt["servers"]    # 别名；只能原地 append，整体赋值会让盒子看不到
 
-_CLOSE_JS = (
-    "try{if(window.opener){window.opener.focus();}}catch(e){}"
-    "window.close();"
-    "setTimeout(function(){var t=document.getElementById('hint');"
-    "if(t){t.textContent='浏览器不允许本页自行关闭，请手动关闭本标签页。';}},300);"
-)
+def _close_js() -> str:
+    """回调页的自关脚本；被浏览器拦下时换成当前语言的人话。"""
+    blocked = json.dumps(i18n.t("oauth.close_blocked"), ensure_ascii=False)
+    return (
+        "try{if(window.opener){window.opener.focus();}}catch(e){}"
+        "window.close();"
+        "setTimeout(function(){var t=document.getElementById('hint');"
+        "if(t){t.textContent=" + blocked + ";}},300);"
+    )
 
-# 结果页按钮文案：点它 = 回到生成器那个标签页 + 关掉本页
-_CLOSE_LABEL = "关闭并返回生成器"
+
+def _close_label() -> str:
+    return i18n.t("oauth.close_label")
 
 
 def _page(title, text, action=None):
@@ -112,7 +118,7 @@ def _page(title, text, action=None):
         "button{font:inherit;padding:.5em 1.4em;border:0;border-radius:.4em;background:#1f883d;"
         "color:#fff;cursor:pointer}button:hover{background:#1a7f37}</style>"
         f"<h1>{title}</h1>\n<p id='hint'>{text}</p>"
-        + (f"<button onclick=\"{_CLOSE_JS}\">{action}</button>" if action else "")
+        + (f"<button onclick=\"{_close_js()}\">{action}</button>" if action else "")
     )
 
 
@@ -168,10 +174,10 @@ def _port_holder_hint():
             f"http://127.0.0.1:{OAUTH_CALLBACK_PORT}/favicon.ico")
         with opener.open(request, timeout=1) as response:
             if response.status == 204:
-                return "该端口正被另一个生成器实例监听"
+                return i18n.t("oauth.port_self")
     except Exception:
         pass
-    return "该端口被其他程序占用"
+    return i18n.t("oauth.port_other")
 
 
 def _ensure_callback_server():
@@ -192,8 +198,8 @@ def _ensure_callback_server():
             started.append(srv)
         if not started:
             print(f"[OAuth] 回环监听启动失败: {failures}")
-            return (f"本地授权回调端口 {OAUTH_CALLBACK_PORT} 无法监听，收不到授权结果："
-                    f"{_port_holder_hint()}。请关掉占用该端口的程序后重试。")
+            return i18n.t("oauth.port_unavailable", port=OAUTH_CALLBACK_PORT,
+                          reason=_port_holder_hint())
         _callback_servers.extend(started)   # 必须原地改，赋值会让盒子与实际脱节
         if failures:
             print(f"[OAuth] 回环监听只启动了一部分: {failures}")
@@ -208,27 +214,29 @@ def _handle_callback(query):
         if not pending or pending["state"] != state or \
                 time.time() - pending["created_at"] > OAUTH_WAIT_SECONDS:
             # state 对不上：过期的重放，或有人往这个端口乱发请求
-            return 400, _page("授权请求已失效",
-                              "本次回调无法对应到一次待完成的授权。请回到生成器重新授权。",
-                              _CLOSE_LABEL)
+            return 400, _page(i18n.t("oauth.invalid_state_title"),
+                              i18n.t("oauth.invalid_state_body"),
+                              _close_label())
         _rt["pending"] = None
         server, verifier = pending["server"], pending["verifier"]
     name = _AUTH_FLOWS[server]["name"]
 
     error = query.get("error", [None])[0]
     if error:
-        message = _CALLBACK_ERRORS.get(error, "授权未完成。")
+        message = i18n.t(_CALLBACK_ERRORS.get(error, "oauth.incomplete"))
         with _auth_lock:
             _rt["result"] = {"server": server, "ok": False, "message": message}
-        return 200, _page(f"{name}授权未完成", message + "\n请回到生成器重新授权。",
-                          _CLOSE_LABEL)
+        return 200, _page(
+            i18n.t("oauth.failed_title", name=name),
+            message + "\n" + i18n.t("oauth.retry_body"), _close_label())
 
     code = query.get("code", [None])[0]
     if not code:
+        message = i18n.t("oauth.no_code")
         with _auth_lock:
-            _rt["result"] = {"server": server, "ok": False, "message": "回调未携带授权码。"}
-        return 400, _page(f"{name}授权未完成", "\n未发现授权码。请回到生成器重新授权。",
-                          _CLOSE_LABEL)
+            _rt["result"] = {"server": server, "ok": False, "message": message}
+        return 400, _page(i18n.t("oauth.failed_title", name=name),
+                          i18n.t("oauth.no_code_body"), _close_label())
 
     flow = _AUTH_FLOWS[server]
     try:
@@ -237,17 +245,18 @@ def _handle_callback(query):
         # 细节只打到控制台（本项目一贯如此）：异常文本里只有令牌端点 URL，不含授权码
         print(f"[OAuth] {name} 换取令牌失败: {e}\n"
               f"        若为 400/invalid_client，请联系开发者确认控制台登记的回调地址是 {OAUTH_REDIRECT_URI}")
-        message = "换取令牌失败，请重新授权。详细原因见终端窗口。"
+        message = i18n.t("oauth.exchange_failed")
         with _auth_lock:
             _rt["result"] = {"server": server, "ok": False, "message": message}
-        return 200, _page(f"{name}授权未完成",
-                          "\n换取令牌失败，请回到生成器重新授权。",
-                          _CLOSE_LABEL)
+        return 200, _page(i18n.t("oauth.failed_title", name=name),
+                          i18n.t("oauth.exchange_failed_body"),
+                          _close_label())
 
+    message = i18n.t("oauth.success_message", name=name)
     with _auth_lock:
-        _rt["result"] = {"server": server, "ok": True, "message": f"{name}账号授权成功！"}
-    return 200, _page(f"{name}授权完成",
-                      "\n生成器后续将尝试自动更新授权状态。", _CLOSE_LABEL)
+        _rt["result"] = {"server": server, "ok": True, "message": message}
+    return 200, _page(i18n.t("oauth.success_title", name=name),
+                      i18n.t("oauth.success_body"), _close_label())
 
 
 def begin_auth(server):
@@ -300,5 +309,5 @@ def pop_auth_result(server):
         if pending and pending["server"] == server and \
                 time.time() - pending["created_at"] > OAUTH_WAIT_SECONDS:
             _rt["pending"] = None
-            return {"server": server, "ok": False, "message": "等待授权超时，请重试"}
+            return {"server": server, "ok": False, "message": i18n.t("oauth.timeout")}
     return None

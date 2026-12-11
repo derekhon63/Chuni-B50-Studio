@@ -20,7 +20,7 @@ import os
 from nicegui import ui
 
 from core import clip_edit_ops, danger_ops, paths
-from ui_nicegui import confirm_dialog, status, widgets
+from ui_nicegui import confirm_dialog, i18n, status, widgets
 from ui_nicegui.pages import edit_panels
 
 QUICK_DURATIONS = (8, 10, 12, 15)
@@ -40,31 +40,42 @@ PLAYER_STAGE_HTML = """
     <img class="pl-text" id="pl-text" alt="" />
     <img class="pl-still" id="pl-still" alt="" />
     <div class="pl-layers" id="pl-layers"></div>
-    <button class="pl-play" id="pl-play" type="button" title="只播本段（入點→出點）">▶</button>
+    <button class="pl-play" id="pl-play" type="button" title="%(play_clip)s">▶</button>
     <div class="pl-hud"><span id="pl-time">00:00 / 00:00</span><span id="pl-mode"></span></div>
     <div class="pl-badge" id="pl-badge"></div>
     <div class="pl-tip" id="pl-tip" hidden></div>
   </div>
   <div class="pl-transport" id="pl-transport">
-    <button class="pl-tb" id="pl-prev" type="button" title="上一段（←）">⏮</button>
-    <button class="pl-tb pl-tb-main" id="pl-playall" type="button" title="播放／暫停整條序列（空白鍵）">▶</button>
-    <button class="pl-tb" id="pl-next" type="button" title="下一段（→）">⏭</button>
+    <button class="pl-tb" id="pl-prev" type="button" title="%(prev)s">⏮</button>
+    <button class="pl-tb pl-tb-main" id="pl-playall" type="button" title="%(play_all)s">▶</button>
+    <button class="pl-tb" id="pl-next" type="button" title="%(next)s">⏭</button>
     <span class="pl-clock" id="pl-clock">00:00 / 00:00</span>
     <span class="pl-spacer"></span>
     <span class="pl-trim" id="pl-trim"></span>
-    <button class="pl-tb" id="pl-mark-in" type="button" title="把當前幀設為入點（I）">設入點</button>
-    <button class="pl-tb" id="pl-mark-out" type="button" title="把當前幀設為出點（O）">設出點</button>
+    <button class="pl-tb" id="pl-mark-in" type="button" title="%(mark_in_title)s">%(mark_in)s</button>
+    <button class="pl-tb" id="pl-mark-out" type="button" title="%(mark_out_title)s">%(mark_out)s</button>
   </div>
-  <div class="pl-scrub" id="pl-scrub" title="點擊或拖曳跳轉（只作用當前這段，不改入出點）">
+  <div class="pl-scrub" id="pl-scrub" title="%(scrub_title)s">
     <div class="pl-scrub-track" id="pl-scrub-track">
       <div class="pl-scrub-trim" id="pl-scrub-trim"></div>
-      <div class="pl-mark pl-mark-in" id="pl-mark-in-line" title="入點"><span>入</span></div>
-      <div class="pl-mark pl-mark-out" id="pl-mark-out-line" title="出點"><span>出</span></div>
+      <div class="pl-mark pl-mark-in" id="pl-mark-in-line" title="%(in_point)s"><span>%(in_short)s</span></div>
+      <div class="pl-mark pl-mark-out" id="pl-mark-out-line" title="%(out_point)s"><span>%(out_short)s</span></div>
       <div class="pl-playhead" id="pl-playhead"></div>
     </div>
   </div>
 </div>
 """
+
+
+PLAYER_TEXT_KEYS = ("play_clip", "prev", "play_all", "next", "mark_in_title", "mark_in",
+                    "mark_out_title", "mark_out", "scrub_title", "in_point", "out_point",
+                    "in_short", "out_short")
+
+
+def stage_html(lang=None) -> str:
+    """把舞台骨架的按鈕／tooltip 文案換成目前語言；id／class／DOM 結構不動。"""
+    return PLAYER_STAGE_HTML % {key: i18n.t("edit.player." + key, lang)
+                                for key in PLAYER_TEXT_KEYS}
 
 
 def monitor_card(session, state: dict, refresh) -> dict:
@@ -87,8 +98,8 @@ def monitor_card(session, state: dict, refresh) -> dict:
         header()
 
         with ui.tabs().classes("w-full") as view_tabs:
-            tab_program = ui.tab("Program：合成預覽")
-            tab_source = ui.tab("Source：原素材")
+            tab_program = ui.tab(i18n.t("edit.player.program_tab", session.language))
+            tab_source = ui.tab(i18n.t("edit.player.source_tab", session.language))
         with ui.tab_panels(view_tabs, value=tab_program).classes("w-full"):
             with ui.tab_panel(tab_program):
                 _stage_once(session, state)
@@ -108,7 +119,7 @@ def monitor_card(session, state: dict, refresh) -> dict:
 
 def _stage_once(session, state: dict) -> None:
     """舞台只建一次；影片載入走頁面側去重的 `chugenSelectIfChanged`（見 edit.py）。"""
-    stage = ui.html(PLAYER_STAGE_HTML)
+    stage = ui.html(stage_html(session.language))
     stage.style("display:block;width:100%")
     ui.run_javascript(
         "window.chugenSelectIfChanged && window.chugenSelectIfChanged(%s, %d);"
@@ -119,13 +130,14 @@ def _stage_once(session, state: dict) -> None:
 def _header_row(session, state: dict, refresh, dialog) -> None:
     item, clip_id = edit_panels.current_item(session, state)
     if item is None:
-        ui.label("當前軌道為空，請在下方時間軸添加片段。").classes("text-xs wb-muted")
+        ui.label(i18n.t("edit.player.empty_track", session.language)).classes("text-xs wb-muted")
         return
     title = f"{clip_id or '—'} · {item.get('label') or ''}"
     ui.label(f"{title} [{item.get('diff') or '—'}]").classes("text-sm font-bold")
     with ui.row().classes("w-full items-center gap-2 flex-nowrap"):
         options = _jump_options(session, state)
-        pick = ui.select(options, value=state["idx"], label="快速跳轉").props(
+        pick = ui.select(options, value=state["idx"], label=i18n.t(
+            "edit.player.quick_jump", session.language)).props(
             "dense options-dense").classes("w-52 shrink-0")
 
         async def on_jump(event) -> None:
@@ -149,21 +161,24 @@ def _ellipsis(session, state: dict, item: dict, clip_id: str, refresh, dialog) -
     with ui.button("⋯", color=None).props("dense flat no-caps").classes(
             "w-9 shrink-0"):
         with ui.menu():
-            ui.label("快速設定本段時長").classes("text-[11px] wb-muted px-2")
+            ui.label(i18n.t("edit.player.quick_duration", session.language)).classes(
+                "text-[11px] wb-muted px-2")
             with ui.row().classes("gap-1 px-2"):
                 for duration in QUICK_DURATIONS:
                     ui.button(f"{duration}s", on_click=_quick_duration(
                         session, state, clip_id, duration, refresh)).props("dense flat")
             ui.separator()
-            ui.button("打開影片目錄", on_click=_open_video_dir(item)).props(
+            ui.button(i18n.t("edit.player.open_video_dir", session.language),
+                      on_click=_open_video_dir(item)).props(
                 "dense flat no-caps align=left w-full")
             has_video = bool(item.get("video_exists"))
-            ui.button("刪除本地視頻", on_click=_delete_video_picker(
-                session, state, item, clip_id, refresh, dialog)).props(
+            ui.button(i18n.t("edit.player.delete_video", session.language),
+                      on_click=_delete_video_picker(
+                          session, state, item, clip_id, refresh, dialog)).props(
                 "dense flat no-caps align=left w-full color=negative"
                 + ("" if has_video else " disable"))
             if not has_video:
-                ui.label("這一段沒有指定影片來源").classes(
+                ui.label(i18n.t("edit.player.no_video", session.language)).classes(
                     "text-[11px] wb-muted px-2 whitespace-normal break-words")
 
 
@@ -175,17 +190,19 @@ def _delete_video_picker(session, state: dict, item: dict, clip_id: str, refresh
     async def on_confirm():
         paths_ = dict(session.paths() or {})
         if not paths_:
-            return "尚未選擇存檔"
+            return i18n.t("common.no_save", session.language)
         result = await widgets.run_task(
-            session, "刪除本地視頻", danger_ops.delete_clip_video,
-            paths_, section, clip_id)
+            session, i18n.t("edit.task.delete_video", session.language),
+            danger_ops.delete_clip_video, paths_, section, clip_id)
         if not result["ok"]:
             return result["error"] or False
         outcome = result["result"] or {}
         if not outcome.get("ok"):
-            return str(outcome.get("error") or "刪除失敗")
-        session.log(f"刪除本地視頻：{outcome.get('path') or clip_id}", "ok")
-        widgets.notify_safe("已刪除本地視頻檔", type="positive")
+            return str(outcome.get("error") or i18n.t("edit.player.delete_failed",
+                                                      session.language))
+        session.log(i18n.t("edit.player.deleted_log", session.language,
+                           path=outcome.get('path') or clip_id), "ok")
+        widgets.notify_safe(i18n.t("edit.player.deleted", session.language), type="positive")
         status.forget(session)
         await edit_panels.refresh_selection(session, state, refresh)
         if widgets.ui_alive():
@@ -196,12 +213,12 @@ def _delete_video_picker(session, state: dict, item: dict, clip_id: str, refresh
 
     def on_delete() -> None:
         raw = str(item.get("_video") or "")
-        name = raw.replace("\\", "/").rsplit("/", 1)[-1] or clip_id or "（未指定）"
+        name = raw.replace("\\", "/").rsplit("/", 1)[-1] or clip_id or i18n.t(
+            "edit.player.unspecified", session.language)
         dialog.open(
-            title="刪除本地視頻？",
-            body=(f"目標檔名：{name}\n"
-                  "只刪這一個影片檔（不會改剪輯設定）；刪掉後這一段會變成"
-                  "「沒有指定影片來源」，不可撤銷。"),
+            title=i18n.t("edit.player.delete_title", session.language),
+            body=i18n.t("edit.player.delete_body", session.language, name=name),
+            confirm_text=i18n.t("common.delete", session.language),
             on_confirm=on_confirm)
 
     return on_delete
@@ -211,14 +228,17 @@ def _quick_duration(session, state: dict, clip_id: str, duration: int, refresh):
     async def on_quick() -> None:
         section = state["section"]
         if not clip_id:
-            ui.notify("請先在下方時間軸選定一段", type="warning")
+            ui.notify(i18n.t("edit.player.select_first", session.language), type="warning")
             return
         result = await widgets.run_task(
-            session, f"設為 {duration}s", clip_edit_ops.set_range,
+            session, i18n.t("edit.player.set_duration_task", session.language,
+                            duration=duration),
+            clip_edit_ops.set_range,
             dict(session.paths() or {}), section, clip_id, duration=duration)
         if result["ok"]:
             status.forget(session)
-            if widgets.notify_safe(f"{clip_id} → {duration} 秒", type="positive"):
+            if widgets.notify_safe(i18n.t("edit.player.duration_set", session.language,
+                                          clip=clip_id, duration=duration), type="positive"):
                 await refresh()
     return on_quick
 
@@ -243,7 +263,8 @@ def _source_block(session, item: dict) -> None:
                 f'border-radius:8px" src="{url}"></video>')
         ui.label(os.path.basename(target)).classes("text-[11px] wb-muted")
     else:
-        ui.label("這一段沒有指定影片來源（回 ② 準備頁換源）。").classes("text-xs wb-muted")
+        ui.label(i18n.t("edit.player.no_video_source", session.language)).classes(
+            "text-xs wb-muted")
 
 
 __all__ = ["PLAYER_STAGE_HTML", "QUICK_DURATIONS", "monitor_card"]

@@ -16,23 +16,23 @@ from nicegui import ui
 
 from core import card_jobs, clip_edit_ops, prepare_ops, save_state, settings_ops
 from core.contracts import CoreError, NotReady
-from ui_nicegui import shell, status, widgets
+from ui_nicegui import i18n, shell, status, widgets
 from ui_nicegui.pages import prepare_score_panel, prepare_sources, settings_style_panel
 
-FILTERS = ("全部", "缺卡片", "缺影片", "無來源", "已就緒")
 # 「只重跑失敗項」的兩段（順序同產出流程：卡片先、素材後，素材判定看卡片結果）。
 # `force=False` 是刻意的：卡片沒產出才會被判失敗，不需要用它去覆蓋已畫好的。
 _RERUN_STEPS = (
-    ("cards", "重跑失敗卡片", prepare_ops.run_cards, {"force": False}),
-    ("videos", "重跑失敗素材", prepare_ops.run_videos, {}),
+    ("cards", "prepare.produce.rerun_cards", prepare_ops.run_cards, {"force": False}),
+    ("videos", "prepare.produce.rerun_videos", prepare_ops.run_videos, {}),
 )
 
 
 def register(session) -> None:
     @ui.page("/prepare")
     async def prepare_page():
-        with shell.frame("② 準備", session=session, active="/prepare"):
-            state = {"filter": "全部", "query": "", "clip_id": "", "rows": [],
+        lang = session.language
+        with shell.frame(i18n.t("prepare.title", lang), session=session, active="/prepare"):
+            state = {"filter": "all", "query": "", "clip_id": "", "rows": [],
                      "songs": {}, "theme": "", "busy": False,
                      "filter_chips": None}
 
@@ -40,7 +40,8 @@ def register(session) -> None:
             async def body() -> None:
                 paths = session.paths()
                 if not paths:
-                    widgets.empty("尚未選擇存檔", "先到「① 存檔」建立或載入一份")
+                    widgets.empty(i18n.t("common.no_save", lang),
+                                  i18n.t("prepare.empty_hint", lang))
                     return
                 _template_card(session, state, body, score_editor, style_editor)
                 _produce_card(session, state, body)
@@ -64,17 +65,18 @@ def register(session) -> None:
 
 # ---------------------------------------------------------------- 模板與分數
 def _template_card(session, state: dict, body, score_editor, style_editor) -> None:
+    lang = session.language
     with widgets.card():
         with ui.row().classes("w-full items-center gap-2"):
-            ui.label("① 模板與分數").classes("text-sm font-bold")
+            ui.label(i18n.t("prepare.template.title", lang)).classes("text-sm font-bold")
             ui.space()
 
             def on_open_score() -> None:
                 """打開成績編輯面板（T2）：改哪一首由面板內的下拉決定。"""
                 score_editor.open()
 
-            ui.button("改 B50 分數", on_click=on_open_score, color=None).props(
-                "dense flat no-caps")
+            ui.button(i18n.t("prepare.score.title", lang), on_click=on_open_score,
+                      color=None).props("dense flat no-caps")
 
         try:
             options = settings_ops.list_themes()
@@ -88,28 +90,35 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
         @ui.refreshable
         def themes() -> None:
             if theme_error:
-                ui.label(f"讀不到模板：{theme_error}").classes("text-xs wb-err")
+                ui.label(i18n.t("prepare.template.load_failed", lang,
+                                error=theme_error)).classes("text-xs wb-err")
                 return
             names = [str(theme["name"]) for theme in options]
             if not chosen["name"] or chosen["name"] not in names:
                 chosen["name"] = _initial_theme(session, options)
             paths = session.paths() or {}
             current = str(save_state.read_theme(paths) or "")
-            ui.label(f"目前模板：{current or '尚未套用'}").classes("text-xs wb-muted")
+            if not current:
+                current = i18n.t("prepare.template.not_applied", lang)
+            ui.label(i18n.t("prepare.template.current", lang, name=current)).classes(
+                "text-xs wb-muted")
             with ui.row().classes("gap-2 flex-wrap items-center"):
                 for theme in options:
                     name = str(theme["name"])
                     widgets.chip(name, name == chosen["name"],
                                  _theme_picker(chosen, name, themes))
-                ui.button("套用模板", on_click=_apply_theme(session, chosen, themes,
-                                                         body)).props(
+                ui.button(i18n.t("prepare.template.apply", lang),
+                          on_click=_apply_theme(session, chosen, themes,
+                                                body)).props(
                     "dense unelevated color=primary")
             if chosen["name"]:
                 caps = next((t.get("capabilities") for t in options
                              if t["name"] == chosen["name"]), {}) or {}
-                ui.label("會畫：" + "、".join(caps.get("draw") or [])[:120]).classes(
+                draws = "、".join(caps.get("draw") or [])[:120]
+                edits = "、".join(caps.get("edit") or [])[:120]
+                ui.label(i18n.t("prepare.template.draws", lang, list=draws)).classes(
                     "text-[11px] wb-muted")
-                ui.label("可調：" + "、".join(caps.get("edit") or [])[:120]).classes(
+                ui.label(i18n.t("prepare.template.edits", lang, list=edits)).classes(
                     "text-[11px] wb-muted")
 
         themes()
@@ -118,7 +127,8 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
             """打開進階樣式編輯彈窗（T3）：與 ⑤ 設定頁共用同一份面板。"""
             style_editor.open_dialog()
 
-        ui.button("進階樣式編輯（座標／顏色）", on_click=on_open_style,
+        ui.button(i18n.t("prepare.template.advanced_style", lang),
+                  on_click=on_open_style,
                   color=None).props("dense flat no-caps")
 
 
@@ -141,20 +151,24 @@ def _theme_picker(chosen: dict, name: str, refresher) -> None:
 
 def _apply_theme(session, chosen: dict, refresher, body):
     async def on_apply() -> None:
+        lang = session.language
         paths = session.paths()
         if not paths or not chosen["name"]:
-            ui.notify("先選一個模板", type="warning")
+            ui.notify(i18n.t("prepare.template.need_theme", lang), type="warning")
             return
         result = await widgets.run_task(
-            session, "套用模板", settings_ops.apply_theme, dict(paths), chosen["name"],
+            session, i18n.t("prepare.template.apply", lang), settings_ops.apply_theme,
+            dict(paths), chosen["name"],
             regen=bool(getattr(session, "regen_on_apply_theme", True)))
         if not result["ok"]:
             return
         payload = result["result"] or {}
         regen = payload.get("regen") or {}
-        session.log(f"模板 {payload.get('theme')} 已套用；重畫 {regen.get('regen', 0)} 張",
-                    "ok")
-        if not widgets.notify_safe("模板已套用", type="positive"):
+        session.log(i18n.t("prepare.template.log_applied", lang,
+                           theme=payload.get("theme"),
+                           count=regen.get("regen", 0)), "ok")
+        if not widgets.notify_safe(i18n.t("prepare.template.applied", lang),
+                                   type="positive"):
             return
         refresher.refresh()
         await body.refresh()
@@ -163,52 +177,60 @@ def _apply_theme(session, chosen: dict, refresher, body):
 
 # ---------------------------------------------------------------- 一鍵產出
 def _produce_card(session, state: dict, body) -> None:
+    lang = session.language
     with widgets.card():
-        ui.label("② 一鍵產出").classes("text-sm font-bold")
+        ui.label(i18n.t("prepare.produce.title", lang)).classes("text-sm font-bold")
 
         @ui.refreshable
         def plan_block() -> None:
             plan = status.prepare_summary(session)
             if not plan.get("ready"):
-                ui.label(f"計畫讀不到：{plan.get('note') or '—'}").classes(
+                note = plan.get("note") or "—"
+                ui.label(i18n.t("prepare.produce.plan_failed", lang, note=note)).classes(
                     "text-xs wb-warn")
                 return
+            stage = plan["stage_label"] or plan["stage"] or "—"
             widgets.stat_row([
-                ("曲目", plan["total"]),
-                ("階段", plan["stage_label"] or plan["stage"] or "—"),
-                ("卡片待生成", plan["cards_missing"]),
-                ("素材已完成", plan["videos_ok"]),
-                ("素材缺", plan["videos_missing"]),
-                ("無來源", plan["videos_no_source"]),
+                (i18n.t("prepare.produce.stat.songs", lang), plan["total"]),
+                (i18n.t("prepare.produce.stat.stage", lang), stage),
+                (i18n.t("prepare.produce.stat.cards_missing", lang), plan["cards_missing"]),
+                (i18n.t("prepare.produce.stat.videos_ok", lang), plan["videos_ok"]),
+                (i18n.t("prepare.produce.stat.videos_missing", lang),
+                 plan["videos_missing"]),
+                (i18n.t("prepare.produce.stat.no_source", lang),
+                 plan["videos_no_source"]),
             ])
             for line in (plan.get("details") or [])[:4]:
                 ui.label(f"· {line}").classes("text-[11px] wb-muted")
 
         plan_block()
-        force = ui.switch("強制重畫全部卡片（忽略已存在的底圖）", value=False)
+        force = ui.switch(i18n.t("prepare.produce.force", lang), value=False)
 
         async def on_all() -> None:
-            await _run_prepare(session, "一鍵產出（續跑）", prepare_ops.prepare_all,
+            await _run_prepare(session, "prepare.produce.run_all", prepare_ops.prepare_all,
                                force=bool(force.value), body=body, plan_block=plan_block)
 
         async def on_cards() -> None:
-            await _run_prepare(session, "生成卡片", prepare_ops.run_cards,
+            await _run_prepare(session, "prepare.produce.run_cards", prepare_ops.run_cards,
                                force=bool(force.value), body=body, plan_block=plan_block)
 
         async def on_videos() -> None:
-            await _run_prepare(session, "下載譜面影片", prepare_ops.run_videos,
-                               body=body, plan_block=plan_block)
+            await _run_prepare(session, "prepare.produce.run_videos",
+                               prepare_ops.run_videos, body=body, plan_block=plan_block)
 
         async def on_failed() -> None:
             await _rerun_failed(session, body=body, plan_block=plan_block)
 
         with ui.row().classes("items-center gap-2 flex-wrap"):
-            ui.button("一鍵產出（續跑）", on_click=on_all).props(
+            ui.button(i18n.t("prepare.produce.btn_all", lang), on_click=on_all).props(
                 "unelevated color=primary")
-            ui.button("只生成卡片", on_click=on_cards).props("outline")
-            ui.button("只下載影片", on_click=on_videos).props("outline")
-            ui.button("只重跑失敗項", on_click=on_failed).props("outline")
-        widgets.note("按每首現況補：缺卡片就畫、有配源沒下載就抓、已快取就跳過。")
+            ui.button(i18n.t("prepare.produce.btn_cards", lang), on_click=on_cards).props(
+                "outline")
+            ui.button(i18n.t("prepare.produce.btn_videos", lang), on_click=on_videos).props(
+                "outline")
+            ui.button(i18n.t("prepare.produce.btn_failed", lang), on_click=on_failed).props(
+                "outline")
+        widgets.note(i18n.t("prepare.produce.hint", lang))
 
 
 def _failed_keys(paths: dict) -> dict:
@@ -223,29 +245,34 @@ async def _rerun_failed(session, *, body, plan_block) -> None:
     兩類分開跑（卡片／素材是不同的產出與下載器），任何一類沒有失敗項就整段跳過，
     絕不把 `keys=[]` 傳下去（core 對空集合回 total=0，不會誤跑全量）。
     """
+    lang = session.language
     paths = session.paths()
     if not paths:
-        ui.notify("尚未選擇存檔", type="warning")
+        ui.notify(i18n.t("common.no_save", lang), type="warning")
         return
-    scan = await widgets.run_task(session, "檢查失敗項", _failed_keys, dict(paths))
+    scan = await widgets.run_task(session, i18n.t("prepare.produce.check_failed_task", lang),
+                                  _failed_keys, dict(paths))
     if not scan["ok"]:
         return
     found = scan["result"] or {}
     if not (found.get("cards") or found.get("videos")):
-        widgets.notify_safe("目前沒有失敗項", type="info")
+        widgets.notify_safe(i18n.t("prepare.produce.no_failed", lang), type="info")
         return
-    for kind, label, fn, extra in _RERUN_STEPS:
+    for kind, label_key, fn, extra in _RERUN_STEPS:
         keys = list(found.get(kind) or [])
         if not keys:
             continue
+        label = i18n.t(label_key, lang)
         done = await widgets.run_task(session, label, fn, dict(paths), keys=keys, **extra)
         if not widgets.ui_alive():
             return
         if done["ok"]:
             payload = done["result"] or {}
             counts = payload.get("counts") or {}
-            session.log(f"{label}：ok {counts.get('ok', 0)}／{payload.get('total', 0)}", "ok")
-            widgets.notify_safe(f"{label}完成（{len(keys)} 首）", type="positive")
+            session.log(i18n.t("prepare.produce.log_ok", lang, label=label,
+                               ok=counts.get("ok", 0), total=payload.get("total", 0)), "ok")
+            widgets.notify_safe(i18n.t("prepare.produce.done_count", lang, label=label,
+                                       count=len(keys)), type="positive")
     status.forget(session)
     if not widgets.ui_alive():
         return
@@ -253,21 +280,25 @@ async def _rerun_failed(session, *, body, plan_block) -> None:
     await body.refresh()
 
 
-async def _run_prepare(session, label: str, fn, *, force=None, body, plan_block) -> None:
+async def _run_prepare(session, label_key: str, fn, *, force=None, body,
+                       plan_block) -> None:
+    lang = session.language
     paths = session.paths()
     if not paths:
-        ui.notify("尚未選擇存檔", type="warning")
+        ui.notify(i18n.t("common.no_save", lang), type="warning")
         return
+    label = i18n.t(label_key, lang)
     kwargs = {} if force is None else {"force": bool(force)}
     result = await widgets.run_task(session, label, fn, dict(paths), **kwargs)
     alive = widgets.ui_alive()
     if result["ok"]:
         payload = result["result"] or {}
         counts = payload.get("counts") or payload
-        session.log(f"{label}：ok {counts.get('ok', 0)}／{counts.get('total', payload.get('total', 0))}",
-                    "ok")
+        total = counts.get("total", payload.get("total", 0))
+        session.log(i18n.t("prepare.produce.log_ok", lang, label=label,
+                           ok=counts.get("ok", 0), total=total), "ok")
         if alive:
-            ui.notify(f"{label}完成", type="positive")
+            ui.notify(i18n.t("prepare.produce.done", lang, label=label), type="positive")
     status.forget(session)
     if not alive:
         return

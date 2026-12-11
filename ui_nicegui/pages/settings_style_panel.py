@@ -39,7 +39,7 @@ import time
 from nicegui import ui
 
 from core import style_ops
-from ui_nicegui import confirm_dialog, status, widgets
+from ui_nicegui import confirm_dialog, i18n, status, widgets
 from ui_nicegui.pages import settings_style_fields as fields_mod
 
 EMPTY_STATE: dict = {"exists": False, "is_custom": False, "theme_name": "",
@@ -65,17 +65,21 @@ class StyleEditor:
         self._confirm = confirm_dialog.create()
         with ui.dialog() as self._dialog, ui.card().classes("w-[56rem] max-w-full gap-2"):
             with ui.row().classes("w-full items-center gap-2"):
-                ui.label("進階樣式編輯器").classes("text-sm font-bold")
+                ui.label(self._t("settings.style_dialog.title")).classes("text-sm font-bold")
                 ui.space()
-                ui.button("關閉", on_click=self._on_close).props("dense flat no-caps")
+                ui.button(self._t("common.close"), on_click=self._on_close).props(
+                    "dense flat no-caps")
             self._dialog_host = ui.column().classes("w-full gap-2")
+
+    def _t(self, key: str, **kwargs) -> str:
+        return i18n.t(key, getattr(self.session, "language", None), **kwargs)
 
     # ---------------------------------------------------------------- 對外
     def render_section(self) -> None:
         """在目前 UI 容器內畫「樣式編輯器」區塊（⑤ 設定頁用）。"""
         with widgets.card():
-            ui.label("樣式編輯器（進階）").classes("text-sm font-bold")
-            widgets.note("座標／顏色／字級與成績板預覽；改完按「保存」才會寫檔。")
+            ui.label(self._t("settings.style_section.title")).classes("text-sm font-bold")
+            widgets.note(self._t("settings.style_section.note"))
             self._section_host = ui.column().classes("w-full gap-2")
             self._schedule_load()
             self._paint(self._section_host)
@@ -83,7 +87,7 @@ class StyleEditor:
     def open_dialog(self) -> None:
         """打開編輯器彈窗（② 準備頁用）：清空內容重畫再開，不重建彈窗。"""
         if getattr(self._dialog, "is_deleted", False):
-            widgets.notify_safe("編輯器已失效，請重新整理頁面", type="warning")
+            widgets.notify_safe(self._t("settings.style_dialog.expired"), type="warning")
             return
         self._schedule_load()
         self._paint(self._dialog_host)
@@ -110,9 +114,8 @@ class StyleEditor:
             if not paths:
                 self.state = dict(EMPTY_STATE)
                 return
-            result = await widgets.run_task(self.session, "讀樣式狀態",
-                                            style_ops.get_style_editor_state,
-                                            dict(paths))
+            result = await widgets.run_task(self.session, self._t("settings.style.task.load"),
+                                            style_ops.get_style_editor_state, dict(paths))
             if not widgets.ui_alive():
                 return
             if not result["ok"]:
@@ -155,13 +158,15 @@ class StyleEditor:
 
     def _paint_content(self) -> None:
         if not self.session.paths():
-            widgets.empty("尚未選擇存檔", "先到「① 存檔」建立或載入一份")
+            widgets.empty(self._t("common.no_save"),
+                          self._t("settings.style_section.empty_hint"))
             return
         if self._loading:
-            ui.label("讀取樣式狀態……").classes("text-xs wb-muted")
+            ui.label(self._t("settings.style.loading")).classes("text-xs wb-muted")
             return
         if self._load_error:
-            ui.label(f"讀不到樣式狀態：{self._load_error}").classes("text-xs wb-err")
+            ui.label(self._t("settings.style.load_failed", error=self._load_error)
+                     ).classes("text-xs wb-err")
             return
         if not self.state.get("exists"):
             self._paint_missing()
@@ -172,27 +177,33 @@ class StyleEditor:
 
     # ---------------------------------------------------------------- 三態畫面
     def _paint_missing(self) -> None:
-        ui.label("這份存檔還沒有樣式檔，先在 ② 準備「套用模板」。").classes("text-xs")
-        widgets.note("套用模板後回來這裡，就會出現座標／顏色／字級欄位。")
-        ui.button("轉為可編輯（尚無樣式檔）").props("dense disable no-caps")
+        ui.label(self._t("settings.style.missing")).classes("text-xs")
+        widgets.note(self._t("settings.style.missing_note"))
+        ui.button(self._t("settings.style.make_editable_missing")).props("dense disable no-caps")
 
     def _paint_readonly(self) -> None:
-        theme = str(self.state.get("theme_name") or "未命名")
-        ui.label(f"目前模板：{theme}（唯讀；要改請先轉為可編輯）").classes("text-xs wb-muted")
-        widgets.note("轉為可編輯會把模板複製成 custom_ 樣式檔，之後的改動只影響這份存檔。")
+        theme = str(self.state.get("theme_name") or self._t("settings.style.unnamed"))
+        ui.label(self._t("settings.style.current_template", theme=theme)).classes("text-xs wb-muted")
+        widgets.note(self._t("settings.style.readonly_note"))
         with ui.row().classes("gap-2 flex-wrap items-center"):
-            ui.button("轉為可編輯", on_click=self._on_enable).props(
+            ui.button(self._t("settings.style.make_editable"),
+                      on_click=self._on_enable).props(
                 "dense unelevated color=primary")
-            ui.button("刷新預覽圖", on_click=self._on_preview).props("dense flat")
+            ui.button(self._t("settings.style.refresh_preview"),
+                      on_click=self._on_preview).props("dense flat")
         rows = list(self.state.get("fields") or ())
-        with ui.expansion("查看目前模板座標明細", value=False).classes("w-full"):
+        with ui.expansion(self._t("settings.style.expand_fields"),
+                          value=False).classes("w-full"):
             if not rows:
-                widgets.note("這份模板沒有可展示的座標欄位。")
+                widgets.note(self._t("settings.style.no_fields_view"))
             else:
                 with ui.grid(columns=2).classes("w-full gap-x-3 gap-y-1"):
                     for field in rows:
                         ui.label(
-                            f"{field.get('label')}：{fields_mod.value_text(field)}"
+                            self._t("settings.style.field_line",
+                                    label=field.get("label"),
+                                    value=fields_mod.value_text(field,
+                                                                self.session.language))
                         ).classes("text-[11px]")
         self._error_label = fields_mod.error_label()
         self._paint_preview()
@@ -200,25 +211,30 @@ class StyleEditor:
     def _paint_editable(self) -> None:
         rows = list(self.state.get("fields") or ())
         if not rows:
-            widgets.note("這份模板沒有可編輯的樣式欄位（模板 JSON 沒有對應結構）。")
+            widgets.note(self._t("settings.style.no_editable_fields"))
             return
         self.inputs, self.colors = {}, {}
-        ui.label(f"自訂樣式：{self.state.get('theme_name') or 'custom'}（改完按「保存」寫檔）"
-                 ).classes("text-xs wb-muted")
-        fields_mod.paint_fields(rows, self.inputs, self.colors)
+        ui.label(self._t("settings.style.custom_title",
+                         theme=self.state.get("theme_name") or "custom")).classes(
+            "text-xs wb-muted")
+        fields_mod.paint_fields(rows, self.inputs, self.colors, self.session.language)
         self._error_label = fields_mod.error_label()
         with ui.row().classes("gap-2 flex-wrap items-center"):
-            ui.button("保存", on_click=self._on_save).props("dense unelevated color=primary")
-            ui.button("刷新坐標", on_click=self._on_reload).props("dense flat")
-            ui.button("清除配置", on_click=self._on_clear).props("dense flat color=negative")
-            ui.button("刷新預覽圖", on_click=self._on_preview).props("dense flat")
-        widgets.note("保存只寫樣式檔，不會自動重畫已生成的成績板（到「素材重生成」重畫）。")
+            ui.button(self._t("common.save_changes"),
+                      on_click=self._on_save).props("dense unelevated color=primary")
+            ui.button(self._t("settings.style.reload_coords"),
+                      on_click=self._on_reload).props("dense flat")
+            ui.button(self._t("settings.style.clear"),
+                      on_click=self._on_clear).props("dense flat color=negative")
+            ui.button(self._t("settings.style.refresh_preview"),
+                      on_click=self._on_preview).props("dense flat")
+        widgets.note(self._t("settings.style.save_note"))
         self._paint_preview()
 
     def _paint_preview(self) -> None:
         with ui.column().classes("w-full gap-1"):
-            ui.label("成績板預覽（用存檔第一筆成績實畫）").classes("text-xs font-bold")
-            widgets.note("顯示空白＝還沒有成績資料或樣式檔；按「刷新預覽圖」看原因。")
+            ui.label(self._t("settings.style.preview_title")).classes("text-xs font-bold")
+            widgets.note(self._t("settings.style.preview_note"))
             self._preview_error = fields_mod.error_label()
             self._preview_host = ui.column().classes("w-full")
         self._show_preview_image()
@@ -247,8 +263,7 @@ class StyleEditor:
             return
         host.clear()
         with host:
-            ui.image(f"/api/theme/preview?t={time.time_ns()}").classes(
-                "w-[520px] max-w-full rounded")
+            ui.image(f"/api/theme/preview?t={time.time_ns()}").classes("w-[520px] max-w-full rounded")
 
     async def _changed(self) -> None:
         callback = self.on_changed
@@ -265,17 +280,18 @@ class StyleEditor:
     async def _on_save(self) -> None:
         paths = self.session.paths()
         if not paths:
-            ui.notify("尚未選擇存檔", type="warning")
+            ui.notify(self._t("common.no_save"), type="warning")
             return
         patch, errors = fields_mod.collect_patch(
-            list(self.state.get("fields") or ()), self.inputs, self.colors)
+            list(self.state.get("fields") or ()), self.inputs, self.colors,
+            self.session.language)
         if errors:
             self._show_errors(errors)
             return
         if not patch:
-            ui.notify("沒有改動", type="info")
+            ui.notify(self._t("settings.style.no_changes"), type="info")
             return
-        result = await widgets.run_task(self.session, "保存樣式",
+        result = await widgets.run_task(self.session, self._t("settings.style.task.save"),
                                         style_ops.update_style_params, dict(paths), patch)
         if not result["ok"]:
             self._show_errors([result["error"]])
@@ -283,14 +299,14 @@ class StyleEditor:
         status.forget(self.session)
         await self.refresh()
         await self._changed()
-        widgets.notify_safe("樣式已保存；已生成的成績板需要重畫", type="positive")
+        widgets.notify_safe(self._t("settings.style.saved"), type="positive")
 
     async def _on_enable(self) -> None:
         paths = self.session.paths()
         if not paths:
-            ui.notify("尚未選擇存檔", type="warning")
+            ui.notify(self._t("common.no_save"), type="warning")
             return
-        result = await widgets.run_task(self.session, "轉為可編輯樣式",
+        result = await widgets.run_task(self.session, self._t("settings.style.task.enable"),
                                         style_ops.enable_custom_style, dict(paths),
                                         regen=False)
         if not result["ok"]:
@@ -298,56 +314,57 @@ class StyleEditor:
             return
         payload = result["result"] or {}
         if not payload.get("ok"):
-            self._show_errors([str(payload.get("message") or "轉為可編輯失敗")])
+            self._show_errors([str(payload.get("message")
+                                   or self._t("settings.style.enable_failed"))])
             return
         status.forget(self.session)
         await self.refresh()
         await self._changed()
-        widgets.notify_safe("已轉為可編輯樣式", type="positive")
+        widgets.notify_safe(self._t("settings.style.enabled"), type="positive")
 
     async def _on_reload(self) -> None:
         paths = self.session.paths()
         if not paths:
-            ui.notify("尚未選擇存檔", type="warning")
+            ui.notify(self._t("common.no_save"), type="warning")
             return
-        result = await widgets.run_task(self.session, "重讀樣式狀態",
+        result = await widgets.run_task(self.session, self._t("settings.style.task.reload"),
                                         style_ops.get_style_editor_state, dict(paths))
         if not result["ok"]:
             self._show_errors([result["error"]])
             return
         self.set_state(result["result"])
-        ui.notify("已重讀樣式；未保存的輸入已丟棄", type="info")
+        ui.notify(self._t("settings.style.reloaded"), type="info")
 
     def _on_clear(self) -> None:
         theme = self.state.get("theme_name") or "—"
         try:
             self._confirm.open(
-                title="清除樣式配置？",
-                body=f"會刪除這份存檔的 customization.json（模板：{theme}）。\n"
-                     "之後要再編樣式得重新套模板；已生成的成績板不受影響。",
-                confirm_text="清除樣式檔",
+                title=self._t("settings.style.clear_title"),
+                body=self._t("settings.style.clear_body", theme=theme),
+                confirm_text=self._t("settings.style.clear_confirm"),
                 on_confirm=self._on_clear_confirmed,
             )
         except RuntimeError:
-            widgets.notify_safe("確認彈窗已失效，請重新整理頁面", type="warning")
+            widgets.notify_safe(self._t("settings.style.confirm_expired"),
+                                type="warning")
 
     async def _on_clear_confirmed(self):
         paths = self.session.paths()
         if not paths:
-            return "尚未選擇存檔"
-        result = await widgets.run_task(self.session, "清除樣式配置",
+            return self._t("common.no_save")
+        result = await widgets.run_task(self.session, self._t("settings.style.task.clear"),
                                         style_ops.clear_custom_style, dict(paths))
         if not result["ok"]:
-            return result["error"] or "清除失敗"
+            return result["error"] or self._t("settings.style.clear_failed")
         status.forget(self.session)
         await self.refresh()
         await self._changed()
-        widgets.notify_safe("樣式配置已清除", type="positive")
+        widgets.notify_safe(self._t("settings.style.cleared"), type="positive")
         return True
 
     def _on_preview(self) -> None:
         if not self.session.paths():
-            ui.notify("尚未選擇存檔", type="warning")
+            ui.notify(self._t("common.no_save"), type="warning")
             return
         self._set_preview_error("")
         self._show_preview_image()
@@ -374,7 +391,6 @@ def style_editor_section(session, on_changed=None, *, editor=None) -> None:
 def create_style_dialog(session, on_changed=None) -> StyleEditor:
     """建一份可直接 `.open_dialog()` 的編輯器（② 準備頁用）。"""
     return create_editor(session, on_changed=on_changed)
-
 
 __all__ = [
     "StyleEditor",

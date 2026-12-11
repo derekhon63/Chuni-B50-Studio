@@ -8,7 +8,7 @@ from __future__ import annotations
 from nicegui import ui
 
 from core import data_utils
-from ui_nicegui import widgets
+from ui_nicegui import i18n, widgets
 
 
 
@@ -16,32 +16,38 @@ from ui_nicegui import widgets
 def library_card(session) -> None:
     state = data_utils.music_data_state()
     info = data_utils.music_library_status(state.get("note"))
+    lang = session.language
 
     async def on_update_all() -> None:
         data_utils.start_music_data_update(force=True)
-        session.log("已開始更新全部譜面資料（背景執行）", "run")
-        ui.notify("已在背景下載譜面資料，稍後刷新本頁", type="info")
+        session.log(i18n.t("save.library.log_update_all", lang), "run")
+        ui.notify(i18n.t("save.library.update_all_notify", lang), type="info")
 
     async def on_update_jp() -> None:
-        result = await widgets.run_task(session, "更新日/國際服曲庫", _sync_jp)
+        result = await widgets.run_task(
+            session, i18n.t("save.library.update_jp_task", lang), _sync_jp)
         if result["ok"]:
-            widgets.notify_safe("已同步日服／國際服曲庫與定數表", type="positive")
+            widgets.notify_safe(i18n.t("save.library.update_jp_done", lang),
+                                type="positive")
 
     with widgets.card():
-        ui.label("曲庫（建檔與畫成績板的依據）").classes("text-sm font-bold")
+        ui.label(i18n.t("save.library.title", lang)).classes("text-sm font-bold")
         if state.get("running"):
-            ui.label("正在背景更新譜面資料（首次約 30 秒～1 分鐘）").classes(
-                "text-xs wb-warn")
+            ui.label(i18n.t("save.library.running", lang)).classes("text-xs wb-warn")
         elif not state.get("core_ready"):
-            ui.label(f"尚未就緒：{state.get('note') or '本機無曲目資料'}").classes(
+            note = state.get("note") or i18n.t("save.library.no_data", lang)
+            ui.label(i18n.t("save.library.not_ready", lang, note=note)).classes(
                 "text-xs wb-warn")
         else:
-            ui.label(str(info.get("brief") or "曲庫已就緒")).classes("text-xs")
+            ui.label(str(info.get("brief") or i18n.t("save.library.ready", lang))
+                     ).classes("text-xs")
         for problem in (info.get("problems") or [])[:3]:
-            ui.label(f"· {problem}").classes("text-[11px] wb-warn")
+            ui.label(i18n.t("save.library.problem", lang, problem=problem)).classes(
+                "text-[11px] wb-warn")
         with ui.row().classes("items-center gap-2"):
-            ui.button("強制更新全部", on_click=on_update_all).props("dense")
-            ui.button("僅更新日／國際服", on_click=on_update_jp,
+            ui.button(i18n.t("save.library.update_all", lang),
+                      on_click=on_update_all).props("dense")
+            ui.button(i18n.t("save.library.update_jp", lang), on_click=on_update_jp,
                       color=None).props("dense flat")
 
 

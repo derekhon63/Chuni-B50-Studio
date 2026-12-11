@@ -22,18 +22,22 @@ from nicegui import ui
 from core import export_ops
 from core.contracts import CoreError, NotReady
 from core.paths import open_file_explorer
-from ui_nicegui import shell, status, widgets
+from ui_nicegui import i18n, shell, status, widgets
 from ui_nicegui.pages import export_params_panel
 
 FILTERS = ("全部", "要渲染", "可沿用", "缺檔")
+FILTER_KEYS = {"全部": "export.filter.all", "要渲染": "export.filter.to_render",
+               "可沿用": "export.filter.fresh", "缺檔": "export.filter.missing"}
 # core 的逐段狀態（fresh／stale／missing）只在表格顯示成人話，篩選仍用原始值。
-STATUS_LABELS = {"fresh": "可沿用", "stale": "過期", "missing": "缺檔", "ok": "可沿用"}
+STATUS_KEYS = {"fresh": "export.status.fresh", "stale": "export.status.stale",
+               "missing": "export.status.missing", "ok": "export.status.ok"}
 
 
 def register(session) -> None:
     @ui.page("/export")
     async def export_page():
-        with shell.frame("④ 匯出", session=session, active="/export"):
+        lang = session.language
+        with shell.frame(i18n.t("export.title", lang), session=session, active="/export"):
             state = {"plan": {}, "filter": "全部", "force": False, "limit": None,
                      "threads": 4, "lines": [], "form": {}, "form_error": ""}
 
@@ -41,20 +45,21 @@ def register(session) -> None:
             async def plan_block() -> None:
                 paths = session.paths()
                 if not paths:
-                    widgets.empty("尚未選擇存檔", "先到「① 存檔」建立或載入一份")
+                    widgets.empty(i18n.t("common.no_save", lang),
+                                  i18n.t("export.no_save_hint", lang))
                     return
                 plan = state["plan"]
                 if not plan:
                     loaded = await widgets.run_task(
-                        session, "讀匯出計畫", export_ops.plan, dict(paths),
-                        force=bool(state["force"]))
+                        session, i18n.t("export.task.plan", lang), export_ops.plan,
+                        dict(paths), force=bool(state["force"]))
                     if not loaded["ok"]:
-                        ui.label(f"計畫讀取失敗：{loaded['error']}").classes(
-                            "text-xs wb-err")
+                        ui.label(i18n.t("export.plan_failed", lang,
+                                        error=loaded["error"])).classes("text-xs wb-err")
                         return
                     plan = loaded["result"] or {}
                     state["plan"] = plan
-                _plan_card(plan)
+                _plan_card(plan, lang)
                 _items_block(session, state, plan, plan_block, result_block)
 
             @ui.refreshable
@@ -62,7 +67,7 @@ def register(session) -> None:
                 if not state["lines"]:
                     return
                 with widgets.card():
-                    ui.label("結果").classes("text-sm font-bold")
+                    ui.label(i18n.t("export.result", lang)).classes("text-sm font-bold")
                     for line in state["lines"]:
                         ui.label(line).classes("text-xs")
 
@@ -73,7 +78,7 @@ def register(session) -> None:
                 讀值全部在 `widgets.run_task` 裡：`render_encoder_choices` 會 spawn ffmpeg，
                 不准在事件迴圈同步跑。換存檔時重讀（亮度是「這份存檔」的屬性，不能沿用）。
                 """
-                loaded = await widgets.run_task(session, "讀匯出表單",
+                loaded = await widgets.run_task(session, i18n.t("export.task.form", lang),
                                                 export_params_panel.read_form,
                                                 dict(session.paths() or {}))
                 if loaded["ok"]:
@@ -89,75 +94,93 @@ def register(session) -> None:
             widgets.watch_save(session, _reset(state, plan_block, result_block), form_block)
 
 
-def _plan_card(plan: dict) -> None:
+def _plan_card(plan: dict, lang: str) -> None:
     with widgets.card():
         with ui.row().classes("w-full items-center gap-2"):
-            ui.label("匯出計畫").classes("text-sm font-bold")
+            ui.label(i18n.t("export.plan_title", lang)).classes("text-sm font-bold")
             ui.space()
             output = str(plan.get("output") or "")
 
             def on_open() -> None:
                 open_file_explorer(output or str(plan.get("clips_dir") or ""))
 
-            ui.button("打開輸出文件夾", on_click=on_open, color=None).props("dense flat")
+            ui.button(i18n.t("export.open_output", lang), on_click=on_open,
+                      color=None).props("dense flat")
         widgets.stat_row([
-            ("片段", plan.get("clips_total", 0)),
-            ("可沿用", plan.get("fresh", 0)),
-            ("要重渲", plan.get("to_render", 0)),
-            ("缺檔", plan.get("missing", 0)),
-            ("估計耗時", widgets.clock_text(plan.get("estimated_seconds"))),
-            ("成片時長", widgets.clock_text(plan.get("duration_total"))),
+            (i18n.t("export.stat.clips", lang), plan.get("clips_total", 0)),
+            (i18n.t("export.stat.fresh", lang), plan.get("fresh", 0)),
+            (i18n.t("export.stat.to_render", lang), plan.get("to_render", 0)),
+            (i18n.t("export.stat.missing", lang), plan.get("missing", 0)),
+            (i18n.t("export.stat.estimated", lang),
+             widgets.clock_text(plan.get("estimated_seconds"))),
+            (i18n.t("export.stat.duration", lang),
+             widgets.clock_text(plan.get("duration_total"))),
         ])
         resolution = "×".join(str(x) for x in (plan.get("resolution") or [])) or "—"
-        ui.label(f"階段：{plan.get('stage_label') or plan.get('stage') or '—'}"
-                 f"｜模式 {plan.get('mode') or ''}｜編碼 {plan.get('encoder') or ''}"
-                 f"｜{resolution}｜bitrate {plan.get('bitrate') or ''}").classes(
-            "text-xs wb-muted")
+        ui.label(i18n.t("export.stage_line", lang,
+                        stage=plan.get("stage_label") or plan.get("stage") or "—",
+                        mode=plan.get("mode") or "", encoder=plan.get("encoder") or "",
+                        resolution=resolution,
+                        bitrate=plan.get("bitrate") or "")).classes("text-xs wb-muted")
         transitions = plan.get("transitions") or {}
-        ui.label(f"過渡：{'開' if transitions.get('enabled') else '關'}"
-                 f"（{transitions.get('duration', 0)} 秒）").classes("text-xs wb-muted")
-        ui.label(f"輸出：{plan.get('output') or '（還沒有成片）'}").classes("text-[11px] wb-muted")
+        ui.label(i18n.t("export.transitions", lang,
+                        state=i18n.t("common.on" if transitions.get("enabled")
+                                     else "common.off", lang),
+                        seconds=transitions.get("duration", 0))).classes("text-xs wb-muted")
+        ui.label(i18n.t("export.output_line", lang,
+                        output=plan.get("output")
+                        or i18n.t("export.no_output", lang))).classes("text-[11px] wb-muted")
         for line in (plan.get("details") or [])[:4]:
             ui.label(f"· {line}").classes("text-[11px] wb-muted")
 
 
 def _items_block(session, state: dict, plan: dict, refresher, result_block) -> None:
+    lang = session.language
     items = list(plan.get("items") or [])
     with widgets.card():
         with ui.row().classes("items-center gap-2 flex-wrap"):
-            ui.label("逐段狀態").classes("text-sm font-bold")
+            ui.label(i18n.t("export.items_title", lang)).classes("text-sm font-bold")
             for name in FILTERS:
-                widgets.chip(f"{name} {_count(state, plan, name)}",
+                widgets.chip(f"{i18n.t(FILTER_KEYS[name], lang)} "
+                             f"{_count(state, plan, name)}",
                              state["filter"] == name,
                              _filter_picker(state, name, refresher))
-            ui.label(f"顯示 {len(_filtered(state, plan))}／{len(items)}").classes(
-                "text-xs wb-muted")
+            ui.label(i18n.t("export.showing", lang, shown=len(_filtered(state, plan)),
+                            total=len(items))).classes("text-xs wb-muted")
         table = ui.table(columns=[
-            {"name": "name", "label": "片段", "field": "name", "align": "left"},
-            {"name": "section", "label": "段落", "field": "section", "align": "left"},
-            {"name": "duration", "label": "時長", "field": "duration", "align": "right"},
-            {"name": "status", "label": "狀態", "field": "status", "align": "left"},
-        ], rows=_table_rows(state, plan), row_key="name", selection="multiple",
+            {"name": "name", "label": i18n.t("export.col.clip", lang),
+             "field": "name", "align": "left"},
+            {"name": "section", "label": i18n.t("export.col.section", lang),
+             "field": "section", "align": "left"},
+            {"name": "duration", "label": i18n.t("export.col.duration", lang),
+             "field": "duration", "align": "right"},
+            {"name": "status", "label": i18n.t("export.col.status", lang),
+             "field": "status", "align": "left"},
+        ], rows=_table_rows(state, plan, lang), row_key="name", selection="multiple",
             pagination=12).props(
-            'dense flat rows-per-page-label="每頁筆數"').classes("w-full")
+            f'dense flat rows-per-page-label="{i18n.t("export.rows_per_page", lang)}"'
+        ).classes("w-full")
         with ui.row().classes("items-center gap-2 flex-wrap"):
-            force_selected = ui.switch("覆蓋已存在的選中片段", value=False)
-            ui.button("渲染選中片段",
+            force_selected = ui.switch(i18n.t("export.force_selected", lang), value=False)
+            ui.button(i18n.t("export.render_selected", lang),
                       on_click=_render_selected(session, state, table, force_selected,
                                                 refresher, result_block)).props("outline")
-            widgets.note("在上面勾選要（重）渲的段落，可多選；只渲勾中的，編號與背景起點照完整順序。")
+            widgets.note(i18n.t("export.select_hint", lang))
 
 
 def _render_selected(session, state: dict, table, force_switch, refresher, result_block):
     """「渲染選中片段」：把勾選列的 name 清單交給 `render_clips(keys=...)`。"""
     async def on_render_selected() -> None:
+        lang = session.language
         names = [str((row or {}).get("name") or "") for row in (table.selected or [])]
         names = [name for name in names if name]
         if not names:
-            ui.notify("先在表裡勾選要渲染的片段", type="warning")
+            ui.notify(i18n.t("export.select_first", lang), type="warning")
             return
-        await _run(session, state, f"渲染選中 {len(names)} 段", export_ops.render_clips,
-                   refresher, result_block, force=bool(force_switch.value), keys=names)
+        await _run(session, state,
+                   i18n.t("export.task.render_selected", lang, count=len(names)),
+                   export_ops.render_clips, refresher, result_block,
+                   force=bool(force_switch.value), keys=names)
     return on_render_selected
 
 
@@ -173,15 +196,16 @@ def _filtered(state: dict, plan: dict | None = None) -> list:
     return items
 
 
-def _status_text(value) -> str:
+def _status_text(value, lang: str) -> str:
     """逐段狀態 → 表格顯示字（未知值原樣保留，避免吞掉新狀態）。"""
     raw = str(value or "")
-    return STATUS_LABELS.get(raw, raw or "—")
+    key = STATUS_KEYS.get(raw)
+    return i18n.t(key, lang) if key else (raw or "—")
 
 
-def _table_rows(state: dict, plan: dict) -> list:
+def _table_rows(state: dict, plan: dict, lang: str) -> list:
     """表格列：只把 status 換成人話，其他欄位與篩選邏輯不動。"""
-    return [{**item, "status": _status_text(item.get("status"))}
+    return [{**item, "status": _status_text(item.get("status"), lang)}
             for item in _filtered(state, plan)]
 
 
@@ -211,58 +235,66 @@ def _reset(state: dict, plan_block, result_block) -> None:
 
 
 def _actions(session, state: dict, plan_block, result_block) -> None:
+    lang = session.language
     with widgets.card():
-        ui.label("執行").classes("text-sm font-bold")
+        ui.label(i18n.t("export.actions_title", lang)).classes("text-sm font-bold")
         with ui.row().classes("items-center gap-3 flex-wrap"):
-            force = ui.switch("忽略快取重做", value=False)
-            limit = ui.number("只渲前 N 段（留空＝全部）", value=None, min=1,
+            force = ui.switch(i18n.t("export.force", lang), value=False)
+            limit = ui.number(i18n.t("export.limit", lang), value=None, min=1,
                               precision=0).classes("w-56")
-            threads = ui.number("檢查執行緒", value=4, min=1, max=8,
+            threads = ui.number(i18n.t("export.threads", lang), value=4, min=1, max=8,
                                 precision=0).classes("w-32")
         state["threads"] = 4
 
         async def on_bake() -> None:
-            await _run(session, state, "烘焙", export_ops.bake_backgrounds,
+            await _run(session, state, i18n.t("export.task.bake", lang),
+                       export_ops.bake_backgrounds,
                        plan_block, result_block, force=bool(force.value))
 
         async def on_render() -> None:
-            await _run(session, state, "渲染片段", export_ops.render_clips,
+            await _run(session, state, i18n.t("export.task.render", lang),
+                       export_ops.render_clips,
                        plan_block, result_block, force=bool(force.value),
                        limit=widgets.int_or_none(limit.value),
                        threads=int(threads.value or 4))
 
         async def on_combine() -> None:
-            await _run(session, state, "拼接成片", export_ops.combine,
-                       plan_block, result_block)
+            await _run(session, state, i18n.t("export.task.combine", lang),
+                       export_ops.combine, plan_block, result_block)
 
         async def on_all() -> None:
-            await _run(session, state, "一鍵出片", export_ops.export_all,
+            await _run(session, state, i18n.t("export.task.all", lang),
+                       export_ops.export_all,
                        plan_block, result_block, force=bool(force.value))
 
         with ui.row().classes("items-center gap-2 flex-wrap"):
-            ui.button("一鍵出片", on_click=on_all).props("unelevated color=primary")
-            ui.button("烘焙底圖", on_click=on_bake).props("outline")
-            ui.button("渲染片段", on_click=on_render).props("outline")
-            ui.button("拼接成片", on_click=on_combine).props("outline")
-        widgets.note("渲染有片段失敗就不會拼接（core 的既定語義）；失敗清單會原樣列在下面。")
+            ui.button(i18n.t("export.btn.all", lang),
+                      on_click=on_all).props("unelevated color=primary")
+            ui.button(i18n.t("export.btn.bake", lang), on_click=on_bake).props("outline")
+            ui.button(i18n.t("export.btn.render", lang), on_click=on_render).props("outline")
+            ui.button(i18n.t("export.btn.combine", lang),
+                      on_click=on_combine).props("outline")
+        widgets.note(i18n.t("export.note", lang))
 
 
 async def _run(session, state: dict, label: str, fn, plan_block, result_block,
                **kwargs) -> None:
+    lang = session.language
     paths = session.paths()
     if not paths:
-        ui.notify("尚未選擇存檔", type="warning")
+        ui.notify(i18n.t("common.no_save", lang), type="warning")
         return
-    session.log(f"{label}：開始", "run")
+    session.log(i18n.t("widgets.log_start", lang, label=label), "run")
     result = await widgets.run_task(session, label, fn, dict(paths), **kwargs)
     alive = widgets.ui_alive()
     if result["ok"]:
-        state["lines"] = _lines(label, result["result"] or {})
-        session.log(f"{label}：完成", "ok")
+        state["lines"] = _lines(label, result["result"] or {}, lang)
+        session.log(i18n.t("widgets.log_done", lang, label=label), "ok")
         if alive:
-            ui.notify(f"{label}完成", type="positive")
+            ui.notify(i18n.t("widgets.log_done", lang, label=label), type="positive")
     else:
-        state["lines"] = [f"{label}失敗：{result['error']}"]
+        state["lines"] = [i18n.t("widgets.task_failed", lang, label=label,
+                                 error=result["error"])]
     status.forget(session)
     state["plan"] = {}
     if not alive:
@@ -271,18 +303,19 @@ async def _run(session, state: dict, label: str, fn, plan_block, result_block,
     await plan_block.refresh()
 
 
-def _lines(label: str, result: dict) -> list:
+def _lines(label: str, result: dict, lang: str) -> list:
     out = [f"{label}｜" + "｜".join(
         f"{key} {result[key]}" for key in ("ok", "total", "failed", "segments")
         if isinstance(result.get(key), (int, str)) and result[key] != "")]
     if result.get("output"):
-        out.append(f"成片：{result['output']}")
+        out.append(i18n.t("export.line.output", lang, output=result["output"]))
     if result.get("duration"):
-        out.append(f"時長：{widgets.clock_text(result['duration'])}")
+        out.append(i18n.t("export.line.duration", lang,
+                          duration=widgets.clock_text(result["duration"])))
     for item in (result.get("failed_items") or [])[:6]:
-        out.append(f"失敗：{item}")
+        out.append(i18n.t("export.line.failed", lang, item=item))
     for item in (result.get("warnings") or [])[:6]:
-        out.append(f"警告：{item}")
+        out.append(i18n.t("export.line.warning", lang, item=item))
     for step in (result.get("steps") or []):
         mark = "ok" if step.get("ok") else ("skipped" if step.get("skipped") else "failed")
         out.append(f"{step.get('step')}: {mark} {step.get('error') or ''}".strip())

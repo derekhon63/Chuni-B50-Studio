@@ -26,9 +26,9 @@ import inspect
 
 from nicegui import ui
 
-from ui_nicegui import widgets
+from ui_nicegui import i18n, widgets
 
-DEFAULT_CONFIRM_TEXT = "確定刪除"
+DEFAULT_CONFIRM_TEXT = i18n.t("common.confirm_delete", i18n.DEFAULT_LANG)
 
 
 class ConfirmDialog:
@@ -37,6 +37,7 @@ class ConfirmDialog:
     def __init__(self) -> None:
         self._busy = False
         self._on_confirm = None
+        lang = i18n.current_lang()
         with ui.dialog().props("persistent") as self._dialog, \
                 ui.card().classes("gap-2 w-[30rem] max-w-full"):
             self._title = ui.label("").classes("text-sm font-bold")
@@ -46,22 +47,25 @@ class ConfirmDialog:
                 "text-xs wb-err whitespace-pre-line break-words min-w-0")
             self._error.set_visibility(False)
             with ui.row().classes("w-full justify-end gap-2"):
-                self._cancel = ui.button("取消", on_click=self._cancel_clicked).props(
+                self._cancel = ui.button(i18n.t("common.cancel", lang),
+                                         on_click=self._cancel_clicked).props(
                     "dense flat no-caps")
-                self._confirm = ui.button(DEFAULT_CONFIRM_TEXT,
-                                          on_click=self._confirm_clicked).props(
+                self._confirm = ui.button(
+                    i18n.t("common.confirm_delete", lang),
+                    on_click=self._confirm_clicked).props(
                     "dense unelevated color=negative no-caps")
 
     # ---------------------------------------------------------------- 對外
     def open(self, *, title: str, body: str = "",
-             confirm_text: str = DEFAULT_CONFIRM_TEXT, on_confirm=None) -> None:
+             confirm_text: str | None = None, on_confirm=None) -> None:
         """換上這次的文字與回呼再打開；同一個彈窗一次只處理一個操作。"""
         if self._busy:
             return
+        lang = i18n.current_lang()
         self._title.text = str(title or "")
         self._body.text = str(body or "")
         self._body.set_visibility(bool(body))
-        self._confirm.text = str(confirm_text or DEFAULT_CONFIRM_TEXT)
+        self._confirm.text = str(confirm_text or i18n.t("common.confirm_delete", lang))
         self._on_confirm = on_confirm
         self._show_error("")
         self._set_busy(False)
@@ -94,7 +98,7 @@ class ConfirmDialog:
         except Exception as exc:  # noqa: BLE001 - 例外要留在彈窗上看，不吞
             if widgets.ui_alive():
                 widgets.notify_exception(exc)
-                self._show_error(str(exc) or "操作失敗")
+                self._show_error(str(exc) or i18n.t("common.action_failed"))
         self._set_busy(False)
         if not widgets.ui_alive():
             return

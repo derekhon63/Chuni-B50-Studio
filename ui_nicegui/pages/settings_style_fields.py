@@ -18,17 +18,19 @@ from typing import Callable
 
 from nicegui import ui
 
+from ui_nicegui import i18n
+
 GROUPS: tuple[str, ...] = ("position", "color", "size_root", "size_style",
                            "maxWidth", "align", "stroke")
 # 分組標題寫明來源：根 size 是元素像素、size_style 是該段文字樣式，兩者不准混在一起。
-GROUP_TITLES = {
-    "position": "座標（px 或 0～1 比例）",
-    "color": "顏色（hex 輸入）",
-    "size_root": "元素尺寸｜根 size（各元素 px）",
-    "size_style": "文字樣式｜styleConfig.*（該段文字字級／字體／顏色）",
-    "maxWidth": "最大寬度（px）",
-    "align": "對齊",
-    "stroke": "描邊（styleConfig.*.stroke）",
+GROUP_TITLE_KEYS = {
+    "position": "settings.style.group.position",
+    "color": "settings.style.group.color",
+    "size_root": "settings.style.group.size_root",
+    "size_style": "settings.style.group.size_style",
+    "maxWidth": "settings.style.group.max_width",
+    "align": "settings.style.group.align",
+    "stroke": "settings.style.group.stroke",
 }
 SWATCH_STYLE = "border:1px solid #334155"
 
@@ -60,23 +62,24 @@ def rgb_of(text) -> list | None:
         return None
 
 
-def value_text(field: dict) -> str:
+def value_text(field: dict, lang=None) -> str:
     """唯讀展示的一行文字。"""
     value = field.get("value")
     if field.get("kind") == "rgb":
         channels = as_rgb(value)
-        return f"{hex_of(channels)}（{channels[0]}, {channels[1]}, {channels[2]}）"
+        return i18n.t("settings.style.rgb_text", lang, hex=hex_of(channels),
+                      r=channels[0], g=channels[1], b=channels[2])
     if isinstance(value, bool):
-        return "開" if value else "關"
+        return i18n.t("common.on" if value else "common.off", lang)
     unit = str(field.get("unit") or "")
     return f"{value}{(' ' + unit) if unit else ''}"
 
 
-def options_of(field: dict) -> dict:
+def options_of(field: dict, lang=None) -> dict:
     """欄位選項 → `{值: 標籤}`；布林（描邊開關）給人話標籤。"""
     options = list(field.get("options") or ())
     if options and all(isinstance(option, bool) for option in options):
-        return {True: "開", False: "關"}
+        return {True: i18n.t("common.on", lang), False: i18n.t("common.off", lang)}
     return {option: str(option) for option in options}
 
 
@@ -125,13 +128,13 @@ def error_label():
     return label
 
 
-def color_handler(store: dict, swatch, error) -> Callable:
+def color_handler(store: dict, swatch, error, lang=None) -> Callable:
     """顏色輸入回呼：合法 → 更新 store 與色塊；非法 → 紅字且不送出。"""
     def on_color(event) -> None:
         channels = rgb_of(getattr(event, "value", ""))
         if channels is None:
             store["value"] = None
-            error.text = "顏色要 6 位 hex（例如 #FFAA00）"
+            error.text = i18n.t("settings.style.hex_invalid", lang)
             error.set_visibility(True)
             return
         store["value"] = channels
@@ -142,27 +145,28 @@ def color_handler(store: dict, swatch, error) -> Callable:
 
 
 # ---------------------------------------------------------------- 欄位繪製
-def paint_fields(fields, inputs: dict, colors: dict) -> None:
+def paint_fields(fields, inputs: dict, colors: dict, lang=None) -> None:
     """分組畫出所有可編輯欄位（欄位 widget 登記進 `inputs`／`colors`）。"""
     for group in group_order(fields):
         rows = [field for field in fields if field.get("group") == group]
         if not rows:
             continue
-        ui.label(GROUP_TITLES.get(group, group)).classes("text-xs font-bold")
+        ui.label(i18n.t(GROUP_TITLE_KEYS.get(group, group), lang)).classes(
+            "text-xs font-bold")
         with ui.grid(columns=2).classes("w-full gap-x-3 gap-y-1"):
             for field in rows:
-                paint_field(field, inputs, colors)
+                paint_field(field, inputs, colors, lang)
 
 
-def paint_field(field: dict, inputs: dict, colors: dict) -> None:
+def paint_field(field: dict, inputs: dict, colors: dict, lang=None) -> None:
     key = str(field.get("key") or "")
     label = str(field.get("label") or key)
     kind = field.get("kind")
     with ui.column().classes("w-full gap-0"):
         if kind == "rgb":
-            paint_color(field, inputs, colors)
+            paint_color(field, inputs, colors, lang)
         elif kind == "enum":
-            inputs[key] = ui.select(options_of(field), value=field.get("value"),
+            inputs[key] = ui.select(options_of(field, lang), value=field.get("value"),
                                     label=label).props("dense outlined").classes("w-full")
         elif kind == "text":
             inputs[key] = ui.input(label=label, value=str(field.get("value") or "")
@@ -173,7 +177,7 @@ def paint_field(field: dict, inputs: dict, colors: dict) -> None:
             ui.label(str(field["note"])).classes("text-[10px] wb-muted")
 
 
-def paint_color(field: dict, inputs: dict, colors: dict) -> None:
+def paint_color(field: dict, inputs: dict, colors: dict, lang=None) -> None:
     """一個 rgb 欄＝一個 hex 文字輸入＋一塊顏色預覽（值存進 `colors`）。"""
     key = str(field.get("key") or "")
     channels = as_rgb(field.get("value"))
@@ -185,62 +189,69 @@ def paint_color(field: dict, inputs: dict, colors: dict) -> None:
             f"background:{hex_of(channels)};{SWATCH_STYLE}")
     error = ui.label("").classes("text-[10px] wb-err")
     error.set_visibility(False)
-    text.on_value_change(color_handler(store, swatch, error))
+    text.on_value_change(color_handler(store, swatch, error, lang))
     colors[key] = store
 
 
-def paint_readonly(fields, on_enable, on_preview) -> None:
+def paint_readonly(fields, on_enable, on_preview, lang=None) -> None:
     """`is_custom=False`：只展示目前模板值＋兩顆動作鈕。"""
     with ui.grid(columns=2).classes("w-full gap-x-3 gap-y-1"):
         for field in fields:
-            ui.label(f"{field.get('label')}：{value_text(field)}").classes("text-[11px]")
+            ui.label(i18n.t("settings.style.field_line", lang,
+                            label=field.get("label"),
+                            value=value_text(field, lang))).classes("text-[11px]")
     with ui.row().classes("gap-2 flex-wrap items-center"):
-        ui.button("轉為可編輯", on_click=on_enable).props("dense unelevated color=primary")
-        ui.button("刷新預覽圖", on_click=on_preview).props("dense flat")
+        ui.button(i18n.t("settings.style.make_editable", lang),
+                  on_click=on_enable).props("dense unelevated color=primary")
+        ui.button(i18n.t("settings.style.refresh_preview", lang),
+                  on_click=on_preview).props("dense flat")
 
 
 # ---------------------------------------------------------------- 收值
-def read_value(field: dict, inputs: dict, colors: dict):
+def read_value(field: dict, inputs: dict, colors: dict, lang=None):
     """單一欄位的 widget 值 → (ok, 值或錯誤字串)。"""
     key = str(field.get("key") or "")
     kind = field.get("kind")
     if kind == "rgb":
         value = (colors.get(key) or {}).get("value")
         if value is None:
-            return False, "顏色格式不合法（要 6 位 hex）"
+            return False, i18n.t("settings.style.color_invalid", lang)
         return True, list(value)
     widget = inputs.get(key)
     value = getattr(widget, "value", None) if widget is not None else None
     if kind == "enum":
         if value is None:
-            return False, "請選一個值"
+            return False, i18n.t("settings.style.need_choice", lang)
         return True, value
     if kind == "text":
         text = str(value or "").strip()
-        return (True, text) if text else (False, "不能空白")
+        return ((True, text) if text
+                else (False, i18n.t("settings.style.need_text", lang)))
     if value is None or value == "":
-        return False, "需要數字"
+        return False, i18n.t("settings.style.need_number", lang)
     try:
         number = float(value)
     except (TypeError, ValueError):
-        return False, "需要數字"
+        return False, i18n.t("settings.style.need_number", lang)
     if kind == "ratio":
         return True, round(number, 4)
     if field.get("allow_decimal"):
         return True, number
     if number != int(number):
-        return False, "必須是整數"
+        return False, i18n.t("settings.style.need_integer", lang)
     return True, int(number)
 
 
-def collect_patch(fields, inputs: dict, colors: dict) -> tuple[dict, list]:
+def collect_patch(fields, inputs: dict, colors: dict, lang=None) -> tuple[dict, list]:
     """收集改動值 → (flat patch, 錯誤清單)；只帶與原值不同的 key。"""
     patch: dict = {}
     errors: list = []
     for field in fields:
-        ok, value = read_value(field, inputs, colors)
+        ok, value = read_value(field, inputs, colors, lang)
         if not ok:
-            errors.append(f"{field.get('label') or field.get('key')}：{value}")
+            errors.append(i18n.t("settings.style.field_error", lang,
+                                 label=field.get("label") or field.get("key"),
+                                 error=value))
             continue
         if changed(field.get("value"), value):
             patch[str(field.get("key"))] = value
@@ -249,7 +260,7 @@ def collect_patch(fields, inputs: dict, colors: dict) -> tuple[dict, list]:
 
 __all__ = [
     "GROUPS",
-    "GROUP_TITLES",
+    "GROUP_TITLE_KEYS",
     "collect_patch",
     "error_label",
     "paint_fields",

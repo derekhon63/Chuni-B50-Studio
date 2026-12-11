@@ -60,12 +60,50 @@
   }
 
   function notify(message) {
-    const text = String(message || '時間軸操作失敗');
+    const text = String(message || tr('error', '时间轴操作失败'));
     if (typeof window.__chugenToast === 'function') {
       window.__chugenToast(text);
     } else {
       console.warn('[chugen-timeline] ' + text);
     }
+  }
+
+  function tr(key, fallback, vars) {
+    const dict = window.__chugenI18n || {};
+    let text = dict['js.timeline.' + key];
+    if (typeof text !== 'string' || !text) text = fallback;
+    if (vars) {
+      Object.keys(vars).forEach(function (name) {
+        text = text.split('{' + name + '}').join(String(vars[name]));
+      });
+    }
+    return text;
+  }
+
+  // TEMPLATE_HTML 必須與 timeline.html 逐字一致，所以雙語替換只在掛載後做。
+  function applyStaticI18n(root) {
+    const buttons = {
+      add_intro: ['add_intro', '+片头', 'add_intro_title', '在末尾新增片头页'],
+      add_ending: ['add_ending', '+片尾', 'add_ending_title', '在末尾新增片尾页'],
+      move_left: [null, null, 'move_left_title', '将选中片段左移一位'],
+      move_right: [null, null, 'move_right_title', '将选中片段右移一位'],
+      split_clip: ['split', '✂ 剪开', 'split_title', '剃刀工具：将当前片段的视频与评论一起剪开成两段（可先点时间标尺指定切点，默认从中点剪开）'],
+      sort_countdown: ['sort', '↕ 倒序', 'sort_title', '一键按 N20 → N1 → B30 → B1 倒序重排曲目'],
+      delete: ['delete', '✕ 移除', 'delete_title', '从时间轴移除选中片段'],
+    };
+    Object.keys(buttons).forEach(function (act) {
+      const el = root.querySelector('[data-act="' + act + '"]');
+      if (!el) return;
+      const spec = buttons[act];
+      if (spec[0]) el.textContent = tr(spec[0], spec[1]);
+      el.title = tr(spec[2], spec[3]);
+    });
+    const zoomLabel = root.querySelector('.nle-zoom-label');
+    if (zoomLabel && zoomLabel.firstChild) {
+      zoomLabel.firstChild.nodeValue = tr('zoom', '⇔ 缩放') + ' ';
+    }
+    const pill = root.querySelector('#nle-sel-pill');
+    if (pill) pill.textContent = tr('no_selection', '未选择');
   }
 
   function mountNle(component) {
@@ -79,6 +117,7 @@
   const tcEl = parentElement.querySelector('#nle-tc');
   const selPillEl = parentElement.querySelector('#nle-sel-pill');
   if (!root || !viewport || !stage) return;
+  applyStaticI18n(parentElement);
 
   if (!window.__chugenNlePrefs) {
     window.__chugenNlePrefs = { zoom: 16, scrollLeft: 0 };
@@ -161,7 +200,7 @@
     tcEl.textContent = `${fmtTime(playheadSec)} / ${fmtTime(totalSec)}`;
     selPillEl.textContent = activeMeta
       ? `${activeMeta.label} (${activeMeta.dur}s)`
-      : '未選擇片段';
+      : tr('no_clip', '未选择片段');
 
     // 標尺刻度
     const tickStep = pxPerSec >= 22 ? 5 : 10;
@@ -179,15 +218,16 @@
           const hasTxt = Boolean((sg.text_preview || '').trim());
           const isSubSel = it.isSel && Number(data.sel_text_seg_idx || 0) === sIdx;
           const cls = `${hasTxt ? 'has-txt' : 'empty-txt'} ${isSubSel ? 'selected' : ''}`;
-          const txt = hasTxt ? esc(sg.text_preview) : `段${sIdx + 1}`;
-          return `<div class="nle-v2-sub ${cls}" data-sec="${it.section}" data-idx="${it.idx}" data-seg="${sIdx}" style="flex:${Math.max(1, sg.dur)}" title="文字段 ${sIdx + 1} (${sg.start}s~${sg.end}s): ${esc(sg.text_preview || '空白')}">${txt}</div>`;
+          const txt = hasTxt ? esc(sg.text_preview) : tr('segment', `段${sIdx + 1}`, { index: sIdx + 1 });
+          const segTitle = tr('segment_title', `文字段 ${sIdx + 1} (${sg.start}s~${sg.end}s): ${sg.text_preview || '空白'}`,
+            { index: sIdx + 1, start: sg.start, end: sg.end, text: sg.text_preview || tr('blank', '空白') });          return `<div class="nle-v2-sub ${cls}" data-sec="${it.section}" data-idx="${it.idx}" data-seg="${sIdx}" style="flex:${Math.max(1, sg.dur)}" title="${esc(segTitle)}">${txt}</div>`;
         }).join('');
         return `<div class="nle-v2-group" data-sec="${it.section}" data-idx="${it.idx}" style="width:${it.w}px">${subHtml}</div>`;
       }
       const hasTxt = Boolean((it.text_preview || '').trim());
       const cls = `${hasTxt ? 'has-txt' : 'empty-txt'} ${it.isSel ? 'selected' : ''}`;
-      const txt = hasTxt ? esc(it.text_preview) : '（無評論）';
-      return `<div class="nle-v2-block ${cls}" data-sec="${it.section}" data-idx="${it.idx}" style="width:${it.w}px" title="${esc(it.text_preview || '點擊編輯評論')}">${txt}</div>`;
+      const txt = hasTxt ? esc(it.text_preview) : tr('no_comment', '（无评论）');
+      return `<div class="nle-v2-block ${cls}" data-sec="${it.section}" data-idx="${it.idx}" style="width:${it.w}px" title="${esc(it.text_preview || tr('click_edit_comment', '点击编辑评论'))}">${txt}</div>`;
     }).join('');
 
     const v1Html = positioned.map((it) => {
@@ -197,12 +237,14 @@
         ? `<div class="diff-stripe" style="background:${DIFF_COLORS[it.diff] || '#a855f7'}"></div>`
         : '';
       const statusDots = it.is_transition
-        ? '▧過渡'
+        ? tr('transition', '▧过渡')
         : (it.section === 'main'
             ? `${it.has_image ? '◫' : '⚠'}${it.has_video ? '▣' : '…'}`
-            : (it.no_overlay ? '無底圖' : '介紹頁'));
+            : (it.no_overlay ? tr('no_overlay', '无底图') : tr('intro_page', '介绍页')));
+      const dragTitle = tr('drag_title', `${it.label} (${it.dur}s) — 点击选取 / 拖曳换位 / 拖拉右缘调时长`,
+        { label: it.label, duration: it.dur });
       return `
-        <div class="nle-v1-block ${secCls} ${selCls}" draggable="true" data-sec="${it.section}" data-idx="${it.idx}" data-dur="${it.dur}" style="width:${it.w}px" title="${esc(it.label)} (${it.dur}s) — 點擊選取 / 拖曳換位 / 拖拉右緣調時長">
+        <div class="nle-v1-block ${secCls} ${selCls}" draggable="true" data-sec="${it.section}" data-idx="${it.idx}" data-dur="${it.dur}" style="width:${it.w}px" title="${esc(dragTitle)}">
           ${stripe}
           <div class="nle-v1-top">
             <span>${esc(it.sub || it.diff || '')}</span>
@@ -213,7 +255,7 @@
             <span class="nle-dur-tag">${it.dur}s</span>
             <span>${it.section === 'main' ? `${it.start}s~${it.end}s` : ''}</span>
           </div>
-          <div class="trim-handle" data-sec="${it.section}" data-idx="${it.idx}" title="拖拉調整時長"></div>
+          <div class="trim-handle" data-sec="${it.section}" data-idx="${it.idx}" title="${tr('trim_title', '拖拉调整时长')}"></div>
         </div>
       `;
     }).join('');
@@ -223,7 +265,7 @@
       const selCls = it.isSel ? 'selected' : '';
       return `
         <div class="nle-a1-block ${muted ? 'muted-audio' : ''} ${selCls}" data-sec="${it.section}" data-idx="${it.idx}" style="width:${it.w}px">
-          ${muted ? '<span>⊘ 靜音</span>' : '<span class="nle-wave"></span><span>BGM</span>'}
+          ${muted ? `<span>${tr('muted', '⊘ 静音')}</span>` : '<span class="nle-wave"></span><span>BGM</span>'}
         </div>
       `;
     }).join('');
@@ -233,19 +275,19 @@
     stage.innerHTML = `
       <div class="nle-playhead" id="nle-playhead" style="left:${playheadX}px"></div>
       <div class="nle-row">
-        <div class="nle-hdr">↔ 時間軸<small>${fmtTime(totalSec)}</small></div>
+        <div class="nle-hdr">${tr('timeline_header', '↔ 时间轴')}<small>${fmtTime(totalSec)}</small></div>
         <div class="nle-lane nle-ruler-lane" id="nle-ruler" style="width:${contentWidth}px">${ticksHtml}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">▭ 評論<small>V2 文字</small></div>
+        <div class="nle-hdr">${tr('comment_header', '▭ 评论')}<small>${tr('comment_sub', 'V2 文字')}</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${v2Html}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">▣ 畫面<small>V1 軌道</small></div>
+        <div class="nle-hdr">${tr('video_header', '▣ 画面')}<small>${tr('video_sub', 'V1 轨道')}</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${v1Html}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">♪ 音訊<small>A1 軌</small></div>
+        <div class="nle-hdr">${tr('audio_header', '♪ 音频')}<small>${tr('audio_sub', 'A1 轨')}</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${a1Html}</div>
       </div>
     `;
@@ -295,7 +337,8 @@
           if (ph) {
             ph.style.left = `${HDR_W + LANE_PAD + hit.startX + (off / hit.dur) * hit.w}px`;
           }
-          tcEl.textContent = `${fmtTime(hit.startSec + off)} / ${fmtTime(totalSec)} (切點 +${off}s)`;
+          tcEl.textContent = tr('cut_hint', `${fmtTime(hit.startSec + off)} / ${fmtTime(totalSec)} (切点 +${off}s)`,
+            { current: fmtTime(hit.startSec + off), total: fmtTime(totalSec), offset: off });
           return;
         }
         emitAction({ type: 'select', section: hit.section, idx: hit.idx });
@@ -473,12 +516,12 @@
 
   function mount(el, payloadJson) {
     if (!el || el.nodeType !== 1) {
-      notify('時間軸容器不存在');
+      notify(tr('container_missing', '时间轴容器不存在'));
       return false;
     }
     const data = toPayload(payloadJson);
     if (!data) {
-      notify('時間軸資料無效');
+      notify(tr('invalid_payload', '时间轴数据无效'));
       return false;
     }
     // 舊主體註冊在 window 上的播放頭監聽要先拆，否則每次重掛都會多一個。
@@ -501,8 +544,8 @@
 
   function emit(action) {
     if (!action || typeof action !== 'object') {
-      notify('事件格式錯誤');
-      return Promise.resolve({ ok: false, message: '事件格式錯誤' });
+      notify(tr('invalid_event', '事件格式错误'));
+      return Promise.resolve({ ok: false, message: tr('invalid_event', '事件格式错误') });
     }
     const seq = ++requestSeq;
     return fetch('/api/edit/event', {
@@ -514,7 +557,7 @@
         // 連點時只認最後一次請求；舊回應整包丟掉，不重掛也不回滾。
         if (seq !== requestSeq) return { ok: false, message: 'stale', stale: true };
         if (!res.ok || !body || body.ok !== true) {
-          const msg = (body && (body.message || body.detail)) || ('時間軸操作失敗（HTTP ' + res.status + '）');
+          const msg = (body && (body.message || body.detail)) || tr('error_http', `时间轴操作失败（HTTP ${res.status}）`, { status: res.status });
           notify(msg);
           // 失敗就把畫面掛回上一個可用的 payload，不要卡在錯的狀態。
           const previous = active && active.data;
@@ -526,7 +569,8 @@
       });
     }).catch((err) => {
       if (seq === requestSeq) {
-        notify('時間軸請求失敗：' + ((err && err.message) || err));
+        notify(tr('request_failed', '时间轴请求失败：' + ((err && err.message) || err),
+        { reason: (err && err.message) || err }));
         const previous = active && active.data;
         if (previous) update(previous);
       }

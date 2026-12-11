@@ -38,6 +38,18 @@
   var SCALE_MAX = 2.0;
   var TIP_MS = 4200;
 
+  function tr(key, fallback, vars) {
+    var dict = window.__chugenI18n || {};
+    var text = dict['js.player.' + key];
+    if (typeof text !== 'string' || !text) text = fallback;
+    if (vars) {
+      Object.keys(vars).forEach(function (name) {
+        text = text.split('{' + name + '}').join(String(vars[name]));
+      });
+    }
+    return text;
+  }
+
   var state = {
     section: 'main', index: 0, key: '',
     clip: null, kind: 'still',
@@ -224,7 +236,7 @@
     var overlayId = String((overlay && overlay.id) || '');
     // 片頭／片尾的圖層沒有 core 寫入入口（payload 的 id 是合成值），拖了也存不進去。
     if (section !== 'main' || !clipId || !overlayId) {
-      setTip('只有正片段的貼圖可以存檔位置');
+      setTip(tr('overlay_only_main', '只有正片段的贴图可以存档位置'));
       return Promise.resolve(false);
     }
     return postEvent({
@@ -237,10 +249,11 @@
       scale: round4(overlay.scale)
     }).then(function (data) {
       if (!data || data.ok !== true) {
-        setTip('貼圖位置保存失敗：' + ((data && (data.message || data.error)) || '未知原因'));
+        setTip(tr('overlay_save_failed', '贴图位置保存失败：' + ((data && (data.message || data.error)) || '未知原因'),
+      { reason: (data && (data.message || data.error)) || tr('unknown_reason', '未知原因') }));
         return false;
       }
-      setTip('貼圖位置已保存');
+      setTip(tr('overlay_saved', '贴图位置已保存'));
       return true;
     });
   }
@@ -410,10 +423,12 @@
     if (e.trim) {
       // 監視器欄只有 ~460px：本段秒數 HUD 已有，這裡只留入／出秒數，
       // 免得整段文字把「設出點」擠到第二行、走帶變兩倍高。
-      e.trim.textContent = '入 ' + fmt(cin) + ' 出 ' + fmt(cout);
+      e.trim.textContent = tr('trim_in_label', '入') + ' ' + fmt(cin) + ' '
+      + tr('trim_out_label', '出') + ' ' + fmt(cout);
     }
     if (e.time) e.time.textContent = fmt(Math.max(0, position - cin)) + ' / ' + fmt(Math.max(0, cout - cin));
-    if (e.mode) e.mode.textContent = (state.mode === 'sequence') ? '全序列' : '本段';
+    if (e.mode) e.mode.textContent = (state.mode === 'sequence')
+      ? tr('sequence', '全序列') : tr('clip_mode', '本段');
     if (e.badge) e.badge.textContent = String(clip.label || '') + ' · ' + (state.current + 1) + '/' + state.clips.length;
     if (e.play) {
       // 播放中把中央 ▶ 收起來（用走帶／空白鍵暫停），暫停時恢復；顯示/隱藏交給 CSS。
@@ -527,16 +542,17 @@
       var retry = video.play();
       if (retry && retry.then) {
         retry.then(function () {
-          setTip('瀏覽器阻止了自動播放，已靜音播放');
+          setTip(tr('play_blocked', '浏览器阻止了自动播放，已静音播放'));
         }).catch(function () {
           pauseHere();
-          setTip('此片段無法播放（檔案缺失或被佔用）');
+          setTip(tr('play_failed', '此片段无法播放（文件缺失或被占用）'));
         });
         return;
       }
     }
     pauseHere();
-    setTip('此片段無法播放（檔案缺失或被佔用）：' + String(reason || ''));
+    setTip(tr('play_failed_reason', '此片段无法播放（文件缺失或被占用）：' + String(reason || ''),
+      { reason: String(reason || '') }));
   }
 
   function beginPlayback(mode) {
@@ -708,8 +724,8 @@
   function step(delta) {
     if (!state.clips.length) return;
     var target = state.current + (delta < 0 ? -1 : 1);
-    if (target < 0) { setTip('已經是第一段'); return; }
-    if (target >= state.clips.length) { setTip('已經是最後一段'); return; }
+    if (target < 0) { setTip(tr('first_clip', '已经是第一段')); return; }
+    if (target >= state.clips.length) { setTip(tr('last_clip', '已经是最后一段')); return; }
     var clip = state.clips[target];
     if (!clip) return;
     if (state.playing) pauseHere();   // 手動切段才暫停；暫停本身不 seek 回入點
@@ -728,7 +744,8 @@
     }).then(function (resp) {
       return resp.json().catch(function () { return null; });
     }).catch(function (err) {
-      setTip('請求失敗：' + String((err && err.message) || '網路異常'));
+      setTip(tr('request_failed', '请求失败：' + String((err && err.message) || '网络异常'),
+      { reason: String((err && err.message) || tr('network_error', '网络异常')) }));
       return null;
     });
   }
@@ -763,7 +780,7 @@
     if (!clip) return Promise.resolve(false);
     var target = (String(which || '') === 'out') ? 'out' : 'in';
     if (state.kind === 'still' || String(clip.section || '') !== 'main') {
-      setTip('只有有原片的正片段落能設出入點');
+      setTip(tr('trim_only_video', '只有有原片的正片段落能设入出点'));
       return Promise.resolve(false);
     }
     var video = byId('pl-video');
@@ -776,11 +793,11 @@
     if (duration > 0) body.video_duration = duration;
     return postEvent(body).then(function (data) {
       if (!data || data.ok !== true) {
-        setTip((data && (data.message || data.error)) || '設定出入點失敗');
+        setTip((data && (data.message || data.error)) || tr('trim_failed', '设定入出点失败'));
         return false;
       }
       applyTrimPayload(data.payload, clip);
-      setTip(target === 'in' ? '已設為入點' : '已設為出點');
+      setTip(target === 'in' ? tr('trim_in', '已设为入点') : tr('trim_out', '已设为出点'));
       return true;
     });
   }
@@ -877,16 +894,17 @@
       if (!resp.ok) {
         // 未選存檔／索引超界是正常狀態（400/404），用舞台提示講人話，不讓它變成 console 錯誤。
         var reason = (data && (data.error || data.message)) || ('HTTP ' + resp.status);
-        setTip('讀取播放資料失敗：' + String(reason));
+        setTip(tr('load_failed', '读取播放数据失败：' + String(reason), { reason: String(reason) }));
         return null;
       }
       if (!data) {
-        setTip('讀取播放資料失敗：回傳不是 JSON');
+        setTip(tr('load_failed_json', '读取播放数据失败：回传不是 JSON'));
         return null;
       }
       return data;
     } catch (err) {
-      setTip('讀取播放資料失敗：' + String((err && err.message) || '網路異常'));
+      setTip(tr('load_failed', '读取播放数据失败：' + String((err && err.message) || '网络异常'),
+      { reason: String((err && err.message) || tr('network_error', '网络异常')) }));
       return null;
     }
   }
@@ -901,7 +919,7 @@
     var current = num(payload.current, 0);
     var clip = clips[current];
     if (!clip) {
-      setTip('這份存檔沒有可播放的片段');
+      setTip(tr('no_clips', '这份存档没有可播放的片段'));
       return false;
     }
     state.clips = clips;

@@ -9,18 +9,19 @@
 """
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 
 from nicegui import ui
 
-from ui_nicegui import settings_dialog, status, widgets
+from ui_nicegui import i18n, settings_dialog, status, widgets
 from ui_nicegui.pages import settings_style_panel
 
 STAGES = (
-    ("①", "存檔", "/save"),
-    ("②", "準備", "/prepare"),
-    ("③", "剪輯", "/edit"),
-    ("④", "匯出", "/export"),
+    ("①", "shell.stage.save", "/save"),
+    ("②", "shell.stage.prepare", "/prepare"),
+    ("③", "shell.stage.edit", "/edit"),
+    ("④", "shell.stage.export", "/export"),
 )
 
 # 色票一律走 CSS 變數：`:root` 是零藍偏純白盤，`body.body--dark` 是零藍偏純黑盤。
@@ -148,7 +149,8 @@ body { background:var(--wb-bg); color:var(--wb-text); }
 def _log_body(session) -> None:
     lines = session.log_lines()
     if not lines:
-        widgets.empty("還沒有活動記錄", "長任務、錯誤、切換存檔都會寫在這裡")
+        widgets.empty(i18n.t("shell.activity_empty", session.language),
+                      i18n.t("shell.activity_empty_hint", session.language))
         return
     with ui.column().classes("w-full gap-0"):
         for line in reversed(lines):
@@ -176,23 +178,27 @@ def _activity_bar(session) -> None:
     def _build_log_dialog(sess, dialog) -> None:
         with dialog, widgets.card():
             with ui.row().classes("w-full items-center"):
-                ui.label("活動記錄").classes("text-sm font-bold")
+                ui.label(i18n.t("shell.activity", sess.language)).classes(
+                    "text-sm font-bold")
                 ui.space()
-                ui.button("清空", on_click=clear_log, color=None).props(
-                    "dense flat no-caps")
+                ui.button(i18n.t("shell.clear", sess.language), on_click=clear_log,
+                          color=None).props("dense flat no-caps")
             _log_body(sess)
 
     with ui.footer().classes("wb-footer w-full px-4 py-1"):
         @ui.refreshable
         def bar() -> None:
+            lang = session.language
             paths = session.paths()
             snap = widgets.run_snapshot(paths)
             with ui.row().classes("w-full items-center gap-3"):
                 if session.activity:
-                    ui.label(f"執行中：{session.activity}").classes(
+                    ui.label(i18n.t("shell.running", lang,
+                                    activity=session.activity)).classes(
                         "text-xs wb-info")
                 elif snap["running"]:
-                    ui.label(f"{snap['kind'] or '工作'}｜{snap['done']}/{snap['total']}"
+                    ui.label(f"{snap['kind'] or i18n.t('shell.job', lang)}"
+                             f"｜{snap['done']}/{snap['total']}"
                              ).classes("text-xs wb-info")
                 else:
                     ui.label(widgets.last_run_text(snap["last_run"])).classes(
@@ -204,8 +210,8 @@ def _activity_bar(session) -> None:
                     if snap["message"]:
                         ui.label(snap["message"]).classes("text-[11px] wb-muted truncate")
                 ui.space()
-                ui.button("活動記錄", on_click=open_log, color=None).props(
-                    "dense flat no-caps")
+                ui.button(i18n.t("shell.activity", lang), on_click=open_log,
+                          color=None).props("dense flat no-caps")
 
         bar()
         _build_log_dialog(session, log_dialog)
@@ -225,12 +231,14 @@ def _activity_bar(session) -> None:
 
 # ---------------------------------------------------------------- 頁首
 def _header(title: str, session, open_settings, drawer) -> None:
+    lang = session.language if session is not None else i18n.current_lang()
+
     def on_menu() -> None:
         drawer.toggle()
 
     with ui.header().classes("wb-header items-center gap-3 px-4 py-2"):
         ui.button(icon="menu", on_click=on_menu, color=None).props(
-            "dense flat round").classes("md:hidden").tooltip("選單")
+            "dense flat round").classes("md:hidden").tooltip(i18n.t("shell.menu", lang))
         ui.label("CHU-GEN").classes("text-[10px] tracking-widest wb-muted")
         ui.label(title).classes("text-base font-bold")
         ui.space()
@@ -246,7 +254,7 @@ def _header(title: str, session, open_settings, drawer) -> None:
 
             ui.timer(1.5, refresh_save)
         ui.button(icon="settings", on_click=open_settings, color=None).props(
-            "dense flat round").tooltip("設定")
+            "dense flat round").tooltip(i18n.t("shell.settings", lang))
 
 
 def _goto_save() -> None:
@@ -255,17 +263,18 @@ def _goto_save() -> None:
 
 # ---------------------------------------------------------------- 左側流程列
 def _rail(session, active: str, open_settings):
+    lang = session.language if session is not None else i18n.current_lang()
     with ui.left_drawer(fixed=True, bordered=True).props(
             ":breakpoint=768").classes("wb-rail").style("width:206px") as drawer:
         with ui.column().classes("w-full h-full gap-0 p-2"):
-            ui.label("流程").classes("wb-rail-title")
+            ui.label(i18n.t("shell.flow", lang)).classes("wb-rail-title")
             badges = status.rail_badges(session) if session is not None else {}
             for number, label, path in STAGES:
-                _step(number, label, path, active, badges.get(path, ""))
+                _step(number, i18n.t(label, lang), path, active, badges.get(path, ""))
             ui.space()
             ui.element("div").classes("wb-split my-2")
-            ui.button("設定", icon="settings", on_click=open_settings,
-                      color=None).props(
+            ui.button(i18n.t("shell.settings", lang), icon="settings",
+                      on_click=open_settings, color=None).props(
                 "dense flat no-caps align=left").classes("w-full wb-cat")
     return drawer
 
@@ -290,6 +299,15 @@ def frame(title: str, *, session=None, active: str = ""):
     再畫一次內容；其他頁照舊 `with shell.frame(...)` 即可。
     """
     ui.add_head_html(f"<style>{STYLE}</style>")
+    if session is not None:
+        lang = i18n.set_current_lang(getattr(session, "language", None))
+    else:
+        lang = i18n.set_current_lang(None)
+    lang_json = json.dumps(lang)
+    messages_json = json.dumps(i18n.js_messages(lang), ensure_ascii=False)
+    ui.add_head_html(
+        "<script>window.__chugenLang=" + lang_json
+        + ";window.__chugenI18n=" + messages_json + ";</script>")
     dark_mode = None
     style_editor = None
     dialog = None

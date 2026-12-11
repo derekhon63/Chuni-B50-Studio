@@ -13,14 +13,15 @@ from __future__ import annotations
 from nicegui import ui
 
 from core import data_utils, oauth_utils, save_ops
-from ui_nicegui import oauth, widgets
+from ui_nicegui import i18n, oauth, widgets
 
 # chip 選項放在這裡，`save.py` 反向 import 同一份（其他區服的上傳表單也用 `DATA_TYPES`），
 # 避免兩邊各維護一套而慢慢分叉。
-SERVERS = {"fish": "水魚 fish", "lxns": "落雪 lxns"}
-POOLS = {data_utils.POOL_BRIEF: "簡略成績（b30／n20）",
-         data_utils.POOL_FULL: "完整歷史（自行分組）"}
-DATA_TYPES = {"全都要": "舊曲 + 新曲", "僅舊曲": "只要 B30", "僅新曲": "只要 N20"}
+SERVERS = {"fish": "save.server.fish", "lxns": "save.server.lxns"}
+POOLS = {data_utils.POOL_BRIEF: "save.pool.brief",
+         data_utils.POOL_FULL: "save.pool.full"}
+DATA_TYPES = {"全都要": "save.data_type.all", "僅舊曲": "save.data_type.old",
+              "僅新曲": "save.data_type.new"}
 DEFAULT_LIMIT = 50
 
 
@@ -31,47 +32,53 @@ def cn_form(session, view: dict, form, name_input, id_input, on_created) -> None
     `form` 是那頁的 refreshable，`name_input`／`id_input` 是卡片上的玩家名與存檔名，
     `on_created(created)` 由 `save.py` 提供（切到新存檔＋重畫清單），本模組不碰存檔切換。
     """
+    lang = session.language
     _auth_row(session, view, form)
-    _condition_rows(view, form)
-    cap_input = ui.number("取前幾首（按 Rating 降序）", value=DEFAULT_LIMIT, min=1, max=300,
-                          precision=0).classes("w-52")
+    _condition_rows(session, view, form)
+    cap_input = ui.number(i18n.t("save.cn.cap_label", lang), value=DEFAULT_LIMIT,
+                          min=1, max=300, precision=0).classes("w-52")
     _preview_row(session, view, form)
 
     async def on_build() -> None:
         username = (name_input.value or "").strip()
         if not username:
-            ui.notify("先填玩家名稱", type="warning")
+            ui.notify(i18n.t("save.need_username", lang), type="warning")
             return
         result = await widgets.run_task(
-            session, "用候選池建立存檔", _build_from_pool, username, view["server"],
-            view["pool"], view["data_type"], bool(view["grouped"]),
+            session, i18n.t("save.cn.create_task", lang), _build_from_pool, username,
+            view["server"], view["pool"], view["data_type"], bool(view["grouped"]),
             _limit_value(cap_input), (id_input.value or "").strip() or None, session.root)
         alive = widgets.ui_alive()
         if not result["ok"]:
-            view["note"] = f"建檔失敗：{result['error']}"
+            view["note"] = i18n.t("save.create_failed", lang, error=result["error"])
             if alive:
                 form.refresh()
             return
         created = result["result"]
-        view["note"] = (f"已建立 {created['save_id']}：{created['record_count']} 首"
-                        f"（{SERVERS.get(view['server'], view['server'])}／{view['data_type']}）")
+        server = i18n.t(SERVERS.get(view["server"], ""), lang) or view["server"]
+        data_type = i18n.t(DATA_TYPES.get(view["data_type"], ""), lang) or view["data_type"]
+        view["note"] = i18n.t("save.cn.created_note", lang, save_id=created["save_id"],
+                              count=created["record_count"], server=server,
+                              data_type=data_type)
         session.log(view["note"], "ok")
         if alive:
             await on_created(created)
             form.refresh()
 
     with ui.row().classes("items-center gap-2"):
-        ui.button("用候選池建立存檔", on_click=on_build).props(
+        ui.button(i18n.t("save.cn.create_button", lang), on_click=on_build).props(
             "unelevated color=primary").classes("w-full")
-    widgets.note("建檔後會自動切換到新存檔，清單立即更新。")
+    widgets.note(i18n.t("save.auto_switch_hint", lang))
 
 
 # ---------------------------------------------------------------- 授權
 def _auth_row(session, view: dict, form) -> None:
     """水魚／落雪切換與授權狀態（憑證只在本機，本頁不讀內容）。"""
+    lang = session.language
     with ui.row().classes("gap-2 flex-wrap"):
-        for key, label in SERVERS.items():
-            widgets.chip(label, view["server"] == key, _server_picker(view, key, form))
+        for key, label_key in SERVERS.items():
+            widgets.chip(i18n.t(label_key, lang), view["server"] == key,
+                         _server_picker(view, key, form))
     logged = oauth_utils.is_fish_logged_in() if view["server"] == "fish" \
         else oauth_utils.is_lxns_logged_in()
 
@@ -81,7 +88,7 @@ def _auth_row(session, view: dict, form) -> None:
             ui.notify(error, type="negative")
             return
         ui.navigate.to(url, new_tab=True)
-        ui.notify("已開授權頁，完成後回本頁按「重新整理」", type="info")
+        ui.notify(i18n.t("save.auth_opened", lang), type="info")
 
     def on_refresh() -> None:
         form.refresh()
@@ -91,49 +98,56 @@ def _auth_row(session, view: dict, form) -> None:
             oauth_utils.clear_fish_token()
         else:
             oauth_utils.clear_lxns_token()
-        session.log(f"已清除 {view['server']} 授權憑證", "warn")
+        server = i18n.t(SERVERS.get(view["server"], ""), lang) or view["server"]
+        session.log(i18n.t("save.log_auth_cleared", lang, server=server), "warn")
         form.refresh()
 
     with ui.row().classes("w-full items-center gap-2"):
-        ui.label("授權狀態：" + ("已授權（憑證只在本機）" if logged else "未授權")).classes(
-            "text-xs " + ("wb-ok" if logged else "wb-warn"))
-        ui.button("授權" if not logged else "重新授權", on_click=on_authorize).props("dense")
-        ui.button("重新整理", on_click=on_refresh).props("dense flat")
-        ui.button("斷開連接", on_click=on_logout).props("dense flat")
+        ui.label(i18n.t("save.auth_status_ok" if logged else "save.auth_status_no",
+                        lang)).classes("text-xs " + ("wb-ok" if logged else "wb-warn"))
+        ui.button(i18n.t("save.reauthorize" if logged else "save.authorize",
+                         lang), on_click=on_authorize).props("dense")
+        ui.button(i18n.t("common.refresh", lang), on_click=on_refresh).props("dense flat")
+        ui.button(i18n.t("save.disconnect", lang), on_click=on_logout).props("dense flat")
 
 
 # ---------------------------------------------------------------- 取池條件
-def _condition_rows(view: dict, form) -> None:
+def _condition_rows(session, view: dict, form) -> None:
     """成績來源／資料類型的 chips（頂部一列，沿用本頁既有樣式）。"""
+    lang = session.language
     with ui.row().classes("gap-2 flex-wrap items-center"):
-        ui.label("成績來源").classes("text-xs wb-muted")
-        for key, label in POOLS.items():
-            widgets.chip(label, view["pool"] == key, _pool_picker(view, key, form))
+        ui.label(i18n.t("save.cn.source_label", lang)).classes("text-xs wb-muted")
+        for key, label_key in POOLS.items():
+            widgets.chip(i18n.t(label_key, lang), view["pool"] == key,
+                         _pool_picker(view, key, form))
     with ui.row().classes("gap-2 flex-wrap items-center"):
-        ui.label("資料類型").classes("text-xs wb-muted")
-        for key, label in DATA_TYPES.items():
-            widgets.chip(label, view["data_type"] == key, _type_picker(view, key, form))
-        ui.switch("分成 Best／New 兩組", value=view["grouped"],
+        ui.label(i18n.t("save.cn.data_type_label", lang)).classes("text-xs wb-muted")
+        for key, label_key in DATA_TYPES.items():
+            widgets.chip(i18n.t(label_key, lang), view["data_type"] == key,
+                         _type_picker(view, key, form))
+        ui.switch(i18n.t("save.cn.split_groups", lang), value=view["grouped"],
                   on_change=_grouped_switch(view, form))
 
 
 def _preview_row(session, view: dict, form) -> None:
     """先拉一次候選池看命中什麼，再決定要不要建檔（預覽不落盤）。"""
+    lang = session.language
+
     async def on_fetch_pool() -> None:
         raw, error = await _fetch_pool(session, view)
         if error:
-            view["note"] = f"拉取失敗：{error}"
+            view["note"] = i18n.t("save.cn.fetch_failed", lang, error=error)
             if widgets.ui_alive():
                 form.refresh()
             return
         stats = await _pool_stats(session, view, raw)
-        view["note"] = (f"候選池：{stats}" if stats
-                        else "候選池已取得，但沒有命中任何曲目")
+        view["note"] = (i18n.t("save.cn.pool_stats", lang, stats=stats) if stats
+                        else i18n.t("save.cn.pool_empty", lang))
         if widgets.ui_alive():
             form.refresh()
 
     with ui.row().classes("items-center gap-2"):
-        ui.button("拉取候選池（預覽）", on_click=on_fetch_pool).props("dense")
+        ui.button(i18n.t("save.cn.fetch_pool", lang), on_click=on_fetch_pool).props("dense")
     if view.get("note"):
         ui.label(view["note"]).classes("text-[11px] wb-muted")
 
@@ -191,8 +205,8 @@ def _build_from_pool(username, server, pool, data_type, grouped, limit, save_id,
 
 async def _fetch_pool(session, view: dict):
     result = await widgets.run_task(
-        session, "拉取查分器候選池", data_utils.fetch_cn_pool_raw,
-        view["server"], view["pool"])
+        session, i18n.t("save.cn.fetch_pool_task", session.language),
+        data_utils.fetch_cn_pool_raw, view["server"], view["pool"])
     if not result["ok"]:
         return None, result["error"]
     raw, error = result["result"]
@@ -201,9 +215,9 @@ async def _fetch_pool(session, view: dict):
 
 async def _pool_stats(session, view: dict, raw) -> str:
     result = await widgets.run_task(
-        session, "統計候選池", data_utils.build_cn_pool,
-        view["server"], view["data_type"], pool_source=view["pool"], raw=raw,
-        group_parts=bool(view["grouped"]))
+        session, i18n.t("save.cn.pool_stats_task", session.language),
+        data_utils.build_cn_pool, view["server"], view["data_type"],
+        pool_source=view["pool"], raw=raw, group_parts=bool(view["grouped"]))
     if not result["ok"]:
         return ""
     stats = (result["result"] or {}).get("stats") or {}

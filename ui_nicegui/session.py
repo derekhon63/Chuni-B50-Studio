@@ -14,7 +14,9 @@ import os
 import time
 import urllib.parse
 
+from core import settings_ops
 from core.paths import APP_ROOT, DATA_ROOT, DEFAULT_SAVE_ROOT
+from ui_nicegui import i18n
 
 # 與 HTTP 轉接層共用同一個 Session 基底（存檔 + 選取 + payload），避免兩份狀態語義分岔。
 from ui_nicegui.api_edit import EditSession
@@ -48,9 +50,10 @@ class WorkbenchSession(EditSession):
         self._log: list[dict] = []
         # 套用模板後是否重畫已生成素材：預設開啟，開關統一在 ⑤ 設定頁。
         self.regen_on_apply_theme: bool = True
-        # 全域外觀與語言偏好：auto 跟隨系統；語言目前只記錄，切換尚未實作。
-        self.theme_mode: str = "auto"
-        self.language: str = "zh-TW"
+        # 全域外觀與語言偏好：從 global_config.yaml 的 ui 區段載入；壞值回預設。
+        prefs = settings_ops.read_ui_prefs()
+        self.theme_mode: str = str(prefs.get("theme_mode") or "auto")
+        self.language: str = i18n.normalize_lang(prefs.get("language"))
 
     # ---------------------------------------------------------------- 活動記錄
     def log(self, text: str, level: str = "info") -> None:
@@ -69,7 +72,7 @@ class WorkbenchSession(EditSession):
     def save_text(self) -> str:
         if self.username and self.save_id:
             return f"{self.username}／{self.save_id}"
-        return "尚未選擇存檔"
+        return i18n.t("common.no_save", self.language)
 
     def save_dir(self) -> str:
         data_file = str((self.paths() or {}).get("data_file") or "")
