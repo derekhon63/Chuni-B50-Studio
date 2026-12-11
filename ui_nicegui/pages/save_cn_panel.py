@@ -96,7 +96,7 @@ def _auth_row(session, view: dict, form) -> None:
 
     with ui.row().classes("w-full items-center gap-2"):
         ui.label("授權狀態：" + ("已授權（憑證只在本機）" if logged else "未授權")).classes(
-            "text-xs " + ("text-emerald-300" if logged else "text-amber-300"))
+            "text-xs " + ("wb-ok" if logged else "wb-warn"))
         ui.button("授權" if not logged else "重新授權", on_click=on_authorize).props("dense")
         ui.button("重新整理", on_click=on_refresh).props("dense flat")
         ui.button("斷開連接", on_click=on_logout).props("dense flat")

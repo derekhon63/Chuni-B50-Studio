@@ -39,7 +39,7 @@ def status_bar(session, state: dict, on_jump) -> None:
                 ui.label(f"總長 {minutes:02d}:{seconds:02d}").classes(
                     "text-xs wb-muted w-24")
             else:
-                ui.label("這份存檔還沒有剪輯配置").classes("text-xs text-amber-300")
+                ui.label("這份存檔還沒有剪輯配置").classes("text-xs wb-warn")
             ui.space()
             ui.label("改動已即時保存").classes(
                 "text-[11px] wb-muted px-2 py-1 rounded bg-[#1b1f2a] border border-white/10")

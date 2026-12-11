@@ -51,12 +51,12 @@ def _library(session, panel) -> None:
     with widgets.card():
         ui.label("曲庫與資料").classes("text-sm font-bold")
         if state.get("running"):
-            ui.label("正在背景更新譜面資料…").classes("text-xs text-amber-300")
+            ui.label("正在背景更新譜面資料…").classes("text-xs wb-warn")
         else:
             ui.label(str(info.get("brief") or ("已就緒" if state.get("core_ready")
                                                else "尚未就緒"))).classes("text-xs")
         for problem in (info.get("problems") or [])[:4]:
-            ui.label(f"· {problem}").classes("text-[11px] text-amber-300")
+            ui.label(f"· {problem}").classes("text-[11px] wb-warn")
         rows = info.get("rows") or []
         if rows:
             table_rows = [dict(zip(LIBRARY_KEYS, r)) for r in rows]
@@ -123,7 +123,7 @@ def _theme(session, panel, style_editor=None) -> None:
             options = settings_ops.list_themes()
             current = str(save_state.read_theme(paths) or "")
         except (CoreError, NotReady) as exc:
-            ui.label(f"讀不到模板：{exc}").classes("text-xs text-red-300")
+            ui.label(f"讀不到模板：{exc}").classes("text-xs wb-err")
             return
         chosen = {"name": _initial_theme_name(current, options)}
         ui.label(f"目前模板：{current or '尚未套用'}").classes("text-xs wb-muted")
@@ -259,7 +259,7 @@ def _login(session, panel) -> None:
                 ("lxns", "落雪 lxns", oauth_utils.is_lxns_logged_in())):
             with ui.row().classes("w-full items-center gap-2"):
                 ui.label(f"{name}：{'已授權' if logged else '未授權'}").classes(
-                    "text-xs " + ("text-emerald-300" if logged else "text-amber-300"))
+                    "text-xs " + ("wb-ok" if logged else "wb-warn"))
 
                 def on_auth(server=server) -> None:
                     url, error = oauth.begin_auth(server)

@@ -36,10 +36,10 @@ def b30_song_form(session, state: dict, refresh) -> None:
             return
         if state.get("insert_songs_error"):
             ui.label(f"讀取未上軌曲目失敗：{state['insert_songs_error']}").classes(
-                "text-xs text-red-300")
+                "text-xs wb-err")
             return
         if not songs:
-            ui.label("目前所有曲目都已上軌").classes("text-xs text-amber-300")
+            ui.label("目前所有曲目都已上軌").classes("text-xs wb-warn")
             return
         labels = {i: panel.song_label(rec) for i, rec in enumerate(songs)}
         pick = state.get("insert_song_pick")
@@ -203,15 +203,15 @@ def _save_score_block(session, state: dict, refresh, area) -> None:
         _load_scores_once(session, state, area)
         return
     if pool.get("error"):
-        ui.label(f"讀取存檔成績失敗：{pool['error']}").classes("text-xs text-red-300")
+        ui.label(f"讀取存檔成績失敗：{pool['error']}").classes("text-xs wb-err")
         return
     records = list(pool.get("records") or [])
     if not records:
         ui.label("存檔裡找不到可用的成績 JSON；可改用 JSON 或自己填。").classes(
-            "text-xs text-amber-300")
+            "text-xs wb-warn")
         return
     ui.label(f"已自動讀取：{pool.get('label') or '存檔成績'}"
-             f"（共 {len(records)} 條）").classes("text-xs text-emerald-300")
+             f"（共 {len(records)} 條）").classes("text-xs wb-ok")
     panel.record_picker(session, state, refresh, records)
 
 
@@ -252,7 +252,7 @@ def _json_score_block(session, state: dict, refresh, area) -> None:
     if not records:
         ui.label("尚未解析任何成績。").classes("text-[11px] wb-muted")
         return
-    ui.label(f"已解析 {len(records)} 筆成績").classes("text-xs text-emerald-300")
+    ui.label(f"已解析 {len(records)} 筆成績").classes("text-xs wb-ok")
     panel.record_picker(session, state, refresh, records)
 
 
@@ -327,11 +327,11 @@ def old_card_form(session, state: dict, refresh) -> None:
             return
         if state.get("insert_cards_error"):
             ui.label(f"讀取小卡庫失敗：{state['insert_cards_error']}").classes(
-                "text-xs text-red-300")
+                "text-xs wb-err")
             return
         if not cards:
             ui.label("小卡庫是空的：只有 B50 資料過時、重建存檔時舊片段才會自動存成小卡。"
-                     ).classes("text-xs text-amber-300")
+                     ).classes("text-xs wb-warn")
             return
         ui.label(f"小卡庫共 {len(cards)} 張").classes("text-xs")
         labels = {i: _card_label(card) for i, card in enumerate(cards)}

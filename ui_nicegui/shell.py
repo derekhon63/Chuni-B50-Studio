@@ -44,7 +44,12 @@ STYLE = """
   --wb-on-sub:#525252;
   --wb-chip:#f5f5f5;
   --wb-chip-text:#333333;
-  --wb-chip-on:#1f1f1f;
+  --wb-chip-on:#e5e5e5;
+  --wb-chip-on-text:#111111;
+  --wb-ok:#15803d;
+  --wb-warn:#b45309;
+  --wb-err:#b91c1c;
+  --wb-info:#0369a1;
   --wb-todo-bg:#fafafa;
   --wb-todo-border:#cccccc;
 }
@@ -68,6 +73,11 @@ body.body--dark {
   --wb-chip:#141414;
   --wb-chip-text:#d4d4d4;
   --wb-chip-on:#2a2a2a;
+  --wb-chip-on-text:#ffffff;
+  --wb-ok:#6ee7b7;
+  --wb-warn:#fcd34d;
+  --wb-err:#fca5a5;
+  --wb-info:#7dd3fc;
   --wb-todo-bg:#141414;
   --wb-todo-border:#404040;
 }
@@ -83,9 +93,14 @@ body { background:var(--wb-bg); color:var(--wb-text); }
 .wb-card:last-child { border-bottom:none; }
 .wb-muted { color:var(--wb-muted); }
 .wb-stat { background:var(--wb-stat); border:none; border-radius:4px; min-width:96px; }
-.wb-chip { border:1px solid var(--wb-border); border-radius:999px; padding:0 10px; min-height:26px;
-           font-size:12px; color:var(--wb-chip-text); }
-.wb-chip-on { background:var(--wb-chip-on); border-color:var(--wb-border); color:#fff; }
+.wb-chip { border:1px solid var(--wb-border); border-radius:4px; padding:0 10px; min-height:26px;
+           font-size:12px; background:var(--wb-chip) !important; color:var(--wb-chip-text) !important; }
+.wb-chip-on { background:var(--wb-chip-on) !important; border-color:var(--wb-border);
+              color:var(--wb-chip-on-text) !important; font-weight:600; }
+.wb-ok { color:var(--wb-ok); }
+.wb-warn { color:var(--wb-warn); }
+.wb-err { color:var(--wb-err); }
+.wb-info { color:var(--wb-info); }
 .wb-dialog-card { background:var(--wb-header); border:1px solid var(--wb-border);
                   border-radius:4px; box-shadow:none !important; }
 .wb-step { display:flex; width:100%; text-decoration:none; color:var(--wb-step);
@@ -128,8 +143,8 @@ def _log_body(session) -> None:
         return
     with ui.column().classes("w-full gap-0"):
         for line in reversed(lines):
-            color = {"error": "text-red-300", "ok": "text-emerald-300",
-                     "warn": "text-amber-300", "run": "text-sky-300"}.get(
+            color = {"error": "wb-err", "ok": "wb-ok",
+                     "warn": "wb-warn", "run": "wb-info"}.get(
                 line["level"], "wb-muted")
             with ui.row().classes("w-full items-baseline gap-2"):
                 ui.label(line["ts"]).classes("text-[11px] wb-muted w-16")
@@ -165,10 +180,10 @@ def _activity_bar(session) -> None:
             with ui.row().classes("w-full items-center gap-3"):
                 if session.activity:
                     ui.label(f"執行中：{session.activity}").classes(
-                        "text-xs text-sky-300")
+                        "text-xs wb-info")
                 elif snap["running"]:
                     ui.label(f"{snap['kind'] or '工作'}｜{snap['done']}/{snap['total']}"
-                             ).classes("text-xs text-sky-300")
+                             ).classes("text-xs wb-info")
                 else:
                     ui.label(widgets.last_run_text(snap["last_run"])).classes(
                         "text-xs wb-muted")

@@ -48,7 +48,7 @@ def register(session) -> None:
                         force=bool(state["force"]))
                     if not loaded["ok"]:
                         ui.label(f"計畫讀取失敗：{loaded['error']}").classes(
-                            "text-xs text-red-300")
+                            "text-xs wb-err")
                         return
                     plan = loaded["result"] or {}
                     state["plan"] = plan

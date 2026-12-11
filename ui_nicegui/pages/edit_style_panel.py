@@ -35,7 +35,7 @@ def style_tab(session, state: dict) -> None:
     try:
         style = settings_ops.read_customization(save_paths)
     except (CoreError, NotReady) as exc:
-        ui.label(_error_text(exc)).classes("text-xs text-amber-300")
+        ui.label(_error_text(exc)).classes("text-xs wb-warn")
         return
     current = settings_ops.text_render_params(style, section=section)
     tag = "主片" if section == "main" else "片頭／片尾"
@@ -63,7 +63,7 @@ def _form(current: dict) -> dict:
         if not options:
             font.disable()
             ui.label("assets/fonts 下沒有可用字體（.otf／.ttf／.ttc）").classes(
-                "text-[11px] text-amber-300")
+                "text-[11px] wb-warn")
         size = ui.number("字號", value=current["size"], min=size_low, max=size_high,
                          step=1).classes("w-24")
     with ui.row().classes("w-full gap-2 items-center"):

@@ -123,7 +123,7 @@ def downloader(session, panel) -> None:
         current = settings_ops.read_settings()["settings"]
     except CoreError as exc:
         with widgets.card():
-            ui.label(f"讀不到下載器設定：{exc.message}").classes("text-xs text-red-300")
+            ui.label(f"讀不到下載器設定：{exc.message}").classes("text-xs wb-err")
         return
 
     saved = str(current.get("downloader") or "bilibili")

@@ -161,7 +161,7 @@ class StyleEditor:
             ui.label("讀取樣式狀態……").classes("text-xs wb-muted")
             return
         if self._load_error:
-            ui.label(f"讀不到樣式狀態：{self._load_error}").classes("text-xs text-red-300")
+            ui.label(f"讀不到樣式狀態：{self._load_error}").classes("text-xs wb-err")
             return
         if not self.state.get("exists"):
             self._paint_missing()

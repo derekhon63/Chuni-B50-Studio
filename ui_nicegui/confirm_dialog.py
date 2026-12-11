@@ -43,7 +43,7 @@ class ConfirmDialog:
             self._body = ui.label("").classes(
                 "text-xs whitespace-pre-line wb-muted break-words min-w-0")
             self._error = ui.label("").classes(
-                "text-xs text-red-300 whitespace-pre-line break-words min-w-0")
+                "text-xs wb-err whitespace-pre-line break-words min-w-0")
             self._error.set_visibility(False)
             with ui.row().classes("w-full justify-end gap-2"):
                 self._cancel = ui.button("取消", on_click=self._cancel_clicked).props(

@@ -87,7 +87,7 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
         @ui.refreshable
         def themes() -> None:
             if theme_error:
-                ui.label(f"讀不到模板：{theme_error}").classes("text-xs text-red-300")
+                ui.label(f"讀不到模板：{theme_error}").classes("text-xs wb-err")
                 return
             names = [str(theme["name"]) for theme in options]
             if not chosen["name"] or chosen["name"] not in names:
@@ -170,7 +170,7 @@ def _produce_card(session, state: dict, body) -> None:
             plan = status.prepare_summary(session)
             if not plan.get("ready"):
                 ui.label(f"計畫讀不到：{plan.get('note') or '—'}").classes(
-                    "text-xs text-amber-300")
+                    "text-xs wb-warn")
                 return
             widgets.stat_row([
                 ("曲目", plan["total"]),

@@ -53,7 +53,7 @@ def _body(session, dialog, refresher, refresh) -> None:
     else:
         ui.label("這份存檔還沒有剪輯配置"
                  + (f"（預計路徑：{config_path}）" if config_path else "")).classes(
-            "text-[11px] text-amber-300 whitespace-normal break-words min-w-0")
+            "text-[11px] wb-warn whitespace-normal break-words min-w-0")
 
     with ui.row().classes("gap-2 flex-wrap items-center"):
         ui.button("更新成績圖存檔路徑", on_click=_relink_picker(

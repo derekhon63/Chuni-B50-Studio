@@ -120,7 +120,7 @@ def number_input(field: dict, label: str):
 def error_label():
     """一行紅字（預設隱藏）；呼叫端只改 `.text`／`set_visibility`。"""
     label = ui.label("").classes(
-        "text-xs text-red-300 whitespace-pre-line break-words min-w-0")
+        "text-xs wb-err whitespace-pre-line break-words min-w-0")
     label.set_visibility(False)
     return label
 
@@ -183,7 +183,7 @@ def paint_color(field: dict, inputs: dict, colors: dict) -> None:
                         ).props("dense outlined").classes("flex-1")
         swatch = ui.element("div").classes("w-6 h-6 rounded shrink-0").style(
             f"background:{hex_of(channels)};{SWATCH_STYLE}")
-    error = ui.label("").classes("text-[10px] text-red-300")
+    error = ui.label("").classes("text-[10px] wb-err")
     error.set_visibility(False)
     text.on_value_change(color_handler(store, swatch, error))
     colors[key] = store

@@ -313,13 +313,13 @@ def _bg_job_view(job):
     status = str(job.get("status") or "")
     if status == "ok":
         if job.get("synced", True):
-            return ("下載完成並已寫回片段。", "text-emerald-300", True)
+            return ("下載完成並已寫回片段。", "wb-ok", True)
         return ("下載完成，但回寫剪輯配置失敗：" + (_last_log(job) or "見活動記錄"),
-                "text-amber-300", True)
+                "wb-warn", True)
     if status == "failed":
         return (f"下載失敗：{job.get('error') or '未知錯誤'}"
-                f"（日誌末條：{_last_log(job) or '—'}）", "text-red-300", True)
-    return ("背景下載中…（每 2 秒更新；完成後自動寫回片段）", "text-sky-300", False)
+                f"（日誌末條：{_last_log(job) or '—'}）", "wb-err", True)
+    return ("背景下載中…（每 2 秒更新；完成後自動寫回片段）", "wb-info", False)
 
 
 def _bg_poll(block):

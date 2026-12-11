@@ -133,7 +133,7 @@ class ScoreEditor:
                 ui.button("關閉", on_click=self._close).props("dense flat no-caps")
             self._container = ui.column().classes("w-full gap-2 min-w-0")
             self._error = ui.label("").classes(
-                "text-xs text-red-300 whitespace-pre-line break-words min-w-0")
+                "text-xs wb-err whitespace-pre-line break-words min-w-0")
             self._notice = ui.label("").classes(
                 "text-xs wb-muted whitespace-pre-line break-words min-w-0")
             self._error.set_visibility(False)
@@ -170,7 +170,7 @@ class ScoreEditor:
         self._container.clear()
         with self._container:
             ui.label(f"讀不到成績清單：{text}").classes(
-                "text-xs text-red-300 whitespace-normal break-words min-w-0")
+                "text-xs wb-err whitespace-normal break-words min-w-0")
 
     # ------------------------------------------------------------ 表單
     def _build(self) -> None:
@@ -201,7 +201,7 @@ class ScoreEditor:
                     "w-40").props("dense")
                 self._plays = ui.number(label="遊玩次數", value=0, min=0, step=1,
                                         format="%d").classes("w-32").props("dense")
-            self._rating = ui.label(NO_LEVEL_HINT).classes("text-xs text-sky-300")
+            self._rating = ui.label(NO_LEVEL_HINT).classes("text-xs wb-info")
             self._level_note = ui.label("").classes("text-[11px] wb-muted")
             with ui.row().classes("w-full justify-end gap-2"):
                 ui.button("取消", on_click=self._close).props("dense flat no-caps")

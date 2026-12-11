@@ -111,7 +111,7 @@ def register(session) -> None:
                     if not ready:
                         ui.label("谱面数据未就绪：程序启动时会在后台补齐，稍后刷新；"
                                  "联网后重开仍未就绪就是网络问题。").classes(
-                            "text-xs text-amber-300")
+                            "text-xs wb-warn")
                     ui.label("先選區服，才會出現對應的取得方式。").classes("text-xs wb-muted")
                     username_input = ui.input("玩家名稱（存檔資料夾名）").classes("w-full")
                     save_id_input = ui.input("存檔名（可留空＝用現在時間）").classes("w-full")

@@ -27,7 +27,7 @@ async def sources_block(session, state: dict, body) -> None:
                 if not widgets.ui_alive():
                     return
                 if not loaded["ok"]:
-                    ui.label(f"讀取失敗：{loaded['error']}").classes("text-xs text-red-300")
+                    ui.label(f"讀取失敗：{loaded['error']}").classes("text-xs wb-err")
                     return
                 state["rows"] = loaded["result"]["rows"]
                 state["songs"] = loaded["result"]["songs"]
@@ -60,7 +60,7 @@ def _sources_header(session, state: dict, refresher) -> None:
     with ui.row().classes("w-full items-center gap-2"):
         ui.label("③ 逐首來源確認").classes("text-sm font-bold")
         if state.get("clip_id"):
-            ui.label(f"選中 {state['clip_id']}").classes("text-[11px] text-emerald-300")
+            ui.label(f"選中 {state['clip_id']}").classes("text-[11px] wb-ok")
         ui.space()
         ui.button("重新讀取", on_click=_reload_rows(session, state, refresher)).props(
             "dense flat no-caps")
@@ -161,10 +161,10 @@ def _clip_row(state: dict, row: dict, refresher) -> None:
         ui.label(str(row.get("song_name") or "")).classes("text-sm flex-1 truncate")
         ui.label(str(row.get("level_label") or "")).classes("text-[11px] wb-muted w-20")
         ui.label("卡片 " + ("✓" if row.get("card_ok") else "缺")).classes(
-            "text-[11px] w-14 " + ("text-emerald-300" if row.get("card_ok") else "text-amber-300"))
+            "text-[11px] w-14 " + ("wb-ok" if row.get("card_ok") else "wb-warn"))
         ui.label(str(row.get("cache_status_label") or "—")).classes(
             "text-[11px] w-36 truncate " +
-            ("text-emerald-300" if row.get("cache_status") == "cached" else "wb-muted"))
+            ("wb-ok" if row.get("cache_status") == "cached" else "wb-muted"))
 
 
 async def _inspector(session, state: dict, refresher) -> None:
@@ -179,7 +179,7 @@ async def _inspector(session, state: dict, refresher) -> None:
         if image:
             ui.image(image).classes("w-full rounded")
         else:
-            ui.label("卡片底圖還沒生成").classes("text-[11px] text-amber-300")
+            ui.label("卡片底圖還沒生成").classes("text-[11px] wb-warn")
         ui.label("目前來源：" + (row.get("current_label") or "尚未配源")).classes(
             "text-[11px] wb-muted")
         if row.get("current_url"):

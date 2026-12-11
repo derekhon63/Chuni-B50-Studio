@@ -160,7 +160,7 @@ def stat_row(items) -> None:
 
 def chip(label: str, on: bool, on_click=None):
     """一整排用的篩選 chip（不用下拉；保留「顯示 N/M」的計數）。"""
-    return ui.button(label, on_click=on_click).props(
+    return ui.button(label, on_click=on_click, color=None).props(
         "dense flat no-caps").classes(
         "wb-chip" + (" wb-chip-on" if on else ""))
 

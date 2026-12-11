@@ -31,14 +31,14 @@ def library_card(session) -> None:
         ui.label("曲庫（建檔與畫成績板的依據）").classes("text-sm font-bold")
         if state.get("running"):
             ui.label("正在背景更新譜面資料（首次約 30 秒～1 分鐘）").classes(
-                "text-xs text-amber-300")
+                "text-xs wb-warn")
         elif not state.get("core_ready"):
             ui.label(f"尚未就緒：{state.get('note') or '本機無曲目資料'}").classes(
-                "text-xs text-amber-300")
+                "text-xs wb-warn")
         else:
             ui.label(str(info.get("brief") or "曲庫已就緒")).classes("text-xs")
         for problem in (info.get("problems") or [])[:3]:
-            ui.label(f"· {problem}").classes("text-[11px] text-amber-300")
+            ui.label(f"· {problem}").classes("text-[11px] wb-warn")
         with ui.row().classes("items-center gap-2"):
             ui.button("強制更新全部", on_click=on_update_all).props("dense")
             ui.button("僅更新日／國際服", on_click=on_update_jp).props("dense flat")

@@ -83,7 +83,7 @@ def params_card(session, state: dict, plan_block, result_block) -> None:
         ui.label("畫面參數（存進 global_config.yaml）").classes("text-sm font-bold")
         if not values:
             ui.label(f"讀不到目前的畫面參數：{state.get('form_error') or '內容不完整'}"
-                     ).classes("text-xs text-red-300")
+                     ).classes("text-xs wb-err")
             return
         low, high = settings_ops.RENDER_BITRATE_RANGE
         choices = {item["codec"]: item["label"] for item in form.get("choices") or []}
