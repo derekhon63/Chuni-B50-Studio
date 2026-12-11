@@ -179,12 +179,19 @@ def _theme(session, panel, style_editor=None) -> None:
             return on_pick
 
         redraw()
-        regen = ui.switch("套用後重畫已生成素材", value=False)
+
+        def on_regen_change(e) -> None:
+            """設定頁開關即唯一來源：寫回 session，/prepare 與 /settings 共用。"""
+            session.regen_on_apply_theme = bool(e.value)
+
+        ui.switch("套用後重畫已生成素材",
+                  value=bool(getattr(session, "regen_on_apply_theme", True)),
+                  on_change=on_regen_change)
 
         async def on_apply_async() -> None:
-            result = await widgets.run_task(session, "套用模板", settings_ops.apply_theme,
-                                           dict(paths), chosen["name"],
-                                           regen=bool(regen.value))
+            result = await widgets.run_task(
+                session, "套用模板", settings_ops.apply_theme, dict(paths), chosen["name"],
+                regen=bool(getattr(session, "regen_on_apply_theme", True)))
             if result["ok"] and widgets.notify_safe("模板已套用", type="positive"):
                 panel.refresh()
 

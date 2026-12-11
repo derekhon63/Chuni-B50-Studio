@@ -46,6 +46,8 @@ class WorkbenchSession(EditSession):
         self.token = str(token or "")
         self.activity = ""
         self._log: list[dict] = []
+        # 套用模板後是否重畫已生成素材：預設開啟，開關統一在 ⑤ 設定頁。
+        self.regen_on_apply_theme: bool = True
 
     # ---------------------------------------------------------------- 活動記錄
     def log(self, text: str, level: str = "info") -> None:

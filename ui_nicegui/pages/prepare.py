@@ -100,8 +100,7 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
                     name = str(theme["name"])
                     widgets.chip(name, name == chosen["name"],
                                  _theme_picker(chosen, name, themes))
-                regen = ui.switch("套用後重畫已生成素材", value=False)
-                ui.button("套用模板", on_click=_apply_theme(session, chosen, regen, themes,
+                ui.button("套用模板", on_click=_apply_theme(session, chosen, themes,
                                                          body)).props(
                     "dense unelevated color=primary")
             if chosen["name"]:
@@ -139,7 +138,7 @@ def _theme_picker(chosen: dict, name: str, refresher) -> None:
     return on_pick
 
 
-def _apply_theme(session, chosen: dict, regen_switch, refresher, body):
+def _apply_theme(session, chosen: dict, refresher, body):
     async def on_apply() -> None:
         paths = session.paths()
         if not paths or not chosen["name"]:
@@ -147,7 +146,7 @@ def _apply_theme(session, chosen: dict, regen_switch, refresher, body):
             return
         result = await widgets.run_task(
             session, "套用模板", settings_ops.apply_theme, dict(paths), chosen["name"],
-            regen=bool(regen_switch.value))
+            regen=bool(getattr(session, "regen_on_apply_theme", True)))
         if not result["ok"]:
             return
         payload = result["result"] or {}
