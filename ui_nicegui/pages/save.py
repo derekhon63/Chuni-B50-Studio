@@ -320,3 +320,10 @@ async def _parse(session, view: dict, form) -> None:
         view["note"] = f"解析到 {len(records)} 筆" if records else "沒有解析到任何成績"
     if widgets.ui_alive():
         form.refresh()
+
+
+def _type_picker(view: dict, key: str, form):
+    def on_pick() -> None:
+        view["data_type"] = key
+        form.refresh()
+    return on_pick
