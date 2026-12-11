@@ -147,7 +147,7 @@ def downloader(session, panel) -> None:
         def on_proxy_change(event) -> None:
             proxy_input.set_enabled(bool(event.value))
 
-        proxy_switch.on_change(on_proxy_change)
+        proxy_switch.on_value_change(on_proxy_change)
         widgets.note("格式可寫 127.0.0.1:7890；未勾選時代理欄位停用。")
 
     with widgets.card() as ytdlp_box:
@@ -168,7 +168,7 @@ def downloader(session, panel) -> None:
         def on_visitor_change(event) -> None:
             high_res.set_enabled(not bool(event.value))
 
-        visitor.on_change(on_visitor_change)
+        visitor.on_value_change(on_visitor_change)
         login_label = ui.label(_credential_text()).classes("text-xs")
 
         def apply_login_result(payload: dict) -> None:
