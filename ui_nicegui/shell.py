@@ -23,53 +23,53 @@ STAGES = (
     ("④", "匯出", "/export"),
 )
 
-# 色票一律走 CSS 變數：`:root` 是淺色盤，`body.body--dark` 保留原本深色票。
+# 色票一律走 CSS 變數：`:root` 是零藍偏純白盤，`body.body--dark` 是零藍偏純黑盤。
 STYLE = """
 :root {
-  --wb-bg:#f4f6f9;
-  --wb-header:#ffffff;
-  --wb-rail:#f8fafc;
-  --wb-footer:#ffffff;
-  --wb-card:#ffffff;
-  --wb-stat:#f1f5f9;
-  --wb-border:#dbe2ea;
-  --wb-border-soft:#e6ecf3;
-  --wb-text:#1e293b;
-  --wb-muted:#64748b;
-  --wb-hover:#eef2f7;
-  --wb-step:#334155;
-  --wb-step-num:#64748b;
-  --wb-on:#1d4ed8;
-  --wb-on-text:#ffffff;
-  --wb-on-sub:#dbeafe;
-  --wb-chip:#f1f5f9;
-  --wb-chip-text:#334155;
-  --wb-chip-on:#1d3a6b;
-  --wb-todo-bg:#fff8e6;
-  --wb-todo-border:#d9b96a;
+  --wb-bg:#ffffff;
+  --wb-header:#fafafa;
+  --wb-rail:#f5f5f5;
+  --wb-footer:#fafafa;
+  --wb-card:transparent;
+  --wb-stat:#f5f5f5;
+  --wb-border:#e5e5e5;
+  --wb-border-soft:#ebebeb;
+  --wb-text:#111111;
+  --wb-muted:#666666;
+  --wb-hover:#eeeeee;
+  --wb-step:#333333;
+  --wb-step-num:#737373;
+  --wb-on:#e5e5e5;
+  --wb-on-text:#111111;
+  --wb-on-sub:#525252;
+  --wb-chip:#f5f5f5;
+  --wb-chip-text:#333333;
+  --wb-chip-on:#1f1f1f;
+  --wb-todo-bg:#fafafa;
+  --wb-todo-border:#cccccc;
 }
 body.body--dark {
-  --wb-bg:#0f1218;
-  --wb-header:#12151c;
-  --wb-rail:#0d1016;
-  --wb-footer:#12151c;
-  --wb-card:#1a1f27;
-  --wb-stat:#151a21;
-  --wb-border:#2a3342;
-  --wb-border-soft:#232b37;
-  --wb-text:#e2e8f0;
-  --wb-muted:#93a1b5;
-  --wb-hover:#1e2632;
-  --wb-step:#c7d2e0;
-  --wb-step-num:#8fa0b8;
-  --wb-on:#1d4ed8;
+  --wb-bg:#000000;
+  --wb-header:#0a0a0a;
+  --wb-rail:#0a0a0a;
+  --wb-footer:#0a0a0a;
+  --wb-card:transparent;
+  --wb-stat:#141414;
+  --wb-border:#262626;
+  --wb-border-soft:#1f1f1f;
+  --wb-text:#ffffff;
+  --wb-muted:#a3a3a3;
+  --wb-hover:#1a1a1a;
+  --wb-step:#d4d4d4;
+  --wb-step-num:#8c8c8c;
+  --wb-on:#262626;
   --wb-on-text:#ffffff;
-  --wb-on-sub:#dbeafe;
-  --wb-chip:#151a21;
-  --wb-chip-text:#c7d2e0;
-  --wb-chip-on:#1d3a6b;
-  --wb-todo-bg:#211d16;
-  --wb-todo-border:#5a4a2a;
+  --wb-on-sub:#d4d4d4;
+  --wb-chip:#141414;
+  --wb-chip-text:#d4d4d4;
+  --wb-chip-on:#2a2a2a;
+  --wb-todo-bg:#141414;
+  --wb-todo-border:#404040;
 }
 .nicegui-content { padding:0; min-width:0; }
 .q-btn, .q-tab, .q-item { text-transform:none; }
@@ -78,12 +78,16 @@ body { background:var(--wb-bg); color:var(--wb-text); }
 .wb-header { background:var(--wb-header); border-bottom:1px solid var(--wb-border-soft); }
 .wb-rail { background:var(--wb-rail); border-right:1px solid var(--wb-border-soft); }
 .wb-footer { background:var(--wb-footer); border-top:1px solid var(--wb-border-soft); }
-.wb-card { background:var(--wb-card); border:1px solid var(--wb-border); border-radius:10px; min-width:0; }
+.wb-card { background:transparent; border:none; border-bottom:1px solid var(--wb-border-soft);
+           border-radius:0; box-shadow:none !important; min-width:0; }
+.wb-card:last-child { border-bottom:none; }
 .wb-muted { color:var(--wb-muted); }
-.wb-stat { background:var(--wb-stat); border:1px solid var(--wb-border); border-radius:8px; min-width:96px; }
+.wb-stat { background:var(--wb-stat); border:none; border-radius:4px; min-width:96px; }
 .wb-chip { border:1px solid var(--wb-border); border-radius:999px; padding:0 10px; min-height:26px;
            font-size:12px; color:var(--wb-chip-text); }
-.wb-chip-on { background:var(--wb-chip-on); border-color:#2f6fbf; color:#fff; }
+.wb-chip-on { background:var(--wb-chip-on); border-color:var(--wb-border); color:#fff; }
+.wb-dialog-card { background:var(--wb-header); border:1px solid var(--wb-border);
+                  border-radius:4px; box-shadow:none !important; }
 .wb-step { display:flex; width:100%; text-decoration:none; color:var(--wb-step);
            padding:7px 10px; border-radius:8px; margin-bottom:2px; }
 .wb-step:hover { background:var(--wb-hover); }

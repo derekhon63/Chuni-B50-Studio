@@ -136,8 +136,9 @@ def build_settings_body(session, style_editor, dark_mode, initial_section: str =
 def create_settings_dialog(session, style_editor, dark_mode):
     """建唯一一份設定彈窗：寬 92vw／上限 960px、高 82vh，頂列標題＋關閉鈕。"""
     dialog = ui.dialog()
-    with dialog, ui.card().classes(
-            "w-[92vw] max-w-[960px] h-[82vh] p-0 gap-0 flex flex-col overflow-hidden"):
+    with dialog, ui.card().props("flat").classes(
+            "wb-dialog-card w-[92vw] max-w-[960px] h-[82vh] p-0 gap-0 "
+            "flex flex-col overflow-hidden"):
         with ui.row().classes("w-full items-center gap-2 px-4 py-2 wb-dialog-head"):
             ui.label("設定").classes("text-base font-bold")
             ui.space()

@@ -356,32 +356,32 @@
 }
 
 /* ================================================================
-   深色盤：對齊工作台色票（頁底 #0f1218／卡片 #1a1f27／邊框 #2a3342／
-   文字 #e2e8f0／次要 #93a1b5）。只覆寫顏色，尺寸與排版沿用上面的規則；
+   深色盤：零藍偏純黑（頁底 #000000／卡片 #0a0a0a／邊框 #262626／
+   文字 #ffffff／次要 #a3a3a3）。只覆寫顏色，尺寸與排版沿用上面的規則；
    淺色規則保留在最前面，切回淺色即恢復。
    ================================================================ */
 body.body--dark #nle-shell {
-  background: #1a1f27;
-  color: #e2e8f0;
-  border-color: #2a3342;
+  background: #0a0a0a;
+  color: #ffffff;
+  border-color: #262626;
 }
 
 body.body--dark #nle-shell .nle-toolbar {
-  background: #151a21;
-  border-bottom-color: #2a3342;
+  background: #0a0a0a;
+  border-bottom-color: #262626;
 }
 
 body.body--dark #nle-shell .nle-sep {
-  background: #2a3342;
+  background: #262626;
 }
 
 body.body--dark #nle-shell .nle-btn {
-  color: #c7d2e0;
+  color: #ffffff;
 }
 
 body.body--dark #nle-shell .nle-btn:hover {
-  background: #1e2632;
-  color: #e2e8f0;
+  background: #141414;
+  color: #ffffff;
 }
 
 body.body--dark #nle-shell .nle-btn-danger:hover {
@@ -390,62 +390,62 @@ body.body--dark #nle-shell .nle-btn-danger:hover {
 }
 
 body.body--dark #nle-shell .nle-zoom-label {
-  color: #93a1b5;
+  color: #a3a3a3;
 }
 
 body.body--dark #nle-shell .nle-zoom-label input {
-  accent-color: #60a5fa;
+  accent-color: #a3a3a3;
 }
 
 body.body--dark #nle-shell .nle-tc {
-  color: #bfdbfe;
-  background: #1d3a6b;
-  border-color: #2f6fbf;
+  color: #ffffff;
+  background: #141414;
+  border-color: #262626;
 }
 
 body.body--dark #nle-shell .nle-sel-pill {
-  color: #c7d2e0;
-  background: #151a21;
+  color: #a3a3a3;
+  background: #141414;
 }
 
 body.body--dark #nle-shell .nle-viewport {
-  background: #0f1218;
-  scrollbar-color: #3a4556 #151a21;
+  background: #000000;
+  scrollbar-color: #262626 #141414;
 }
 
 body.body--dark #nle-shell .nle-row {
-  border-bottom-color: #2a3342;
+  border-bottom-color: #262626;
 }
 
 body.body--dark #nle-shell .nle-hdr {
-  background: #1a1f27;
-  border-right-color: #2a3342;
-  color: #c7d2e0;
+  background: #0a0a0a;
+  border-right-color: #262626;
+  color: #ffffff;
 }
 
 body.body--dark #nle-shell .nle-hdr small {
-  color: #93a1b5;
+  color: #a3a3a3;
 }
 
 body.body--dark #nle-shell .nle-ruler-lane {
-  background: #151a21;
+  background: #141414;
 }
 
 body.body--dark #nle-shell .nle-tick {
-  background: #3a4556;
+  background: #262626;
 }
 
 body.body--dark #nle-shell .nle-tick.major {
-  background: #93a1b5;
+  background: #a3a3a3;
 }
 
 body.body--dark #nle-shell .nle-tick-lbl {
-  color: #93a1b5;
+  color: #a3a3a3;
 }
 
 body.body--dark #nle-shell .nle-playhead {
   background: #fb7185;
-  box-shadow: 0 0 6px rgba(251, 113, 133, 0.45);
+  box-shadow: none;
 }
 
 body.body--dark #nle-shell .nle-playhead::before {
@@ -453,112 +453,112 @@ body.body--dark #nle-shell .nle-playhead::before {
 }
 
 body.body--dark #nle-shell .nle-v2-block.has-txt {
-  background: #123b2f;
-  border-color: #2f7a5d;
-  color: #6ee7b7;
+  background: #141414;
+  border-color: #a3a3a3;
+  color: #ffffff;
 }
 
 body.body--dark #nle-shell .nle-v2-block.empty-txt {
-  background: #151a21;
-  border-color: #3a4556;
-  color: #93a1b5;
+  background: #0a0a0a;
+  border-color: #262626;
+  color: #a3a3a3;
 }
 
 body.body--dark #nle-shell .nle-v2-block.selected {
-  border-color: #60a5fa;
-  box-shadow: 0 0 0 1px #60a5fa;
+  border-color: #ffffff;
+  box-shadow: none;
 }
 
 body.body--dark #nle-shell .nle-v2-sub.has-txt {
-  background: #123b2f;
-  border-color: #34d399;
-  color: #a7f3d0;
+  background: #141414;
+  border-color: #a3a3a3;
+  color: #ffffff;
 }
 
 body.body--dark #nle-shell .nle-v2-sub.empty-txt {
-  background: #151a21;
-  border-color: #3a4556;
-  color: #93a1b5;
+  background: #0a0a0a;
+  border-color: #262626;
+  color: #a3a3a3;
 }
 
 body.body--dark #nle-shell .nle-v2-sub.selected {
-  border-color: #60a5fa;
-  box-shadow: 0 0 0 1px #60a5fa;
+  border-color: #ffffff;
+  box-shadow: none;
 }
 
 body.body--dark #nle-shell .nle-v1-block {
-  border-color: #3a4556;
+  border-color: #262626;
 }
 
 body.body--dark #nle-shell .nle-v1-block.sec-intro {
-  background: linear-gradient(135deg, #1e2a4a, #243358);
-  border-color: #6366f1;
+  background: #141414;
+  border-color: #262626;
 }
 
 body.body--dark #nle-shell .nle-v1-block.sec-ending {
-  background: linear-gradient(135deg, #3a2f1a, #4a3a1e);
-  border-color: #d97706;
+  background: #141414;
+  border-color: #a3a3a3;
 }
 
 body.body--dark #nle-shell .nle-v1-block.sec-trans {
-  background: linear-gradient(135deg, #123b3b, #164e4a);
-  border-color: #14b8a6;
+  background: #141414;
+  border-color: #262626;
 }
 
 body.body--dark #nle-shell .nle-v1-block.sec-main {
-  background: #151a21;
+  background: #0a0a0a;
 }
 
 body.body--dark #nle-shell .nle-v1-block.selected {
-  border-color: #60a5fa;
-  box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.35), 0 3px 10px rgba(0, 0, 0, 0.35);
+  border-color: #ffffff;
+  box-shadow: none;
 }
 
 body.body--dark #nle-shell .nle-v1-top,
 body.body--dark #nle-shell .nle-v1-bot {
-  color: #93a1b5;
+  color: #a3a3a3;
 }
 
 body.body--dark #nle-shell .nle-v1-title {
-  color: #e2e8f0;
+  color: #ffffff;
 }
 
 body.body--dark #nle-shell .nle-dur-tag {
-  background: #1d3a6b;
-  color: #bfdbfe;
-  border-color: #2f6fbf;
+  background: #141414;
+  color: #ffffff;
+  border-color: #262626;
 }
 
 body.body--dark #nle-shell .trim-handle {
-  background: linear-gradient(90deg, transparent, rgba(148, 163, 184, 0.18));
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18));
 }
 
 body.body--dark #nle-shell .trim-handle:hover,
 body.body--dark #nle-shell .trim-handle.active {
-  background: rgba(96, 165, 250, 0.45);
+  background: rgba(255, 255, 255, 0.35);
 }
 
 body.body--dark #nle-shell .nle-a1-block {
-  background: #123b3b;
-  border-color: #2dd4bf;
-  color: #99f6e4;
+  background: #141414;
+  border-color: #a3a3a3;
+  color: #ffffff;
 }
 
 body.body--dark #nle-shell .nle-a1-block.muted-audio {
-  background: repeating-linear-gradient(-45deg, #1e2632, #1e2632 5px, #161b23 5px, #161b23 10px);
-  border-color: #2a3342;
-  color: #93a1b5;
+  background: repeating-linear-gradient(-45deg, #141414, #141414 5px, #0a0a0a 5px, #0a0a0a 10px);
+  border-color: #262626;
+  color: #a3a3a3;
 }
 
 body.body--dark #nle-shell .nle-a1-block.selected {
-  border-color: #60a5fa;
+  border-color: #ffffff;
 }
 
 body.body--dark #nle-shell .nle-wave {
   background-image: repeating-linear-gradient(
     90deg,
-    rgba(45, 212, 191, 0.55) 0px,
-    rgba(45, 212, 191, 0.55) 2px,
+    rgba(163, 163, 163, 0.55) 0px,
+    rgba(163, 163, 163, 0.55) 2px,
     transparent 2px,
     transparent 5px
   );

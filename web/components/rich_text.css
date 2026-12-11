@@ -257,65 +257,65 @@
 
 /* ================================================================
    深色主題（只在檔尾追加；前面的規則一字不動）
-   對齊 ui_nicegui/shell.py 的色票：頁底 #0f1218、卡片 #1a1f27、
-   邊框 #2a3342、文字 #e2e8f0、次要文字 #93a1b5。
+   對齊 ui_nicegui/shell.py 的零藍偏色票：頁底 #000000、卡片 #0a0a0a、
+   邊框 #262626、文字 #ffffff、次要文字 #a3a3a3。
    前面寫死白色／淺灰的地方逐條用「同等或更高特異度 + 排在後面」蓋掉。
    ================================================================ */
 body.body--dark .rte-shell {
-  --rte-border: #2a3342;
-  --rte-soft: #1a1f27;
-  --rte-text: #e2e8f0;
-  --rte-muted: #93a1b5;
+  --rte-border: #262626;
+  --rte-soft: #141414;
+  --rte-text: #ffffff;
+  --rte-muted: #a3a3a3;
   color: var(--rte-text);
 }
-body.body--dark .rte-shell .rte-help { border-color: #3a4556; }
+body.body--dark .rte-shell .rte-help { border-color: #262626; }
 body.body--dark .rte-shell .rte-bar { background: var(--rte-soft); border-color: var(--rte-border); flex-wrap: wrap; }
 body.body--dark .rte-shell .rte-btn { color: var(--rte-text); }
-body.body--dark .rte-shell .rte-btn:hover { background: rgba(148, 163, 184, 0.16); }
+body.body--dark .rte-shell .rte-btn:hover { background: rgba(255, 255, 255, 0.10); }
 body.body--dark .rte-shell .rte-btn.on {
-  background: rgba(96, 165, 250, 0.18);
-  border-color: rgba(96, 165, 250, 0.5);
-  color: #bfdbfe;
+  background: #262626;
+  border-color: #a3a3a3;
+  color: #ffffff;
 }
 body.body--dark .rte-shell .rte-sep { background: var(--rte-border); }
 body.body--dark .rte-shell .rte-style-select { color: var(--rte-text); }
-body.body--dark .rte-shell .rte-style-select:hover { background: rgba(148, 163, 184, 0.16); }
-body.body--dark .rte-shell .rte-style-select option { background: #1a1f27; color: #e2e8f0; }
+body.body--dark .rte-shell .rte-style-select:hover { background: rgba(255, 255, 255, 0.10); }
+body.body--dark .rte-shell .rte-style-select option { background: #141414; color: #ffffff; }
 body.body--dark .rte-shell .rte-menu {
-  background: #1a1f27;
+  background: #141414;
   border-color: var(--rte-border);
   color: var(--rte-text);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.45);
+  box-shadow: none;
 }
 body.body--dark .rte-shell .rte-menu-title { color: var(--rte-muted); }
 body.body--dark .rte-shell .rte-menu-btn {
-  background: #1a1f27;
+  background: #141414;
   color: var(--rte-text);
   border-color: var(--rte-border);
 }
-body.body--dark .rte-shell .rte-swatch { border-color: rgba(226, 232, 240, 0.35); }
+body.body--dark .rte-shell .rte-swatch { border-color: rgba(255, 255, 255, 0.35); }
 body.body--dark .rte-shell .rte-swatch-empty { color: var(--rte-muted); }
 body.body--dark .rte-shell .rte-field { color: var(--rte-text); }
-body.body--dark .rte-shell .rte-field input[type="range"] { accent-color: #3b82f6; }
-body.body--dark .rte-shell .rte-colorwrap:hover { background: rgba(148, 163, 184, 0.16); }
+body.body--dark .rte-shell .rte-field input[type="range"] { accent-color: #a3a3a3; }
+body.body--dark .rte-shell .rte-colorwrap:hover { background: rgba(255, 255, 255, 0.10); }
 body.body--dark .rte-shell .rte-colorwrap span { color: var(--rte-text); }
 body.body--dark .rte-shell .rte-size-row .rte-btn {
-  background: #1a1f27;
+  background: #141414;
   border-color: var(--rte-border);
   color: var(--rte-text);
 }
 body.body--dark .rte-shell .rte-edit-wrap {
-  background: #0f1218;
+  background: #000000;
   border-color: var(--rte-border);
 }
 body.body--dark .rte-shell .rte-edit-wrap:focus-within {
-  border-color: #3b82f6;
-  box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.35);
+  border-color: #a3a3a3;
+  box-shadow: none;
 }
-body.body--dark .rte-shell .rte-ph { color: #8b9ab0; }
-body.body--dark .rte-shell .rte-editor { color: var(--rte-text); caret-color: #e2e8f0; }
-body.body--dark .rte-shell .rte-editor .rte-line[data-type="quote"] { color: #b6c2d2; }
-body.body--dark .rte-shell .rte-editor .rte-line[data-type="quote"]::before { background: #64748b; }
-body.body--dark .rte-shell .rte-editor .rte-code { background: #0b1220; color: #ffe8a3; }
+body.body--dark .rte-shell .rte-ph { color: #a3a3a3; }
+body.body--dark .rte-shell .rte-editor { color: var(--rte-text); caret-color: #ffffff; }
+body.body--dark .rte-shell .rte-editor .rte-line[data-type="quote"] { color: #a3a3a3; }
+body.body--dark .rte-shell .rte-editor .rte-line[data-type="quote"]::before { background: #a3a3a3; }
+body.body--dark .rte-shell .rte-editor .rte-code { background: #141414; color: #ffe8a3; }
 /* 存檔狀態列（#rte-status）的失敗態；成功／進行中沿用外層的 wb-muted。 */
 .rte-status-bad { color: #f87171 !important; }
