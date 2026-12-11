@@ -20,19 +20,19 @@
   const TEMPLATE_HTML = `<div class="nle-shell" id="nle-shell">
   <div class="nle-toolbar">
     <div class="nle-tb-group">
-      <button type="button" class="nle-btn" data-act="add_intro" title="在尾端新增片头页">|◀ +片头</button>
-      <button type="button" class="nle-btn" data-act="add_ending" title="在尾端新增片尾页">▶| +片尾</button>
+      <button type="button" class="nle-btn" data-act="add_intro" title="在尾端新增片頭頁">+片頭</button>
+      <button type="button" class="nle-btn" data-act="add_ending" title="在尾端新增片尾頁">+片尾</button>
       <span class="nle-sep"></span>
-      <button type="button" class="nle-btn" data-act="move_left" title="将选中片段左移一位">◀ 前移</button>
-      <button type="button" class="nle-btn" data-act="move_right" title="将选中片段右移一位">▶ 后移</button>
-      <button type="button" class="nle-btn" data-act="split_clip" title="剃刀工具：将当前片段的视频与评论一起剪开成两段（可先点时间标尺指定切点，默认从中点剪开）">✂︎ 剪开片段</button>
-      <button type="button" class="nle-btn" data-act="sort_countdown" title="一键按 N20 → N1 → B30 → B1 倒序重排曲目">↕ N20→B1</button>
-      <button type="button" class="nle-btn nle-btn-danger" data-act="delete" title="从时间轴移除选中片段">✕ 移除</button>
+      <button type="button" class="nle-btn" data-act="move_left" title="將選中片段左移一位">◀</button>
+      <button type="button" class="nle-btn" data-act="move_right" title="將選中片段右移一位">▶</button>
+      <button type="button" class="nle-btn" data-act="split_clip" title="剃刀工具：將當前片段的影片與評論一起剪開成兩段（可先點時間標尺指定切點，預設從中點剪開）">✂ 剪開</button>
+      <button type="button" class="nle-btn" data-act="sort_countdown" title="一鍵按 N20 → N1 → B30 → B1 倒序重排曲目">↕ 倒序</button>
+      <button type="button" class="nle-btn nle-btn-danger" data-act="delete" title="從時間軸移除選中片段">✕ 移除</button>
     </div>
     <div class="nle-tb-group">
-      <label class="nle-zoom-label">⇔ 缩放 <input type="range" id="nle-zoom" min="4" max="32" value="16" /></label>
+      <label class="nle-zoom-label">⇔ 縮放 <input type="range" id="nle-zoom" min="4" max="32" value="16" /></label>
       <span class="nle-tc" id="nle-tc">00:00 / 00:00</span>
-      <span class="nle-sel-pill" id="nle-sel-pill">未选择</span>
+      <span class="nle-sel-pill" id="nle-sel-pill">未選擇</span>
     </div>
   </div>
   <div class="nle-viewport" id="nle-viewport">
@@ -60,7 +60,7 @@
   }
 
   function notify(message) {
-    const text = String(message || '时间轴操作失败');
+    const text = String(message || '時間軸操作失敗');
     if (typeof window.__chugenToast === 'function') {
       window.__chugenToast(text);
     } else {
@@ -233,19 +233,19 @@
     stage.innerHTML = `
       <div class="nle-playhead" id="nle-playhead" style="left:${playheadX}px"></div>
       <div class="nle-row">
-        <div class="nle-hdr">↔ 时间轴<small>${fmtTime(totalSec)}</small></div>
+        <div class="nle-hdr">↔ 時間軸<small>${fmtTime(totalSec)}</small></div>
         <div class="nle-lane nle-ruler-lane" id="nle-ruler" style="width:${contentWidth}px">${ticksHtml}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">▭ 评论<small>V2 文字</small></div>
+        <div class="nle-hdr">▭ 評論<small>V2 文字</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${v2Html}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">▣ 画面<small>V1 轨道</small></div>
+        <div class="nle-hdr">▣ 畫面<small>V1 軌道</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${v1Html}</div>
       </div>
       <div class="nle-row">
-        <div class="nle-hdr">♪ 音讯<small>A1 轨</small></div>
+        <div class="nle-hdr">♪ 音訊<small>A1 軌</small></div>
         <div class="nle-lane" style="width:${contentWidth}px">${a1Html}</div>
       </div>
     `;
@@ -473,12 +473,12 @@
 
   function mount(el, payloadJson) {
     if (!el || el.nodeType !== 1) {
-      notify('时间轴容器不存在');
+      notify('時間軸容器不存在');
       return false;
     }
     const data = toPayload(payloadJson);
     if (!data) {
-      notify('时间轴数据无效');
+      notify('時間軸資料無效');
       return false;
     }
     // 舊主體註冊在 window 上的播放頭監聽要先拆，否則每次重掛都會多一個。
@@ -501,8 +501,8 @@
 
   function emit(action) {
     if (!action || typeof action !== 'object') {
-      notify('事件格式错误');
-      return Promise.resolve({ ok: false, message: '事件格式错误' });
+      notify('事件格式錯誤');
+      return Promise.resolve({ ok: false, message: '事件格式錯誤' });
     }
     const seq = ++requestSeq;
     return fetch('/api/edit/event', {
@@ -514,7 +514,7 @@
         // 連點時只認最後一次請求；舊回應整包丟掉，不重掛也不回滾。
         if (seq !== requestSeq) return { ok: false, message: 'stale', stale: true };
         if (!res.ok || !body || body.ok !== true) {
-          const msg = (body && (body.message || body.detail)) || ('时间轴操作失败（HTTP ' + res.status + '）');
+          const msg = (body && (body.message || body.detail)) || ('時間軸操作失敗（HTTP ' + res.status + '）');
           notify(msg);
           // 失敗就把畫面掛回上一個可用的 payload，不要卡在錯的狀態。
           const previous = active && active.data;
@@ -526,7 +526,7 @@
       });
     }).catch((err) => {
       if (seq === requestSeq) {
-        notify('时间轴请求失败：' + ((err && err.message) || err));
+        notify('時間軸請求失敗：' + ((err && err.message) || err));
         const previous = active && active.data;
         if (previous) update(previous);
       }

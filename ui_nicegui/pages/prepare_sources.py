@@ -11,6 +11,15 @@ from core import card_jobs, clip_edit_ops, save_state, settings_ops
 from ui_nicegui import status, widgets
 
 FILTERS = ("全部", "缺卡片", "缺影片", "無來源", "已就緒")
+# 清單欄位窄，狀態只留短標籤（完整說明仍在 core 的 cache_status_label，必要時再展開）。
+CACHE_LABELS = {
+    "cached": "已快取（一致）",
+    "stale": "舊快取",
+    "missing": "尚未下載",
+    "local_ok": "本機檔就緒",
+    "local_missing": "本機檔缺",
+    "none": "未指定來源",
+}
 
 
 
@@ -41,7 +50,8 @@ async def sources_block(session, state: dict, body) -> None:
                     "dense outlined clearable").classes("w-56")
                 search.on_value_change(_query_changed(state, search, sources))
                 ui.label(f"顯示 {len(rows)}／{total}").classes("text-xs wb-muted")
-                ui.button("重設", on_click=_reset(state, sources)).props("dense flat")
+                ui.button("重設", on_click=_reset(state, sources),
+                          color=None).props("dense flat")
             with ui.row().classes("w-full gap-3 items-start"):
                 with ui.column().classes("flex-1 gap-0 max-h-[420px] overflow-auto"):
                     if not rows:
@@ -62,8 +72,8 @@ def _sources_header(session, state: dict, refresher) -> None:
         if state.get("clip_id"):
             ui.label(f"選中 {state['clip_id']}").classes("text-[11px] wb-ok")
         ui.space()
-        ui.button("重新讀取", on_click=_reload_rows(session, state, refresher)).props(
-            "dense flat no-caps")
+        ui.button("重新讀取", on_click=_reload_rows(session, state, refresher),
+                  color=None).props("dense flat no-caps")
 
 
 def _load_rows(paths: dict) -> dict:
@@ -162,15 +172,21 @@ def _clip_row(state: dict, row: dict, refresher) -> None:
         ui.label(str(row.get("level_label") or "")).classes("text-[11px] wb-muted w-20")
         ui.label("卡片 " + ("✓" if row.get("card_ok") else "缺")).classes(
             "text-[11px] w-14 " + ("wb-ok" if row.get("card_ok") else "wb-warn"))
-        ui.label(str(row.get("cache_status_label") or "—")).classes(
+        ui.label(_cache_text(row)).classes(
             "text-[11px] w-36 truncate " +
             ("wb-ok" if row.get("cache_status") == "cached" else "wb-muted"))
+
+
+def _cache_text(row: dict) -> str:
+    """快取狀態 → 短標籤；未知狀態沿用 core 給的標籤（不吞訊息）。"""
+    status = str(row.get("cache_status") or "")
+    return CACHE_LABELS.get(status, str(row.get("cache_status_label") or "—"))
 
 
 async def _inspector(session, state: dict, refresher) -> None:
     row = next((r for r in state["rows"] if r["clip_id"] == state["clip_id"]), None)
     if row is None:
-        ui.label("← 點左邊任一首看它的來源").classes("text-xs wb-muted")
+        ui.label("點擊任一首查看來源").classes("text-xs wb-muted")
         return
     with widgets.card(padding="px-3 py-2"):
         ui.label(f"{row.get('song_name') or ''}（{row.get('level_label') or ''}）").classes(

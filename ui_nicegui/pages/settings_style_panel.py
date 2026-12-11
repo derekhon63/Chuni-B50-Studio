@@ -180,8 +180,20 @@ class StyleEditor:
         theme = str(self.state.get("theme_name") or "未命名")
         ui.label(f"目前模板：{theme}（唯讀；要改請先轉為可編輯）").classes("text-xs wb-muted")
         widgets.note("轉為可編輯會把模板複製成 custom_ 樣式檔，之後的改動只影響這份存檔。")
+        with ui.row().classes("gap-2 flex-wrap items-center"):
+            ui.button("轉為可編輯", on_click=self._on_enable).props(
+                "dense unelevated color=primary")
+            ui.button("刷新預覽圖", on_click=self._on_preview).props("dense flat")
         rows = list(self.state.get("fields") or ())
-        fields_mod.paint_readonly(rows, self._on_enable, self._on_preview)
+        with ui.expansion("查看目前模板座標明細", value=False).classes("w-full"):
+            if not rows:
+                widgets.note("這份模板沒有可展示的座標欄位。")
+            else:
+                with ui.grid(columns=2).classes("w-full gap-x-3 gap-y-1"):
+                    for field in rows:
+                        ui.label(
+                            f"{field.get('label')}：{fields_mod.value_text(field)}"
+                        ).classes("text-[11px]")
         self._error_label = fields_mod.error_label()
         self._paint_preview()
 

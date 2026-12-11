@@ -83,9 +83,11 @@ body.body--dark {
 }
 .nicegui-content { padding:0; min-width:0; }
 .q-btn, .q-tab, .q-item { text-transform:none; }
+.q-tab-panels { background:transparent !important; }
 body { background:var(--wb-bg); color:var(--wb-text); }
 .wb-main { width:100%; max-width:100%; margin:0; padding:14px 18px 58px 18px; min-width:0; }
-.wb-header { background:var(--wb-header); border-bottom:1px solid var(--wb-border-soft); }
+.wb-header { background:var(--wb-header); border-bottom:1px solid var(--wb-border-soft);
+             color:var(--wb-text) !important; }
 .wb-rail { background:var(--wb-rail); border-right:1px solid var(--wb-border-soft); }
 .wb-footer { background:var(--wb-footer); border-top:1px solid var(--wb-border-soft); }
 .wb-card { background:transparent; border:none; border-bottom:1px solid var(--wb-border-soft);
@@ -115,6 +117,13 @@ body { background:var(--wb-bg); color:var(--wb-text); }
 .wb-row-on { background:var(--wb-hover); border-radius:6px; }
 .wb-todo { background:var(--wb-todo-bg); border:1px dashed var(--wb-todo-border); border-radius:6px; }
 .wb-split { height:1px; background:var(--wb-border-soft); width:100%; }
+/* ① 存檔：窄屏上下單欄、≥900px 左右兩欄；子項 min-width:0 讓長字換行而不是撐寬截斷。 */
+.wb-save-grid { display:grid; width:100%; gap:12px; align-items:start;
+                grid-template-columns:minmax(0, 1fr); }
+.wb-save-grid > * { min-width:0; }
+@media (min-width: 900px) {
+  .wb-save-grid { grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); }
+}
 .wb-cat { color:var(--wb-text) !important; justify-content:flex-start; }
 .wb-cat-on { background:var(--wb-on) !important; color:var(--wb-on-text) !important; }
 .wb-cat-rail { border-right:1px solid var(--wb-border-soft); }
@@ -169,7 +178,8 @@ def _activity_bar(session) -> None:
             with ui.row().classes("w-full items-center"):
                 ui.label("活動記錄").classes("text-sm font-bold")
                 ui.space()
-                ui.button("清空", on_click=clear_log).props("dense flat no-caps")
+                ui.button("清空", on_click=clear_log, color=None).props(
+                    "dense flat no-caps")
             _log_body(sess)
 
     with ui.footer().classes("wb-footer w-full px-4 py-1"):
@@ -194,7 +204,8 @@ def _activity_bar(session) -> None:
                     if snap["message"]:
                         ui.label(snap["message"]).classes("text-[11px] wb-muted truncate")
                 ui.space()
-                ui.button("活動記錄", on_click=open_log).props("dense flat no-caps")
+                ui.button("活動記錄", on_click=open_log, color=None).props(
+                    "dense flat no-caps")
 
         bar()
         _build_log_dialog(session, log_dialog)
@@ -213,13 +224,19 @@ def _activity_bar(session) -> None:
 
 
 # ---------------------------------------------------------------- 頁首
-def _header(title: str, session, open_settings) -> None:
+def _header(title: str, session, open_settings, drawer) -> None:
+    def on_menu() -> None:
+        drawer.toggle()
+
     with ui.header().classes("wb-header items-center gap-3 px-4 py-2"):
+        ui.button(icon="menu", on_click=on_menu, color=None).props(
+            "dense flat round").classes("md:hidden").tooltip("選單")
         ui.label("CHU-GEN").classes("text-[10px] tracking-widest wb-muted")
         ui.label(title).classes("text-base font-bold")
         ui.space()
         if session is not None:
-            save_button = ui.button(session.save_text(), on_click=_goto_save).props(
+            save_button = ui.button(session.save_text(), on_click=_goto_save,
+                                    color=None).props(
                 "dense flat no-caps").classes("text-xs wb-muted")
 
             def refresh_save() -> None:
@@ -228,7 +245,7 @@ def _header(title: str, session, open_settings) -> None:
                     save_button.set_text(text)
 
             ui.timer(1.5, refresh_save)
-        ui.button(icon="settings", on_click=open_settings).props(
+        ui.button(icon="settings", on_click=open_settings, color=None).props(
             "dense flat round").tooltip("設定")
 
 
@@ -237,9 +254,9 @@ def _goto_save() -> None:
 
 
 # ---------------------------------------------------------------- 左側流程列
-def _rail(session, active: str, open_settings) -> None:
+def _rail(session, active: str, open_settings):
     with ui.left_drawer(fixed=True, bordered=True).props(
-            ":breakpoint=768").classes("wb-rail").style("width:206px"):
+            ":breakpoint=768").classes("wb-rail").style("width:206px") as drawer:
         with ui.column().classes("w-full h-full gap-0 p-2"):
             ui.label("流程").classes("wb-rail-title")
             badges = status.rail_badges(session) if session is not None else {}
@@ -247,8 +264,10 @@ def _rail(session, active: str, open_settings) -> None:
                 _step(number, label, path, active, badges.get(path, ""))
             ui.space()
             ui.element("div").classes("wb-split my-2")
-            ui.button("設定", icon="settings", on_click=open_settings).props(
+            ui.button("設定", icon="settings", on_click=open_settings,
+                      color=None).props(
                 "dense flat no-caps align=left").classes("w-full wb-cat")
+    return drawer
 
 
 def _step(number: str, label: str, path: str, active: str, sub: str) -> None:
@@ -284,8 +303,7 @@ def frame(title: str, *, session=None, active: str = ""):
         if dialog is not None:
             dialog.open()
 
-    _header(title, session, open_settings)
-    _rail(session, active, open_settings)
+    _header(title, session, open_settings, _rail(session, active, open_settings))
     with ui.column().classes("wb-main gap-3"):
         yield {"dark_mode": dark_mode, "style_editor": style_editor}
     if session is not None:

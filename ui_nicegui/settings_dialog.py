@@ -146,7 +146,7 @@ def create_settings_dialog(session, style_editor, dark_mode):
             def on_close() -> None:
                 dialog.close()
 
-            ui.button(icon="close", on_click=on_close).props(
+            ui.button(icon="close", on_click=on_close, color=None).props(
                 "dense flat round").tooltip("關閉")
         build_settings_body(session, style_editor, dark_mode)
     return dialog

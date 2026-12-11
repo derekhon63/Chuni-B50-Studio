@@ -41,7 +41,8 @@ def library_card(session) -> None:
             ui.label(f"· {problem}").classes("text-[11px] wb-warn")
         with ui.row().classes("items-center gap-2"):
             ui.button("強制更新全部", on_click=on_update_all).props("dense")
-            ui.button("僅更新日／國際服", on_click=on_update_jp).props("dense flat")
+            ui.button("僅更新日／國際服", on_click=on_update_jp,
+                      color=None).props("dense flat")
 
 
 def _sync_jp() -> dict:

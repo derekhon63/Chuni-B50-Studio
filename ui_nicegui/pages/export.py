@@ -26,6 +26,8 @@ from ui_nicegui import shell, status, widgets
 from ui_nicegui.pages import export_params_panel
 
 FILTERS = ("全部", "要渲染", "可沿用", "缺檔")
+# core 的逐段狀態（fresh／stale／missing）只在表格顯示成人話，篩選仍用原始值。
+STATUS_LABELS = {"fresh": "可沿用", "stale": "過期", "missing": "缺檔", "ok": "可沿用"}
 
 
 def register(session) -> None:
@@ -97,7 +99,7 @@ def _plan_card(plan: dict) -> None:
             def on_open() -> None:
                 open_file_explorer(output or str(plan.get("clips_dir") or ""))
 
-            ui.button("打開輸出文件夾", on_click=on_open).props("dense flat")
+            ui.button("打開輸出文件夾", on_click=on_open, color=None).props("dense flat")
         widgets.stat_row([
             ("片段", plan.get("clips_total", 0)),
             ("可沿用", plan.get("fresh", 0)),
@@ -135,8 +137,9 @@ def _items_block(session, state: dict, plan: dict, refresher, result_block) -> N
             {"name": "section", "label": "段落", "field": "section", "align": "left"},
             {"name": "duration", "label": "時長", "field": "duration", "align": "right"},
             {"name": "status", "label": "狀態", "field": "status", "align": "left"},
-        ], rows=_filtered(state, plan), row_key="name", selection="multiple",
-            pagination=12).props("dense flat").classes("w-full")
+        ], rows=_table_rows(state, plan), row_key="name", selection="multiple",
+            pagination=12).props(
+            'dense flat rows-per-page-label="每頁筆數"').classes("w-full")
         with ui.row().classes("items-center gap-2 flex-wrap"):
             force_selected = ui.switch("覆蓋已存在的選中片段", value=False)
             ui.button("渲染選中片段",
@@ -168,6 +171,18 @@ def _filtered(state: dict, plan: dict | None = None) -> list:
     if state["filter"] == "缺檔":
         return [i for i in items if i.get("status") == "missing"]
     return items
+
+
+def _status_text(value) -> str:
+    """逐段狀態 → 表格顯示字（未知值原樣保留，避免吞掉新狀態）。"""
+    raw = str(value or "")
+    return STATUS_LABELS.get(raw, raw or "—")
+
+
+def _table_rows(state: dict, plan: dict) -> list:
+    """表格列：只把 status 換成人話，其他欄位與篩選邏輯不動。"""
+    return [{**item, "status": _status_text(item.get("status"))}
+            for item in _filtered(state, plan)]
 
 
 def _count(state: dict, plan: dict, name: str) -> int:

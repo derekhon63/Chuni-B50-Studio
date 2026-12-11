@@ -73,7 +73,8 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
                 """打開成績編輯面板（T2）：改哪一首由面板內的下拉決定。"""
                 score_editor.open()
 
-            ui.button("改 B50 分數", on_click=on_open_score).props("dense flat no-caps")
+            ui.button("改 B50 分數", on_click=on_open_score, color=None).props(
+                "dense flat no-caps")
 
         try:
             options = settings_ops.list_themes()
@@ -117,8 +118,8 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
             """打開進階樣式編輯彈窗（T3）：與 ⑤ 設定頁共用同一份面板。"""
             style_editor.open_dialog()
 
-        ui.button("進階樣式編輯（座標／顏色）", on_click=on_open_style).props(
-            "dense flat no-caps")
+        ui.button("進階樣式編輯（座標／顏色）", on_click=on_open_style,
+                  color=None).props("dense flat no-caps")
 
 
 def _initial_theme(session, options) -> str:

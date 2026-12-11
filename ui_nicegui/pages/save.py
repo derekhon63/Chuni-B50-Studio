@@ -45,9 +45,9 @@ def register(session) -> None:
                     "pool": data_utils.POOL_BRIEF, "grouped": True, "text": "",
                     "records": [], "filename": "", "note": ""}
 
-            with ui.row().classes("w-full gap-3 items-start"):
-                left = ui.column().classes("flex-1 gap-2")
-                right = ui.column().classes("flex-1 gap-2")
+            with ui.element("div").classes("wb-save-grid"):
+                left = ui.column().classes("gap-2")
+                right = ui.column().classes("gap-2")
 
             # 確認彈窗在頁面級建一次：清單重建時只 `.open()`，不重複建 DOM。
             delete_dialog = confirm_dialog.create()
@@ -59,8 +59,8 @@ def register(session) -> None:
                     with ui.row().classes("w-full items-center gap-2"):
                         ui.label(f"我的存檔（顯示 {len(rows)} 份）").classes(
                             "text-sm font-bold")
-                        ui.button("重新整理", on_click=save_list.refresh).props(
-                            "dense flat no-caps")
+                        ui.button("重新整理", on_click=save_list.refresh,
+                                  color=None).props("dense flat no-caps")
                     if not rows:
                         widgets.empty(f"{session.username or '這個玩家'} 還沒有存檔",
                                       "用右邊的表單取得第一份")
@@ -95,7 +95,7 @@ def register(session) -> None:
 
                     ui.button("加載", on_click=on_load).props(
                         "dense " + ("unelevated color=primary" if row["active"] else "outline"))
-                    ui.button("資料夾", on_click=on_open).props("dense flat")
+                    ui.button("資料夾", on_click=on_open, color=None).props("dense flat")
                     ui.button("刪除", on_click=_delete_picker(
                         sess, row, dialog, refresher)).props(
                         "dense flat no-caps color=negative")
@@ -109,8 +109,8 @@ def register(session) -> None:
                     ui.label("新建／取得成績").classes("text-sm font-bold")
                     ready = data_utils.music_data_state().get("core_ready")
                     if not ready:
-                        ui.label("谱面数据未就绪：程序启动时会在后台补齐，稍后刷新；"
-                                 "联网后重开仍未就绪就是网络问题。").classes(
+                        ui.label("譜面資料尚未就緒：程式啟動時會在背景補齊，稍後重新整理；"
+                                 "連網後重開仍未就緒就是網路問題。").classes(
                             "text-xs wb-warn")
                     ui.label("先選區服，才會出現對應的取得方式。").classes("text-xs wb-muted")
                     username_input = ui.input("玩家名稱（存檔資料夾名）").classes("w-full")

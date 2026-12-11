@@ -21,7 +21,9 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
   gap: 6px;
   padding: 5px 10px;
   background: #f8fafc;
@@ -32,6 +34,8 @@
   align-items: center;
   gap: 2px;
   flex-wrap: wrap;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 #nle-shell .nle-sep {
   width: 1px;
@@ -44,6 +48,8 @@
   align-items: center;
   gap: 3px;
   height: 24px;
+  flex-shrink: 0;
+  white-space: nowrap;
   background: transparent;
   color: #334155;
   border: none;
@@ -64,7 +70,7 @@
   color: #475569;
   font-size: 11px;
 }
-#nle-shell .nle-zoom-label input { width: 110px; accent-color: #2563eb; cursor: pointer; }
+#nle-shell .nle-zoom-label input { width: 72px; accent-color: #2563eb; cursor: pointer; }
 #nle-shell .nle-tc {
   font-family: Consolas, "Courier New", monospace;
   font-size: 11.5px;
@@ -82,7 +88,7 @@
   background: #f1f5f9;
   border-radius: 4px;
   padding: 2px 8px;
-  max-width: 220px;
+  max-width: 110px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

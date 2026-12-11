@@ -30,13 +30,13 @@ def inspector_card(session, state: dict, item: dict | None, clip_id: str, refres
     """右檢查器：三個 tab 留在原位；文案／分段（含貼圖圖層）、樣式、素材庫（新增片段）都接通。"""
     with widgets.card(padding="px-3 py-2"):
         if item is None or not clip_id:
-            # 主軌 0 段也要留「素材库」：否則第一段永遠插不進來（T11～T14 的死路）。
-            ui.label("主軌目前沒有選中片段；可在「素材库」插入第一段。").classes(
+            # 主軌 0 段也要留「素材庫」：否則第一段永遠插不進來（T11～T14 的死路）。
+            ui.label("主軌目前沒有選中片段；可在「素材庫」插入第一段。").classes(
                 "text-xs wb-muted")
         with ui.tabs().classes("w-full") as tabs:
-            tab_comment = ui.tab("评论 & 贴图")
-            tab_style = ui.tab("样式")
-            tab_media = ui.tab("素材库")
+            tab_comment = ui.tab("評論 & 貼圖")
+            tab_style = ui.tab("樣式")
+            tab_media = ui.tab("素材庫")
         with ui.tab_panels(tabs, value=tab_comment).classes("w-full"):
             with ui.tab_panel(tab_comment):
                 if item is None or not clip_id:

@@ -146,7 +146,8 @@ def _jump_options(session, state: dict) -> dict:
 
 
 def _ellipsis(session, state: dict, item: dict, clip_id: str, refresh, dialog) -> None:
-    with ui.button("⋯").props("dense flat no-caps").classes("w-9 shrink-0"):
+    with ui.button("⋯", color=None).props("dense flat no-caps").classes(
+            "w-9 shrink-0"):
         with ui.menu():
             ui.label("快速設定本段時長").classes("text-[11px] wb-muted px-2")
             with ui.row().classes("gap-1 px-2"):

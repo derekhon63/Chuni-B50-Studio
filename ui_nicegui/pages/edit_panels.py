@@ -4,7 +4,7 @@
 - 頂部緊湊狀態條（序列／總長／即時保存提示／下一步）
 - B50 版本切換（只有多版本時出現）
 - Zone 1&2：左監視器 [1.22]（骨架在 `edit_player.py`，舞台只掛一次、不進 refreshable）
-            右檢查器 [1.28]（tab 评论 & 贴图／样式／素材库）
+            右檢查器 [1.28]（tab 評論 & 貼圖／樣式／素材庫）
 - Zone 3：底部全寬水平多軌時間軸
 - 進階設置／危險區域：內容整支委託 `edit_danger_panel`（唯一真源）
 
@@ -42,7 +42,8 @@ def status_bar(session, state: dict, on_jump) -> None:
                 ui.label("這份存檔還沒有剪輯配置").classes("text-xs wb-warn")
             ui.space()
             ui.label("改動已即時保存").classes(
-                "text-[11px] wb-muted px-2 py-1 rounded bg-[#1b1f2a] border border-white/10")
+                "px-2 py-1 rounded text-[11px] wb-muted").style(
+                "background:var(--wb-stat)")
             ui.button("下一步 生成影片", on_click=on_jump).props(
                 "dense outline").classes("text-xs")
 
@@ -211,7 +212,7 @@ def _dialog_alive(dialog) -> bool:
 def inspector_card(session, state: dict, refresh) -> None:
     """委託 `edit_inspector`（文案／分段／評論圖／貼圖）；這裡只保留選取解析。
 
-    三個 tab（评论 & 贴图／样式／素材库）本身也在 `edit_inspector.inspector_card` 內，
+    三個 tab（評論 & 貼圖／樣式／素材庫）本身也在 `edit_inspector.inspector_card` 內，
     原位不動；拆出來是因為本檔塞不進 400 行守門線。
     """
     item, clip_id = current_item(session, state)
@@ -226,7 +227,8 @@ def timeline_card(session, state: dict) -> None:
             ui.label(f"選中：{SECTIONS[state['section']]} #{state['idx'] + 1}"
                      ).classes("text-[11px] wb-muted")
             ui.space()
-            ui.button("重新載入", on_click=_reload_timeline).props("dense flat no-caps")
+            ui.button("重新載入", on_click=_reload_timeline,
+                      color=None).props("dense flat no-caps")
         host = ui.html('<div style="width:100%;max-width:100%;overflow-x:auto;overflow-y:hidden">'
                        '<div id="nle-host" style="min-width:1200px"></div></div>')
         # ui.html 的元素本身是 inline，會隨內容撐寬（時間軸 51 段 ~8400px）→ 明確改成 block 滿寬，
