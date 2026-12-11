@@ -153,19 +153,25 @@ class RunVideosTest(unittest.TestCase):
         captured = {}
 
         def fake_run(save_paths, songs, *, dl_instance, settings, downloads_dir=None,
-                     threads=4, progress_cb=None):
+                     threads=4, progress_cb=None, search_threads=None,
+                     download_threads=None):
             captured["dl"] = dl_instance
             captured["settings"] = settings
+            captured["search_threads"] = search_threads
+            captured["download_threads"] = download_threads
             for i, song in enumerate(songs, start=1):
                 progress_cb(i, len(songs), song["clip_id"], "skipped", "已快取")
             return [{"key": s["clip_id"], "status": "skipped"} for s in songs]
 
         sentinel_dl = object()
-        settings = {"downloader": "yt-dlp"}
+        settings = {"downloader": "yt-dlp", "search_concurrency": 2,
+                    "download_concurrency": 5}
         with mock.patch.object(prepare_jobs, "run_video_jobs", fake_run):
             result = prepare_ops.run_videos(paths, downloader=sentinel_dl, settings=settings)
         self.assertIs(captured["dl"], sentinel_dl)
         self.assertEqual(captured["settings"], settings)
+        self.assertEqual(captured["search_threads"], 2)
+        self.assertEqual(captured["download_threads"], 5)
         self.assertEqual(result["counts"]["skipped"], 2)
         self.assertEqual(save_state.load_manifest(paths)["last_run"]["kind"], "videos")
 
@@ -325,7 +331,8 @@ class RunVideosKeysTest(unittest.TestCase):
         seen = []
 
         def fake_run(save_paths, songs, *, dl_instance, settings, downloads_dir=None,
-                     threads=4, progress_cb=None):
+                     threads=4, progress_cb=None, search_threads=None,
+                     download_threads=None):
             seen.append([s["clip_id"] for s in songs])
             return [{"key": s["clip_id"], "status": "ok"} for s in songs]
 

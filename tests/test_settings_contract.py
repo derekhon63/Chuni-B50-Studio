@@ -1,7 +1,7 @@
 """C2 搬入 core 的設定／版本選擇／OAuth／模板背景純邏輯契約測試。
 
 涵蓋四個模組（都不連網、不碰真實存檔／憑證）：
-- `core.fetch_settings`：16 個設定鍵的讀出、指紋、寫回、下載器工廠、憑證狀態。
+- `core.fetch_settings`：18 個設定鍵的讀出、指紋、寫回、下載器工廠、憑證狀態。
 - `core.version_picker`：版本選擇狀態、存檔同步記號、曲庫索引的失敗語義。
 - `core.oauth_utils`：PKCE verifier/challenge（RFC 7636 向量）、令牌目錄錨點；
   瀏覽器登入流程（回呼結果取用）已搬到 `app_ui.oauth_login`，core 只留純資料與令牌接口。
@@ -36,14 +36,15 @@ def _settings():
         "youtube_channel": "@chunithm_humen", "use_youtube_api": False,
         "youtube_api_key": "", "search_max_results": 5,
         "search_scan_pages": 2, "search_wait_time": [5, 10],
+        "search_concurrency": 1, "download_concurrency": 4,
     })
     return settings
 
 
 class FetchSettingsTest(unittest.TestCase):
-    def test_setting_keys_are_the_same_sixteen(self):
-        self.assertEqual(len(fetch_settings.SETTING_KEYS), 16)
-        self.assertEqual(len(set(fetch_settings.SETTING_KEYS)), 16)
+    def test_setting_keys_are_the_same_eighteen(self):
+        self.assertEqual(len(fetch_settings.SETTING_KEYS), 18)
+        self.assertEqual(len(set(fetch_settings.SETTING_KEYS)), 18)
         self.assertEqual(set(fetch_settings.SETTING_KEYS), set(_settings()))
 
     def test_settings_from_empty_config_yields_documented_defaults(self):
@@ -64,7 +65,17 @@ class FetchSettingsTest(unittest.TestCase):
             "search_max_results": 5,
             "search_scan_pages": 2,
             "search_wait_time": [5, 10],
+            "search_concurrency": 1,
+            "download_concurrency": 4,
         })
+
+    def test_search_concurrency_default_depends_on_downloader(self):
+        for downloader, expected in (("yt-dlp", 3), ("youtube", 3), ("bilibili", 1)):
+            with self.subTest(downloader=downloader):
+                settings = fetch_settings.settings_from_config(
+                    {"DOWNLOADER": downloader})
+                self.assertEqual(settings["search_concurrency"], expected)
+                self.assertEqual(settings["download_concurrency"], 4)
 
     def test_settings_from_config_maps_uppercase_keys(self):
         config = {
@@ -73,6 +84,7 @@ class FetchSettingsTest(unittest.TestCase):
             "DOWNLOAD_HIGH_RES": False, "USE_OAUTH": True,
             "SEARCH_MAX_RESULTS": 9, "SEARCH_SCAN_PAGES": 3,
             "SEARCH_WAIT_TIME": (1, 2), "YOUTUBE_CHANNEL": "@custom",
+            "SEARCH_CONCURRENCY": 5, "DOWNLOAD_CONCURRENCY": 8,
             "CUSTOMER_PO_TOKEN": {"po_token": "PO", "visitor_data": "VD"},
         }
         settings = fetch_settings.settings_from_config(config)
@@ -85,6 +97,8 @@ class FetchSettingsTest(unittest.TestCase):
         self.assertEqual(settings["search_max_results"], 9)
         self.assertEqual(settings["search_scan_pages"], 3)
         self.assertEqual(settings["search_wait_time"], (1, 2))
+        self.assertEqual(settings["search_concurrency"], 5)
+        self.assertEqual(settings["download_concurrency"], 8)
         self.assertEqual(settings["youtube_channel"], "@custom")
         self.assertEqual(settings["po_token"], "PO")
         self.assertEqual(settings["visitor_data"], "VD")
@@ -93,7 +107,7 @@ class FetchSettingsTest(unittest.TestCase):
         settings = _settings()
         first = fetch_settings.settings_fingerprint(settings)
         self.assertEqual(first, fetch_settings.settings_fingerprint(dict(settings)))
-        self.assertEqual(len(first), 16)
+        self.assertEqual(len(first), 18)
         as_tuple = dict(settings, search_wait_time=(5, 10))
         self.assertEqual(first, fetch_settings.settings_fingerprint(as_tuple),
                          "列表與元組要算同一個指紋")
@@ -130,6 +144,8 @@ class ApplyFetchSettingsTest(unittest.TestCase):
         self.assertEqual(config["SEARCH_MAX_RESULTS"], 5)
         self.assertEqual(config["SEARCH_SCAN_PAGES"], 2)
         self.assertEqual(config["SEARCH_WAIT_TIME"], [5, 10])
+        self.assertEqual(config["SEARCH_CONCURRENCY"], 1)
+        self.assertEqual(config["DOWNLOAD_CONCURRENCY"], 4)
         self.write.assert_called_once_with(config)
 
     def test_wait_time_is_stored_as_a_list_copy(self):

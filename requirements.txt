@@ -6,6 +6,10 @@
 # decorator／tqdm 一併刪掉；python-dotenv 留著（nicegui 直接依賴），numpy／Pillow 也留
 # （image_utils／render_cpu 真的在用）。
 httplib2>=0.22.0
+# 影片抓取：yt-dlp 是「YouTube (yt-dlp)」下載器本體，curl-cffi 是它的模擬瀏覽器
+# 傳輸層（不裝就只能走純 requests，較易被 YouTube 風控）。
+yt-dlp[default]>=2025.1.0
+curl-cffi>=0.10.0
 requests>=2.31.0
 pysocks>=1.7.1
 numpy>=1.18.1

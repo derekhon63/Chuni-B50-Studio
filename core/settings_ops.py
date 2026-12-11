@@ -14,7 +14,7 @@
 - 不 import `streamlit`／`nicegui`／`utils`；不依賴 cwd：路徑一律走 `core.paths.resolve_data_path`
   （存檔、`videos/downloads`）與 `resolve_app_path`（`assets/`、`cache/`）。舊頁靠「啟動時 chdir
   到倉庫根」成立，這裡改成顯式解析。
-- **存檔 JSON 格式不變**：只寫既有鍵（`global_config.yaml` 的 16 個設定鍵、存檔
+- **存檔 JSON 格式不變**：只寫既有鍵（`global_config.yaml` 的 18 個設定鍵、存檔
   `customization.json` 的 `themes`、`images/versions_manifest.json`、`b30_config_*` 的
   `video_info_match`／`video_info_list`、`cache/video_cache_index.json`），不新增存檔檔案。
 - 不重複實作：抓取設定用 `core.fetch_settings`、模板用 `core.theme_jobs`、版本用
@@ -66,6 +66,8 @@
 """
 from __future__ import annotations
 
+import base64
+import io
 import os
 
 from core import save_state, schema, theme_jobs, version_picker, video_cache
@@ -88,6 +90,7 @@ _SETTINGS_CONFIG_KEYS = frozenset({
     "DOWNLOAD_HIGH_RES", "YOUTUBE_CHANNEL", "USE_YOUTUBE_API", "YOUTUBE_API_KEY",
     "USE_OAUTH", "USE_CUSTOM_PO_TOKEN", "USE_AUTO_PO_TOKEN", "CUSTOMER_PO_TOKEN",
     "SEARCH_MAX_RESULTS", "SEARCH_SCAN_PAGES", "SEARCH_WAIT_TIME",
+    "SEARCH_CONCURRENCY", "DOWNLOAD_CONCURRENCY",
 })
 
 _BOOL_KEYS = ("use_proxy", "no_credential", "download_high_res", "use_oauth",
@@ -97,6 +100,9 @@ _STR_KEYS = ("proxy_address", "po_token", "visitor_data", "youtube_api_key", "yo
 # 與舊設定控件一致的可輸入範圍（st.number_input 的 min/max）。
 SEARCH_MAX_RESULTS_RANGE = (1, 20)
 SEARCH_SCAN_PAGES_RANGE = (1, 3)
+# 並行度：搜尋是向平台發請求（B 站風控嚴，上限 5），下載是分片抓檔（上限 8）。
+SEARCH_CONCURRENCY_RANGE = (1, 5)
+DOWNLOAD_CONCURRENCY_RANGE = (1, 8)
 
 _THEME_FILE = "{name}.json"
 
@@ -124,7 +130,7 @@ def _read_config_guarded() -> dict:
 
 
 def _split_settings(config: dict) -> dict:
-    """把 global_config 拆成「可寫的 16 個設定鍵」＋「其餘唯讀欄位」。"""
+    """把 global_config 拆成「可寫的 18 個設定鍵」＋「其餘唯讀欄位」。"""
     config = config if isinstance(config, dict) else {}
     settings = settings_from_config(config)
     readonly = {key: _plain(value) for key, value in config.items()
@@ -172,7 +178,9 @@ def _validate_settings(settings) -> dict:
             raise _fail(f"設定【{key}】必須是字串，讀到 {type(value).__name__}")
 
     for key, (low, high) in (("search_max_results", SEARCH_MAX_RESULTS_RANGE),
-                             ("search_scan_pages", SEARCH_SCAN_PAGES_RANGE)):
+                             ("search_scan_pages", SEARCH_SCAN_PAGES_RANGE),
+                             ("search_concurrency", SEARCH_CONCURRENCY_RANGE),
+                             ("download_concurrency", DOWNLOAD_CONCURRENCY_RANGE)):
         value = normalized[key]
         # bool 是 int 的子類，不擋的話 True 會被當成 1 寫進設定檔
         if isinstance(value, bool) or not isinstance(value, int):
@@ -208,11 +216,11 @@ def read_settings() -> dict:
 
     回傳：
         {
-          "settings": {SETTING_KEYS 的 16 個鍵},
+          "settings": {SETTING_KEYS 的 18 個鍵},
           "global_config": {global_config.yaml 其餘唯讀欄位（DATA_ROOT、CLIP_PLAY_TIME…）},
         }
 
-    唯讀欄位刻意跟可寫設定分開：`apply_settings(read_settings())` 只會碰 16 個設定鍵，
+    唯讀欄位刻意跟可寫設定分開：`apply_settings(read_settings())` 只會碰 18 個設定鍵，
     不會把 DATA_ROOT 這類由首跑鏈管理的欄位寫回去。
     """
     return _split_settings(_read_config_guarded())
@@ -222,7 +230,7 @@ def apply_settings(settings) -> dict:
     """驗證後把設定寫回 global_config.yaml；回傳套用後的 `read_settings()` 形狀。
 
     `settings` 可以是 `read_settings()` 的完整回傳（會自動取 `["settings"]`），
-    也可以直接是 16 鍵的設定映射。寫回走 `fetch_settings.apply_fetch_settings`，
+    也可以直接是 18 鍵的設定映射。寫回走 `fetch_settings.apply_fetch_settings`，
     與舊頁面「保存下載設定」是同一個函式、同一組分支（yt-dlp／youtube API／OAuth／PO Token）。
 
     不合法值 → `CoreError("settings_invalid", 人話)`；寫檔失敗 → `CoreError("settings_write_failed")`。
@@ -284,6 +292,121 @@ def downloader_state() -> dict:
         "credential": credential,
         "login_hint": _login_hint(settings, credential),
     }
+
+
+# --------------------------------------------------------------------- 2b. B 站登入
+#
+# 憑證檢查／掃碼登入／登出全部封裝在這裡：UI 只拿 dict、只畫 QR，不碰 pickle、
+# 不 import bilibili_api，也不自己判斷憑證好壞。實作一律委派 `core.crawler`
+# （`load_credential`／`save_credential`／`BilibiliQrCodeLoginSession`），
+# 不在本檔另寫一套登入流程。
+
+def _login_result(logged_in: bool, message: str, username: str = "",
+                  state: str = "") -> dict:
+    """B 站登入相關函式的共同回傳形狀（UI 只讀這四個鍵）。"""
+    return {
+        "logged_in": bool(logged_in),
+        "username": str(username or ""),
+        "message": str(message or ""),
+        "state": str(state or ("success" if logged_in else "error")),
+    }
+
+
+def bilibili_check_login() -> dict:
+    """檢查本機 B 站憑證是否真的可用（會連網驗證，UI 要丟執行緒池）。
+
+    回傳 `{"logged_in", "username", "message", "state"}`。沒有憑證、憑證損壞、
+    已失效或驗證請求失敗一律 `logged_in=False`（不是例外：這是設定頁的狀態顯示，
+    不是寫入前的校驗）。`load_credential` 會順便刷新並寫回 cookie。
+    """
+    from core import crawler  # 延遲 import：crawler 會背 bilibili_api／pytubefix
+
+    try:
+        credential, username = crawler.load_credential(crawler.CREDENTIAL_PATH)
+    except Exception as exc:  # noqa: BLE001 - 狀態查詢失敗要回人話，不讓面板整塊炸掉
+        return _login_result(False, f"檢查 B 站登入狀態失敗：{exc}", state="error")
+    if credential is None:
+        return _login_result(False, "未登入，或本機憑證已失效", state="error")
+    return _login_result(True, "已登入", username=username or "")
+
+
+def bilibili_logout() -> dict:
+    """刪除本機 B 站憑證（登出）；檔案不存在也算成功。
+
+    回傳形狀同 `bilibili_check_login`，另帶 `"removed"` 表示這次是否真的刪了檔。
+    刪不到（被其他行程佔用等）→ `CoreError("bilibili_logout_failed")`。
+    """
+    from core import crawler  # 延遲 import：路徑常數在 crawler
+
+    path = crawler.CREDENTIAL_PATH
+    try:
+        existed = os.path.isfile(path)
+        if existed:
+            os.remove(path)
+    except OSError as exc:
+        raise CoreError("bilibili_logout_failed", f"刪除 B 站憑證失敗：{exc}") from exc
+    result = _login_result(False, "已登出 B 站" if existed else "本來就沒有 B 站憑證",
+                           state="success")
+    result["removed"] = bool(existed)
+    return result
+
+
+def bilibili_start_qr_login(proxy=None) -> dict:
+    """產生 B 站掃碼登入會話與 QR 圖，回 `{"session", "qr_data_url"}`。
+
+    - `proxy`：`None`／空字串＝直連；其餘交給 `crawler.normalize_proxy` 補 scheme。
+    - `qr_data_url` 是 `data:image/png;base64,...`，UI 直接丟給圖片元件即可，
+      不需要落地任何檔案。
+    - 取 QR 失敗 → `CoreError("bilibili_qr_failed", 人話)`。
+    """
+    from core import crawler  # 延遲 import：crawler 會背 bilibili_api／PIL／qrcode
+
+    session = crawler.BilibiliQrCodeLoginSession(proxy=proxy)
+    try:
+        image = session.generate_qrcode()
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+    except Exception as exc:  # noqa: BLE001 - 連不上／風控／QR 服務改版都會走這裡
+        raise CoreError("bilibili_qr_failed", f"取得 B 站登入二維碼失敗：{exc}") from exc
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return {"session": session, "qr_data_url": f"data:image/png;base64,{encoded}"}
+
+
+def bilibili_poll_qr_login(qr_session) -> dict:
+    """輪詢掃碼狀態；成功時把憑證落盤並讀出帳號名。
+
+    回傳 `{"state", "logged_in", "username", "message"}`：
+    - `state`：`waiting`／`confirmed`／`success`／`timeout`／`error`（原樣轉出
+      `BilibiliQrCodeLoginSession.check_state()` 的值）。
+    - 只有 `state == "success"` 時 `logged_in=True`，並已 `save_credential` 寫回
+      `cred_datas/bilibili_cred.pkl`；帳號名讀不到不算登入失敗（`username=""`）。
+
+    `qr_session` 不是有效會話 → `CoreError("bilibili_qr_invalid")`；
+    憑證落盤失敗 → `CoreError("bilibili_credential_write_failed")`。
+    """
+    if qr_session is None or not hasattr(qr_session, "check_state"):
+        raise CoreError("bilibili_qr_invalid", "掃碼會話已失效，請重新產生二維碼")
+    state, message = qr_session.check_state()
+    state = str(state or "error")
+    if state != "success":
+        return _login_result(False, str(message or ""), state=state)
+
+    from core import crawler  # 延遲 import：crawler 會背 bilibili_api
+
+    credential = qr_session.get_credential()
+    if credential is None:
+        return _login_result(False, "登入成功但沒有取得憑證，請重新掃碼", state="error")
+    try:
+        crawler.save_credential(credential, crawler.CREDENTIAL_PATH)
+    except Exception as exc:  # noqa: BLE001 - 寫檔失敗要回人話，不能吞成「登入成功」
+        raise CoreError("bilibili_credential_write_failed",
+                        f"B 站憑證寫入失敗：{exc}") from exc
+    username = ""
+    try:
+        username = str(crawler.sync(crawler.user.get_self_info(credential)).get("name") or "")
+    except Exception as exc:  # noqa: BLE001 - 憑證已存好，帳號名只是顯示用
+        print(f"[settings_ops] 讀取 B 站帳號名失敗：{exc}")
+    return _login_result(True, "登入成功", username=username, state="success")
 
 
 # --------------------------------------------------------------------- 3. 模板
@@ -1273,6 +1396,8 @@ __all__ = [
     "DOWNLOADER_NAMES",
     "SEARCH_MAX_RESULTS_RANGE",
     "SEARCH_SCAN_PAGES_RANGE",
+    "SEARCH_CONCURRENCY_RANGE",
+    "DOWNLOAD_CONCURRENCY_RANGE",
     "RENDER_BITRATE_RANGE",
     "AUTO_ENCODER",
     "allowed_encoders",
@@ -1295,6 +1420,10 @@ __all__ = [
     "read_settings",
     "apply_settings",
     "downloader_state",
+    "bilibili_check_login",
+    "bilibili_logout",
+    "bilibili_start_qr_login",
+    "bilibili_poll_qr_login",
     "list_themes",
     "apply_theme",
     "version_state",

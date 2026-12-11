@@ -8,7 +8,8 @@ P5 用 NiceGUI 重寫，放 app_ui/。
 簽名與資料格式：
 - `settings_from_config(G_config) -> dict`、`settings_fingerprint(settings) -> tuple`、
   `apply_fetch_settings(G_config, settings) -> dict`、`init_downloader(settings) -> Downloader|None`
-  簽名與回傳形狀都不變（`SETTING_KEYS` 仍是同一組 16 個鍵）。
+  簽名與回傳形狀不變（`SETTING_KEYS` 是同一組 18 個鍵；2026-12-12 新增
+  `search_concurrency`／`download_concurrency` 兩個並行度設定）。
 - `credential_state() -> (bool, float)` 簽名不變；憑證路徑改由 `core.crawler.CREDENTIAL_PATH`
   解析（錨在應用根、不依賴 cwd），不再用 `./cred_datas/...` 這種相對 cwd 的字面量。
 - 原本靠 `st.session_state` 傳遞的登入狀態（`bilibili_logged_in` 等）只存在於被移出的
@@ -26,7 +27,12 @@ from core.paths import write_global_config
 SETTING_KEYS = ('downloader', 'use_proxy', 'proxy_address', 'no_credential', 'download_high_res',
                 'use_oauth', 'use_custom_po_token', 'use_auto_po_token', 'po_token', 'visitor_data',
                 'use_youtube_api', 'youtube_api_key', 'search_max_results', 'search_scan_pages',
-                'search_wait_time', 'youtube_channel')
+                'search_wait_time', 'youtube_channel',
+                'search_concurrency', 'download_concurrency')
+
+# 搜尋並行度沒有單一預設：YouTube（yt-dlp／pytubefix）容忍 3 路，B 站風控較嚴只建議 1。
+SEARCH_CONCURRENCY_DEFAULTS = {'yt-dlp': 3, 'youtube': 3, 'bilibili': 1}
+DEFAULT_DOWNLOAD_CONCURRENCY = 4
 
 
 def credential_state():
@@ -38,8 +44,9 @@ def credential_state():
 
 def settings_from_config(G_config) -> dict:
     """从 global_config 读出一份默认设置"""
+    downloader = G_config.get('DOWNLOADER', 'bilibili')
     return {
-        'downloader': G_config.get('DOWNLOADER', 'bilibili'),
+        'downloader': downloader,
         'use_proxy': G_config.get('USE_PROXY', False),
         'proxy_address': G_config.get('PROXY_ADDRESS', '127.0.0.1:7890'),
         'no_credential': G_config.get('NO_BILIBILI_CREDENTIAL', False),
@@ -55,6 +62,10 @@ def settings_from_config(G_config) -> dict:
         'search_max_results': G_config.get('SEARCH_MAX_RESULTS', 5),
         'search_scan_pages': G_config.get('SEARCH_SCAN_PAGES', 2),
         'search_wait_time': G_config.get('SEARCH_WAIT_TIME', [5, 10]),
+        'search_concurrency': G_config.get(
+            'SEARCH_CONCURRENCY', SEARCH_CONCURRENCY_DEFAULTS.get(downloader, 1)),
+        'download_concurrency': G_config.get(
+            'DOWNLOAD_CONCURRENCY', DEFAULT_DOWNLOAD_CONCURRENCY),
     }
 
 
@@ -91,6 +102,8 @@ def apply_fetch_settings(G_config, settings) -> dict:
     G_config['SEARCH_MAX_RESULTS'] = settings['search_max_results']
     G_config['SEARCH_SCAN_PAGES'] = settings['search_scan_pages']
     G_config['SEARCH_WAIT_TIME'] = list(settings['search_wait_time'])
+    G_config['SEARCH_CONCURRENCY'] = settings['search_concurrency']
+    G_config['DOWNLOAD_CONCURRENCY'] = settings['download_concurrency']
     write_global_config(G_config)
     return G_config
 

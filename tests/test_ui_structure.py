@@ -281,6 +281,7 @@ class UiImportTest(unittest.TestCase):
         "ui_nicegui.pages.edit",
         "ui_nicegui.pages.export",
         "ui_nicegui.pages.settings",
+        "ui_nicegui.pages.settings_downloader_panel",
     )
 
     def test_modules_import(self):

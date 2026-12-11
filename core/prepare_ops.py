@@ -236,6 +236,8 @@ def run_videos(save_paths: dict, *, limit: Optional[int] = None,
     try:
         results = prepare_jobs.run_video_jobs(
             save_paths, targets, dl_instance=downloader, settings=settings,
+            search_threads=settings.get("search_concurrency"),
+            download_threads=settings.get("download_concurrency"),
             progress_cb=_make_progress(save_paths, "videos", on_progress),
         )
     except Exception as exc:  # noqa: BLE001

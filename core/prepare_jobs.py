@@ -8,6 +8,8 @@
 
 約束：
 - 每首完成就 `save_config` 回寫抓片索引，中斷後再進來只補沒完成的（續跑）。
+- 兩段並行：搜尋（受平台限流，`search_threads`）先全部跑完並落盤，下載
+  （`download_threads`）再開跑；兩段分開才不會讓下載被搜尋的退避拖住。
 - 並行時索引只有一份，讀改寫都走同一把鎖；同一個輸出名（clip_file）再上一把鎖，
   避免兩條執行緒同時對同一個 mp4 動手（舊下載頁也是按輸出名去重）。
 - 搜尋有平台限流，沿用 `settings['search_wait_time']` 的退避，失敗也退避（風控期越敲越糟）。
@@ -105,47 +107,44 @@ def _status_of(result):
     return "failed", result.get("info", "下載失敗")
 
 
-def _process_song(entry, *, dl_instance, settings, downloads_dir, cache_index):
-    """單首管線（可能在執行緒裡跑）。只讀 entry，不在這裡改索引——索引改寫留給呼叫端，
-    否則並行時另一條執行緒正好在 save_config，會把「改到一半的 dict」dump 出去。
+def _search_song(entry, *, dl_instance, settings):
+    """搜尋單首（可能在執行緒裡跑）；回 `(定案結果 or None, 索引 patch)`。
+
+    回 `None` 代表「已配到源，交給下載階段」；回 dict 代表這首在搜尋階段就定案
+    （例外、無結果）——下載階段不會再碰它。patch 由呼叫端在鎖內寫回索引。
     """
+    key = _entry_key(entry)
+    wait_window = settings.get("search_wait_time")
+    try:
+        searched, output_info = search_one_video(dl_instance, dict(entry))
+    except Exception as exc:  # noqa: BLE001 - 單首失敗不中斷整批
+        _polite_wait(wait_window)
+        return {"key": key, "status": "failed", "reason": f"搜尋異常: {exc}"}, None
+    _polite_wait(wait_window)
+    patch = {
+        "video_info_list": list(searched.get("video_info_list") or []),
+        "video_info_match": dict(searched.get("video_info_match") or {}),
+    }
+    if not patch["video_info_match"]:
+        reason = f"無搜尋結果：{output_info}" if output_info else "無搜尋結果"
+        return {"key": key, "status": "failed", "reason": reason}, patch
+    return None, patch
+
+
+def _download_song(entry, *, dl_instance, settings, downloads_dir, cache_index):
+    """下載單首（可能在執行緒裡跑）；回 `{"key", "status", "reason"}`。"""
     key = _entry_key(entry)
     clip_name = video_clip_name(entry)
     wait_window = settings.get("search_wait_time")
-    patch = None
-
-    # 已有配源且檔案與目前選定來源一致 → 直接沿用，連網路都不用發
-    if entry.get("video_info_match") and is_video_cached(entry, downloads_dir, cache_index):
-        return {"key": key, "status": "skipped", "reason": "已快取"}, patch
-
-    effective = entry
-    if not entry.get("video_info_match"):
-        try:
-            searched, output_info = search_one_video(dl_instance, dict(entry))
-        except Exception as exc:  # noqa: BLE001 - 單首失敗不中斷整批
-            _polite_wait(wait_window)
-            return {"key": key, "status": "failed", "reason": f"搜尋異常: {exc}"}, patch
-        _polite_wait(wait_window)
-        patch = {
-            "video_info_list": list(searched.get("video_info_list") or []),
-            "video_info_match": dict(searched.get("video_info_match") or {}),
-        }
-        if not patch["video_info_match"]:
-            reason = f"無搜尋結果：{output_info}" if output_info else "無搜尋結果"
-            return {"key": key, "status": "failed", "reason": reason}, patch
-        # 搜到的配源還沒寫回索引，下載要用「剛搜到」的這份（entry 本身是舊的）
-        effective = dict(entry)
-        effective.update(patch)
-
-    # 有配源就下載；同一輸出檔只讓一條執行緒碰
+    # 同一輸出檔只讓一條執行緒碰
     with _clip_lock(clip_name):
         # 等鎖的期間別人也許已經下好了（重複 clip 或重跑），進鎖後重驗一次
-        if is_video_cached(effective, downloads_dir, cache_index):
-            return {"key": key, "status": "skipped", "reason": "已快取"}, patch
+        if is_video_cached(entry, downloads_dir, cache_index):
+            return {"key": key, "status": "skipped", "reason": "已快取"}
         try:
             result = download_one_video(
                 dl_instance,
-                effective,
+                entry,
                 downloads_dir,
                 bool(settings.get("download_high_res", False)),
                 cache_index=cache_index,
@@ -154,16 +153,43 @@ def _process_song(entry, *, dl_instance, settings, downloads_dir, cache_index):
             result = {"status": "error", "info": f"下載異常: {exc}"}
         _polite_wait(wait_window)
     status, reason = _status_of(result)
-    return {"key": key, "status": status, "reason": reason}, patch
+    return {"key": key, "status": status, "reason": reason}
+
+
+def _run_phase(items, worker, workers):
+    """逐項執行 `worker`，完成一項就 yield `(item, outcome)`（generator）。
+
+    `workers <= 1` 走本執行緒；否則用 `ThreadPoolExecutor`，`outcome` 是 worker 的回傳值，
+    worker 本身抛例外時 `outcome` 是那個例外（由呼叫端換成逐首 failed）。
+    """
+    if workers <= 1:
+        for item in items:
+            try:
+                yield item, worker(item)
+            except Exception as exc:  # noqa: BLE001
+                yield item, exc
+        return
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        future_to_item = {executor.submit(worker, item): item for item in items}
+        for future in as_completed(future_to_item):
+            try:
+                yield future_to_item[future], future.result()
+            except Exception as exc:  # noqa: BLE001
+                yield future_to_item[future], exc
 
 
 def run_video_jobs(save_paths, songs, *, dl_instance, settings,
-                   downloads_dir=None, threads=4, progress_cb=None) -> list[dict]:
+                   downloads_dir=None, threads=4, progress_cb=None,
+                   search_threads=None, download_threads=None) -> list[dict]:
     """逐首補齊素材；回傳與 `songs` 同序的 [{"key","status","reason"}]。
 
-    songs：要處理的曲目（通常是全部曲目，內部會按抓片索引取實際的 video_info_match）。
-    每首完成即把抓片索引寫回 `save_paths['config_yt'|'config_bi']`，所以中斷後重跑
-    只會補沒完成的那幾首（已快取/已配源的直接跳過）。
+    兩段式並行（`search_threads`／`download_threads` 未傳時沿用 `threads`，保持相容）：
+    1. 先以 `search_threads` 路徑並行搜尋「還沒有配源」的曲目，每首搜完就在索引鎖內
+       寫回 `save_paths['config_yt'|'config_bi']`；搜不到／搜尋例外的曲目在此定案。
+    2. 再以 `download_threads` 路徑並行下載已配源的曲目；已快取直接沿用。
+
+    兩段刻意分開：搜尋受平台限流（B 站只建議 1 路），下載可以吃滿頻寬（預設 4 路），
+    同一條管線跑會讓下載被搜尋的等待拖慢，也讓兩個平台共用同一個併發數。
     progress_cb(done, total, key, status, reason)：每首定案回呼一次，done/total 為全部曲目。
     """
     config_file = ensure_download_config(save_paths)
@@ -201,52 +227,62 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
             _emit(progress_cb, done, total, result)
         return [result for _, result in results]
 
+    search_workers = max(1, int(threads if search_threads is None else search_threads or 1))
+    download_workers = max(1, int(threads if download_threads is None else download_threads or 1))
     work_results: list[dict | None] = [None] * total
     done = 0
-    workers = max(1, int(threads or 1))
-    workers = min(workers, total)
 
-    def apply(job_index, result, patch):
-        """把單首結果寫回：索引更新 + 落盤（同一把鎖，避免半截 JSON）。"""
+    def finalize(job_index, result):
+        """定案一首：記結果＋回報進度（只動記憶體，索引已由搜尋階段寫回）。"""
         nonlocal done
-        pos, key = jobs[job_index]
-        with _INDEX_LOCK:
-            if patch:
-                index[pos].update(patch)
-            # 每首完成即落盤：中斷後重進頁面，已完成的曲目不會再搜一次／下一次
-            save_config(config_file, index)
         work_results[job_index] = result
         done += 1
         _emit(progress_cb, done, total, result)
 
-    if workers <= 1:
-        for job_index, (pos, key) in enumerate(jobs):
-            result, patch = _process_song(
-                index[pos], dl_instance=dl_instance, settings=settings,
-                downloads_dir=downloads_dir, cache_index=cache_index)
-            apply(job_index, result, patch)
-    else:
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            future_to_job = {
-                executor.submit(
-                    _process_song,
-                    index[pos],
-                    dl_instance=dl_instance,
-                    settings=settings,
-                    downloads_dir=downloads_dir,
-                    cache_index=cache_index,
-                ): job_index
-                for job_index, (pos, _key) in enumerate(jobs)
-            }
-            for future in as_completed(future_to_job):
-                job_index = future_to_job[future]
-                try:
-                    result, patch = future.result()
-                except Exception as exc:  # noqa: BLE001 - 極端情況下 restructure 成逐首失敗
-                    result, patch = (
-                        {"key": jobs[job_index][1], "status": "failed",
-                         "reason": f"處理異常: {exc}"}, None)
-                apply(job_index, result, patch)
+    def apply_patch(job_index, patch):
+        """把搜尋到的配源寫回索引並落盤（同一把鎖，避免半截 JSON）。"""
+        if not patch:
+            return
+        pos, _key = jobs[job_index]
+        with _INDEX_LOCK:
+            index[pos].update(patch)
+            # 每首搜完即落盤：中斷後重進頁面，已配源的曲目不會再搜一次
+            save_config(config_file, index)
+
+    def search_one(job_index):
+        pos, _key = jobs[job_index]
+        return _search_song(index[pos], dl_instance=dl_instance, settings=settings)
+
+    def download_one(job_index):
+        pos, _key = jobs[job_index]
+        return _download_song(index[pos], dl_instance=dl_instance, settings=settings,
+                              downloads_dir=downloads_dir, cache_index=cache_index)
+
+    settled = set()
+    pending_search = [job_index for job_index in range(total)
+                      if not index[jobs[job_index][0]].get("video_info_match")]
+    for job_index, outcome in _run_phase(
+            pending_search, search_one, min(search_workers, total)):
+        if isinstance(outcome, Exception):
+            result, patch = ({"key": jobs[job_index][1], "status": "failed",
+                              "reason": f"搜尋異常: {outcome}"}, None)
+        else:
+            result, patch = outcome
+        apply_patch(job_index, patch)
+        if result is not None:
+            settled.add(job_index)
+            finalize(job_index, result)
+
+    pending_download = [job_index for job_index in range(total)
+                        if job_index not in settled]
+    for job_index, outcome in _run_phase(
+            pending_download, download_one, min(download_workers, total)):
+        if isinstance(outcome, Exception):
+            result = {"key": jobs[job_index][1], "status": "failed",
+                      "reason": f"下載異常: {outcome}"}
+        else:
+            result = outcome
+        finalize(job_index, result)
 
     return [item or {"key": "", "status": "failed", "reason": "未回報結果"}
             for item in work_results]

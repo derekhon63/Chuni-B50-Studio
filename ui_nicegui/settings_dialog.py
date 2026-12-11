@@ -14,6 +14,7 @@ from ui_nicegui import widgets
 
 SECTIONS = (
     ("general", "一般設定"),
+    ("downloader", "影片下載器"),
     ("library", "曲庫與資料"),
     ("theme", "模板與樣式"),
     ("versions", "版本與定數"),
@@ -75,6 +76,11 @@ def _paint_section(session, style_editor, dark_mode, name: str, panel) -> None:
     """把選中的分類畫進右欄；一般設定在本檔，其餘走 pages.settings 的 builder。"""
     if name == "general":
         _general(session, dark_mode)
+        return
+    if name == "downloader":
+        from ui_nicegui.pages import settings_downloader_panel
+
+        settings_downloader_panel.downloader(session, panel)
         return
     from ui_nicegui.pages import settings as page_settings
 

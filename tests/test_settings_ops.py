@@ -30,13 +30,14 @@
 from __future__ import annotations
 
 import ast
+import base64
 import json
 import os
 import tempfile
 import unittest
 from unittest import mock
 
-from core import paths, prepare_ops, settings_ops, theme_jobs, variables, version_picker
+from core import crawler, paths, prepare_ops, settings_ops, theme_jobs, variables, version_picker
 from core.contracts import CoreError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -62,6 +63,8 @@ def _config() -> dict:
         "SEARCH_MAX_RESULTS": 7,
         "SEARCH_SCAN_PAGES": 2,
         "SEARCH_WAIT_TIME": [3, 8],
+        "SEARCH_CONCURRENCY": 2,
+        "DOWNLOAD_CONCURRENCY": 6,
         # 以下是不會被 apply_settings 寫回的唯讀欄位
         "DATA_ROOT": "../chu-gen",
         "CLIP_PLAY_TIME": 10,
@@ -87,6 +90,8 @@ def _expected_settings() -> dict:
         "search_max_results": 7,
         "search_scan_pages": 2,
         "search_wait_time": [3, 8],
+        "search_concurrency": 2,
+        "download_concurrency": 6,
     }
 
 
@@ -202,6 +207,15 @@ class ApplySettingsTest(unittest.TestCase):
         base = settings_ops.read_settings()["settings"]
         self._invalid(dict(base, search_max_results=0))
         self._invalid(dict(base, search_scan_pages=4))
+        self._invalid(dict(base, search_concurrency=0))
+        self._invalid(dict(base, search_concurrency=6))
+        self._invalid(dict(base, download_concurrency=0))
+        self._invalid(dict(base, download_concurrency=9))
+
+    def test_rejects_non_integer_concurrency(self):
+        base = settings_ops.read_settings()["settings"]
+        self._invalid(dict(base, search_concurrency=True))
+        self._invalid(dict(base, download_concurrency=2.5))
 
     def test_rejects_bad_wait_window(self):
         base = settings_ops.read_settings()["settings"]
@@ -1141,6 +1155,140 @@ class AvailableFontsTest(unittest.TestCase):
         self.assertEqual(fonts, ["a.otf"])
         lister.assert_called_once_with(paths.resolve_app_path(variables.font_path))
         self.assertTrue(settings_ops.fonts_dir().endswith("fonts"))
+
+
+class BilibiliLoginTest(unittest.TestCase):
+    """B 站憑證檢查／掃碼登入／登出：全部 mock `core.crawler`，不連網、不碰真憑證。"""
+
+    def test_check_login_without_credential(self):
+        with mock.patch.object(crawler, "load_credential", return_value=(None, None)):
+            result = settings_ops.bilibili_check_login()
+        self.assertFalse(result["logged_in"])
+        self.assertIn("未登入", result["message"])
+        self.assertEqual(set(result), {"logged_in", "username", "message", "state"})
+
+    def test_check_login_with_credential_reports_username(self):
+        with mock.patch.object(crawler, "load_credential",
+                               return_value=(object(), "tester")):
+            result = settings_ops.bilibili_check_login()
+        self.assertTrue(result["logged_in"])
+        self.assertEqual(result["username"], "tester")
+
+    def test_check_login_failure_is_reported_not_raised(self):
+        with mock.patch.object(crawler, "load_credential",
+                               side_effect=RuntimeError("boom")):
+            result = settings_ops.bilibili_check_login()
+        self.assertFalse(result["logged_in"])
+        self.assertIn("boom", result["message"])
+
+    def test_logout_removes_credential_file(self):
+        with mock.patch.object(crawler, "CREDENTIAL_PATH", "cred.pkl"), \
+                mock.patch.object(settings_ops.os.path, "isfile", return_value=True), \
+                mock.patch.object(settings_ops.os, "remove") as remover:
+            result = settings_ops.bilibili_logout()
+        remover.assert_called_once_with("cred.pkl")
+        self.assertTrue(result["removed"])
+        self.assertFalse(result["logged_in"])
+
+    def test_logout_without_file_is_still_success(self):
+        with mock.patch.object(crawler, "CREDENTIAL_PATH", "cred.pkl"), \
+                mock.patch.object(settings_ops.os.path, "isfile", return_value=False), \
+                mock.patch.object(settings_ops.os, "remove") as remover:
+            result = settings_ops.bilibili_logout()
+        remover.assert_not_called()
+        self.assertFalse(result["removed"])
+
+    def test_logout_failure_becomes_core_error(self):
+        with mock.patch.object(crawler, "CREDENTIAL_PATH", "cred.pkl"), \
+                mock.patch.object(settings_ops.os.path, "isfile", return_value=True), \
+                mock.patch.object(settings_ops.os, "remove", side_effect=OSError("busy")):
+            with self.assertRaises(CoreError) as ctx:
+                settings_ops.bilibili_logout()
+        self.assertEqual(ctx.exception.code, "bilibili_logout_failed")
+
+    def test_start_qr_login_returns_png_data_url(self):
+        class FakeImage:
+            def save(self, buffer, format):  # noqa: A002 - PIL 的介面就是 format
+                buffer.write(b"PNG")
+
+        class FakeSession:
+            def __init__(self, proxy=None):
+                self.proxy = proxy
+
+            def generate_qrcode(self):
+                return FakeImage()
+
+        with mock.patch.object(crawler, "BilibiliQrCodeLoginSession", FakeSession):
+            result = settings_ops.bilibili_start_qr_login("127.0.0.1:7890")
+        self.assertIsInstance(result["session"], FakeSession)
+        self.assertEqual(result["session"].proxy, "127.0.0.1:7890")
+        prefix = "data:image/png;base64,"
+        self.assertTrue(result["qr_data_url"].startswith(prefix))
+        self.assertEqual(base64.b64decode(result["qr_data_url"][len(prefix):]), b"PNG")
+
+    def test_start_qr_login_failure_becomes_core_error(self):
+        class FakeSession:
+            def __init__(self, proxy=None):
+                pass
+
+            def generate_qrcode(self):
+                raise RuntimeError("no net")
+
+        with mock.patch.object(crawler, "BilibiliQrCodeLoginSession", FakeSession):
+            with self.assertRaises(CoreError) as ctx:
+                settings_ops.bilibili_start_qr_login()
+        self.assertEqual(ctx.exception.code, "bilibili_qr_failed")
+
+    def test_poll_waiting_passes_state_through(self):
+        class FakeSession:
+            def check_state(self):
+                return ("waiting", "等掃碼")
+
+            def get_credential(self):
+                raise AssertionError("還沒成功不該取憑證")
+
+        result = settings_ops.bilibili_poll_qr_login(FakeSession())
+        self.assertEqual(result["state"], "waiting")
+        self.assertFalse(result["logged_in"])
+        self.assertEqual(result["message"], "等掃碼")
+
+    def test_poll_success_saves_credential_and_reads_username(self):
+        credential = object()
+
+        class FakeSession:
+            def check_state(self):
+                return ("success", "登录成功！")
+
+            def get_credential(self):
+                return credential
+
+        with mock.patch.object(crawler, "save_credential") as saver, \
+                mock.patch.object(crawler.user, "get_self_info",
+                                  new=mock.Mock(return_value={})), \
+                mock.patch.object(crawler, "sync", return_value={"name": "tester"}):
+            result = settings_ops.bilibili_poll_qr_login(FakeSession())
+        saver.assert_called_once_with(credential, crawler.CREDENTIAL_PATH)
+        self.assertTrue(result["logged_in"])
+        self.assertEqual(result["username"], "tester")
+        self.assertEqual(result["state"], "success")
+
+    def test_poll_save_failure_becomes_core_error(self):
+        class FakeSession:
+            def check_state(self):
+                return ("success", "登录成功！")
+
+            def get_credential(self):
+                return object()
+
+        with mock.patch.object(crawler, "save_credential", side_effect=OSError("disk")):
+            with self.assertRaises(CoreError) as ctx:
+                settings_ops.bilibili_poll_qr_login(FakeSession())
+        self.assertEqual(ctx.exception.code, "bilibili_credential_write_failed")
+
+    def test_poll_rejects_invalid_session(self):
+        with self.assertRaises(CoreError) as ctx:
+            settings_ops.bilibili_poll_qr_login(object())
+        self.assertEqual(ctx.exception.code, "bilibili_qr_invalid")
 
 
 # --------------------------------------------------------------------- 架構守門
