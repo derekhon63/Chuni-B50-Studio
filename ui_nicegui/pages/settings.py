@@ -69,6 +69,17 @@ def register(session) -> None:
                     panel()
 
 
+LIBRARY_COLUMNS = [
+    {"name": "server", "label": "歸屬", "field": "server", "align": "left"},
+    {"name": "source", "label": "用途", "field": "source", "align": "left"},
+    {"name": "count", "label": "曲目數", "field": "count", "align": "right"},
+    {"name": "local", "label": "本地資料版本", "field": "local", "align": "left"},
+    {"name": "remote", "label": "雲端資料版本", "field": "remote", "align": "left"},
+    {"name": "state", "label": "同步狀態", "field": "state", "align": "left"},
+]
+LIBRARY_KEYS = ("server", "source", "count", "local", "remote", "state")
+
+
 # ---------------------------------------------------------------- 曲庫
 def _library(session, panel) -> None:
     state = data_utils.music_data_state()
@@ -82,8 +93,11 @@ def _library(session, panel) -> None:
                                                else "尚未就緒"))).classes("text-xs")
         for problem in (info.get("problems") or [])[:4]:
             ui.label(f"· {problem}").classes("text-[11px] text-amber-300")
-        if info.get("table"):
-            ui.html(f"<div style='font-size:11px;color:#93a1b5'>{info['table']}</div>")
+        rows = info.get("rows") or []
+        if rows:
+            table_rows = [dict(zip(LIBRARY_KEYS, r)) for r in rows]
+            ui.table(columns=LIBRARY_COLUMNS, rows=table_rows,
+                     row_key="server").props("dense flat hide-bottom").classes("w-full")
 
         async def on_update_all() -> None:
             data_utils.start_music_data_update(force=True)
