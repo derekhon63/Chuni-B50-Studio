@@ -31,8 +31,8 @@ from core.contracts import CoreError, NotReady
 # `/api/edit/style` 回在 `ignored`，狀態列會一併顯示，不假裝寫進去了。
 STYLE_DEFAULTS = {"color": "#FFFFFF", "stroke_color": "#111827", "line_spacing": 8}
 
-# 手動「保存文案」先取編輯器目前內容：沒掛好（或資產沒載到）回 null，Python 端中止不寫檔，
-# 免得把空字串寫進去把使用者的文案洗掉。
+# 取編輯器目前內容（保留給未來的顯式保存入口）：沒掛好（或資產沒載到）回 null，Python 端
+# 不得寫檔，免得把空字串寫進去把使用者的文案洗掉。
 GET_VALUE_JS = """(function () {
   var host = document.getElementById('rte-host');
   if (!window.chugenRichText || !host || !host.__rteState) return null;
@@ -41,10 +41,12 @@ GET_VALUE_JS = """(function () {
 
 
 # ---------------------------------------------------------------- 畫面小件
-def mount_host() -> None:
-    """掛載點＋存檔狀態列（狀態文字由 JS 更新；失敗時同一個節點轉紅）。"""
+def mount_host(show_status: bool = False) -> None:
+    """掛載點；`show_status=True` 才多渲染存檔狀態列（預設不渲染，`#rte-status` 只在需要時存在）。"""
     host = ui.html('<div id="rte-host"></div>').classes("w-full")
     host.style("display:block;width:100%;max-width:100%")
+    if not show_status:
+        return
     status_el = ui.html('<div id="rte-status" class="text-[11px] wb-muted">尚未保存改動</div>').classes("w-full")
     status_el.style("display:block;width:100%")
 

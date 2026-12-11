@@ -1,35 +1,33 @@
-"""③ 剪輯右側檢查器：文案／分段／評論圖＋「素材庫」入口（貼圖明細在 `edit_overlay_panel`）。
+"""③ 剪輯右側檢查器：文案／分段（貼圖明細在 `edit_overlay_panel`）＋「素材庫」入口。
 
 從 `edit_panels.py` 拆出來的理由：那支已 361 行，貼圖圖層＋文案分段再塞進去會撞 400 行
-守門線（`tests/test_ui_structure.py`）；貼圖清單再拆一支 `edit_overlay_panel.py`，兩支都在
-350 行內。這裡只做「畫面 ↔ core 存檔層入口」的翻譯：
+守門線（`tests/test_ui_structure.py`）；貼圖清單再拆一支 `edit_overlay_panel.py`。
 
-- 文案／分段／評論圖一律走 `core.clip_edit_ops`（讀檔→改→原子寫回），UI 不碰檔案；
-- 文案編輯器是 `web/components/rich_text.js`（掛載點、狀態列與 data 組裝在 `edit_rte_panel`）：
-  打字停止約 0.3 秒自動 POST `/api/edit/text` 寫回該段，樣式改動 POST `/api/edit/style`，
-  左側監視器只重抓圖層；「保存文案」另外走 `clip_edit_ops.set_clip_text`（內容取自編輯器）；
-- 局部刷新：文案存完只做兩件事——本模組的 `@ui.refreshable` 就地重畫，再用
-  `chugenRefreshPreview()` 重拉當前 (section, idx) 的 `/api/player/payload`，只換
-  text／overlays／board／still 四層（`web/components/player.js`，保留播放進度、不重載
-  視頻流）。底部時間軸 DOM 在 `edit.py` 的 `panels` refreshable 之外，這裡不呼叫
-  `panels.refresh()`；只有拆段／刪段真的改了「段」結構時，才用傳進來的 `refresh` 走一次，
-  讓時間軸與狀態條跟上。
-- 素材庫 tab 已接通（T11～T14）：貼圖圖層在 `edit_overlay_panel`；存檔曲目／過渡影片／
-  B30 模版卡／舊卡由 `edit_insert_panel` 派發、表單在 `edit_insert_forms`。
+文案 tab 只留：分段下拉（多段時）、編輯器標籤、編輯器掛載與資料、編輯器下方的貼圖圖層。
+打字停止約 0.3 秒自動 POST `/api/edit/text` 寫回該段，樣式改動 POST `/api/edit/style`；
+手動保存／拆段／刪段／評論圖按鈕與說明列已移除，文案以編輯器自動保存為準。
+
+局部刷新：貼圖或樣式存完只重抓當前 (section, idx) 的 `/api/player/payload`，只換
+text／overlays／board／still 四層（`web/components/player.js`，保留播放進度、不重載
+視頻流）。底部時間軸 DOM 在 `edit.py` 的 refreshable 之外，這裡不呼叫 `panels.refresh()`。
+
+素材庫 tab 只留新增片段：存檔曲目／過渡影片／B30 模版卡／舊卡由 `edit_insert_panel`
+派發、表單在 `edit_insert_forms`；貼圖圖層改由 `edit_overlay_panel.overlay_section`
+掛在評論 tab 的編輯器下方。
 """
 from __future__ import annotations
 
 from nicegui import ui
 
-from core import clip_edit_ops, paths
+from core import clip_edit_ops
 from core.contracts import CoreError, NotReady
-from ui_nicegui import status, widgets
+from ui_nicegui import widgets
 from ui_nicegui.pages import edit_rte_panel
 
 
 # ---------------------------------------------------------------- 檢查器外框
 def inspector_card(session, state: dict, item: dict | None, clip_id: str, refresh) -> None:
-    """右檢查器：三個 tab 留在原位；文案／分段／評論圖、樣式、素材庫（貼圖＋新增片段）都接通。"""
+    """右檢查器：三個 tab 留在原位；文案／分段（含貼圖圖層）、樣式、素材庫（新增片段）都接通。"""
     with widgets.card(padding="px-3 py-2"):
         if item is None or not clip_id:
             # 主軌 0 段也要留「素材库」：否則第一段永遠插不進來（T11～T14 的死路）。
@@ -42,9 +40,9 @@ def inspector_card(session, state: dict, item: dict | None, clip_id: str, refres
         with ui.tab_panels(tabs, value=tab_comment).classes("w-full"):
             with ui.tab_panel(tab_comment):
                 if item is None or not clip_id:
-                    _no_clip_hint("文案／分段／評論圖")
+                    _no_clip_hint("文案／分段")
                 else:
-                    _comment_tab(session, state, clip_id, refresh)
+                    _comment_tab(session, state, clip_id)
             with ui.tab_panel(tab_style):
                 if item is None or not clip_id:
                     _no_clip_hint("樣式")
@@ -60,13 +58,8 @@ def _no_clip_hint(what: str) -> None:
 
 
 # ---------------------------------------------------------------- 文案／分段
-def _comment_tab(session, state: dict, clip_id: str, refresh) -> None:
-    media = {"image": None}  # 生成的評論圖：{url,name,width,height,path}
-
-    @ui.refreshable
-    def show() -> None:
-        """只有評論圖預覽這一塊：生成後單獨重畫，不重建編輯器（免得吞掉未保存的輸入）。"""
-        _comment_image_block(media)
+def _comment_tab(session, state: dict, clip_id: str) -> None:
+    from ui_nicegui.pages import edit_overlay_panel
 
     @ui.refreshable
     def body() -> None:
@@ -87,27 +80,9 @@ def _comment_tab(session, state: dict, clip_id: str, refresh) -> None:
                 pick.on_value_change(_pick_segment(state, body))
         ui.label(_editor_label(state)).classes("text-xs wb-muted")
         edit_rte_panel.mount_host()
-        with ui.row().classes("gap-2 flex-wrap items-center"):
-            ui.button("保存文案", on_click=_save_text(session, state, clip_id)).props(
-                "dense no-caps")
-            ui.button("拆段", on_click=_split_segment(session, state, clip_id, refresh)
-                      ).props("dense flat no-caps")
-            remove = ui.button("刪段", on_click=_delete_segment(session, state, clip_id, refresh)
-                               ).props("dense flat no-caps")
-            if len(segs) <= 1:
-                remove.disable()
-            ui.button("生成評論圖", on_click=_render_comment_image(session, state, clip_id, media, show)
-                      ).props("dense outline no-caps")
-        ui.label("打字停止後自動寫回這一段的文案；標題、顏色、底色、粗斜底刪、引用／列表與對齊"
-                 "皆直接寫入文案並即時合成到左側監視器。").classes(
-            "text-[11px] wb-muted")
-        ui.label("拆段／刪段／生成評論圖都以「已保存」的文案為準；「保存文案」會先取編輯器"
-                 "目前的內容再寫檔。").classes("text-[11px] wb-muted")
-        show()
-        for index, seg in enumerate(segs):
-            edit_rte_panel.seg_line(index, seg)
         edit_rte_panel.attach(dict(session.paths() or {}), state["section"], clip_id,
                               seg_idx, segs[seg_idx])
+        edit_overlay_panel.overlay_section(session, state, clip_id)
 
     body()
 
@@ -127,93 +102,6 @@ def _pick_segment(state: dict, body):
     return on_pick
 
 
-def _save_text(session, state: dict, clip_id: str):
-    async def on_save() -> None:
-        text = await ui.run_javascript(edit_rte_panel.GET_VALUE_JS)
-        if text is None:
-            edit_rte_panel.set_status("保存失敗：編輯器還沒掛好，請稍後再按一次", bad=True)
-            return
-        result = await widgets.run_task(
-            session, "保存文案", clip_edit_ops.set_clip_text,
-            dict(session.paths() or {}), state["section"], clip_id,
-            str(text), seg_idx=state.get("text_seg", 0))
-        if not result["ok"]:
-            edit_rte_panel.set_status(f"保存失敗：{result.get('error') or '未知錯誤'}", bad=True)
-            return
-        edit_rte_panel.mark_saved(str(text))
-        if not widgets.notify_safe("文案已保存", type="positive"):
-            return
-        _refresh_preview()
-    return on_save
-
-
-def _split_segment(session, state: dict, clip_id: str, refresh):
-    async def on_split() -> None:
-        result = await widgets.run_task(
-            session, "拆段", clip_edit_ops.split_text_segment,
-            dict(session.paths() or {}), state["section"], clip_id,
-            state.get("text_seg", 0))
-        if not result["ok"] or not widgets.notify_safe("已拆成兩段", type="positive"):
-            return
-        _apply_seg_result(state, result["result"])
-        status.forget(session)
-        await refresh()
-    return on_split
-
-
-def _delete_segment(session, state: dict, clip_id: str, refresh):
-    async def on_delete() -> None:
-        result = await widgets.run_task(
-            session, "刪段", clip_edit_ops.delete_text_segment,
-            dict(session.paths() or {}), state["section"], clip_id,
-            state.get("text_seg", 0))
-        if not result["ok"] or not widgets.notify_safe("已刪除該段", type="positive"):
-            return
-        _apply_seg_result(state, result["result"])
-        status.forget(session)
-        await refresh()
-    return on_delete
-
-
-def _render_comment_image(session, state: dict, clip_id: str, media: dict, show):
-    async def on_render() -> None:
-        result = await widgets.run_task(
-            session, "生成評論圖", clip_edit_ops.render_clip_comment_image,
-            dict(session.paths() or {}), state["section"], clip_id,
-            seg_idx=state.get("text_seg", 0))
-        if not result["ok"]:
-            return
-        info = dict(result["result"] or {})
-        media["image"] = {
-            "url": session.media_url(str(info.get("path") or "")),
-            "name": _file_name(info.get("path")),
-            "width": int(info.get("width") or 0),
-            "height": int(info.get("height") or 0),
-            "path": str(info.get("path") or ""),
-        }
-        widgets.notify_safe(
-            f"評論圖已生成：{media['image']['width']}×{media['image']['height']} px",
-            type="positive")
-        show.refresh()
-    return on_render
-
-
-def _comment_image_block(media: dict) -> None:
-    info = media.get("image")
-    if not info:
-        ui.label("尚未生成評論圖（生成後在這裡預覽，檔案落在存檔 image_dir/text/）。").classes(
-            "text-[11px] wb-muted")
-        return
-    if info["url"]:
-        ui.image(info["url"]).classes("rounded").style("max-height:24vh;object-fit:contain")
-        ui.label(f"{info['name']}｜{info['width']}×{info['height']} px").classes(
-            "text-[11px] wb-muted break-all")
-    else:
-        ui.label(f"已生成 {info['name']}（{info['width']}×{info['height']} px），"
-                 f"但檔案不在 /media 白名單內：{info['path']}").classes(
-            "text-[11px] text-amber-300 break-all")
-
-
 # ---------------------------------------------------------------- 樣式（T2-2：文本渲染參數）
 def _style_tab(session, state: dict) -> None:
     """文本渲染參數表單在 `edit_style_panel`（這裡只留入口，避免本檔逼近 400 行）。"""
@@ -222,7 +110,7 @@ def _style_tab(session, state: dict) -> None:
 
 
 def _media_tab(session, state: dict, clip_id: str, refresh) -> None:
-    """貼圖清單在 `edit_overlay_panel`，新增片段表單在 `edit_insert_panel`；這裡只留入口。"""
+    """素材庫只留新增片段表單（`edit_insert_panel`），貼圖已移到評論 tab 的編輯器下方。"""
     from ui_nicegui.pages import edit_overlay_panel
     edit_overlay_panel.media_tab(session, state, clip_id, refresh)
 
@@ -248,14 +136,6 @@ def _seg_index(state: dict, count: int) -> int:
     index = max(0, min(index, max(0, count - 1)))
     state["text_seg"] = index
     return index
-
-
-def _apply_seg_result(state: dict, result) -> None:
-    """拆段／刪段回傳的新選中分段索引寫回 state（下一次刷新就選在它上面）。"""
-    try:
-        state["text_seg"] = max(0, int((result or {}).get("seg_idx") or 0))
-    except (TypeError, ValueError):
-        state["text_seg"] = 0
 
 
 def _as_float(value, default: float) -> float:

@@ -104,6 +104,19 @@ body { background:var(--wb-bg); color:var(--wb-text); }
 .wb-cat-on { background:var(--wb-on) !important; color:var(--wb-on-text) !important; }
 .wb-cat-rail { border-right:1px solid var(--wb-border-soft); }
 .wb-dialog-head { border-bottom:1px solid var(--wb-border-soft); }
+/* ③ 剪輯工作區：窄版單欄（監視器→時間軸→檢查器），≥1180px 雙欄（左監視器／右檢查器，時間軸橫跨）。
+   三個 grid 子項只換 grid-area，DOM 順序固定，`#nle-host` 與 `#pl-video` 不因此重建。 */
+.edit-workspace { display:grid; width:100%; gap:12px; grid-template-columns:minmax(0,1fr);
+                  grid-template-areas:"monitor" "timeline" "inspector"; }
+.edit-area-monitor { grid-area:monitor; min-width:0; }
+.edit-area-inspector { grid-area:inspector; min-width:0; }
+.edit-area-timeline { grid-area:timeline; min-width:0; }
+@media (min-width: 1180px) {
+  .edit-workspace { grid-template-columns:minmax(0, 1.5fr) minmax(360px, 420px);
+                    grid-template-areas:"monitor inspector" "timeline timeline";
+                    align-items:stretch; }
+  .edit-area-monitor > .wb-card, .edit-area-inspector > .wb-card { height:100%; }
+}
 """
 
 

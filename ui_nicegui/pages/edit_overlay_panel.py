@@ -1,8 +1,8 @@
 """③ 剪輯「素材庫」面板：貼圖圖層（新增／改 x,y,scale,opacity／刪除）＋新增片段的類型選擇。
 
-為什麼獨立一支：`edit_inspector.py` 承載文案／分段／評論圖後已 300 行上下，貼圖清單（每張
-四個數值控件＋兩個動作）再放進去就撞 350 行預算，所以按職責切開；共用的小工具（讀單段快照、
-把控件值轉 float、重抓 Program 預覽幀）借自 `edit_inspector`，不複製第二份。
+為什麼獨立一支：`edit_inspector.py` 承載文案／分段後再塞貼圖清單（每張四個數值控件＋兩個
+動作）就撞 350 行預算，所以按職責切開；共用的小工具（讀單段快照、把控件值轉 float、重抓
+Program 預覽幀）借自 `edit_inspector`，不複製第二份。
 
 新增片段（存檔曲目／過渡影片／B30 模版卡／舊卡）的類型 chip 留在這裡，選中後把表單委託
 `edit_insert_panel`（表單本體在 `edit_insert_forms`，這裡不持有插入邏輯）。
@@ -46,17 +46,18 @@ OVERLAY_FIELDS = (
 
 
 def media_tab(session, state: dict, clip_id: str, refresh) -> None:
-    """素材庫：上面是貼圖圖層，下面是新增片段（類型 chip＋對應表單）。
+    """素材庫：只留新增片段（類型 chip＋對應表單）。
 
-    主軌 0 段（`clip_id` 為空）時只掛「新增片段」：貼圖要有片段才有意義，
-    但第一段必須能從這裡插進來，否則 T11～T14 在空主軌上等於死路。
+    貼圖圖層已移到「评论 & 贴图」tab 的編輯器下方（`overlay_section`）；`clip_id` 保留在
+    簽名裡給既有呼叫端相容，這裡不再使用。
     """
-    if not clip_id:
-        edit_insert_panel.sync_insert_state(session, state)
-        edit_insert_panel.background_status_block(session, state, refresh)
-        insert_area(session, state, refresh)
-        return
+    edit_insert_panel.sync_insert_state(session, state)
+    edit_insert_panel.background_status_block(session, state, refresh)
+    insert_area(session, state, refresh)
 
+
+def overlay_section(session, state: dict, clip_id: str) -> None:
+    """貼圖圖層：圖片路徑、x／y／scale／opacity、新增鈕與現有清單（掛在評論區編輯器下方）。"""
     cache = {"items": None}
 
     @ui.refreshable
@@ -85,10 +86,6 @@ def media_tab(session, state: dict, clip_id: str, refresh) -> None:
         ui.label("UI 不驗檔；路徑不存在時 core 會擋（overlay_path_missing）。").classes(
             "text-[11px] wb-muted")
     lists()
-    ui.separator()
-    edit_insert_panel.sync_insert_state(session, state)
-    edit_insert_panel.background_status_block(session, state, refresh)
-    insert_area(session, state, refresh)
 
 
 def insert_area(session, state: dict, refresh) -> None:
@@ -204,4 +201,4 @@ def _delete_overlay(session, state: dict, clip_id: str, overlay: dict, cache: di
     return on_delete
 
 
-__all__ = ["insert_area", "media_tab"]
+__all__ = ["insert_area", "media_tab", "overlay_section"]

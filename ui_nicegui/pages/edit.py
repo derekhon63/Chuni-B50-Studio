@@ -1,7 +1,8 @@
 """③ 剪輯：照舊版排版的剪輯工作台。
 
 頁面順序照 `st_pages/4_Edit_Video_Content.py`：
-  頂部狀態條 → B50 版本 →（左監視器 1.22 ／右檢查器 1.28）→ 底部全寬時間軸 → 進階／危險區域
+  頂部狀態條 → B50 版本 → 響應式工作區（窄版單欄；≥1180px 左監視器／右檢查器＋橫跨時間軸）
+  → 進階／危險區域
 
 為什麼不照 Streamlit 的交互：舊頁每次改動都 `st.rerun()` 整頁重畫；這裡
 - 拖曳／剪開時間軸 → JS 直接 POST `/api/edit/event`（core 判定＋寫檔），元件就地更新；
@@ -107,7 +108,7 @@ window.chugenRteAttach = function (host, ctx) {
     window.chugenRteStatus('已保存 ' + stamp(), false);
     return true;
   }
-  // 手動「保存文案」由 Python 端寫檔成功後呼叫同一個 markSaved（不重建編輯器）。
+  // 外部顯式保存入口（若日後恢復）可在寫檔成功後呼叫 markSaved，不重建編輯器。
   window.__chugenRteMarkers = { markSaved: markSaved };
 
   function repaint() {
@@ -239,19 +240,20 @@ def register(session) -> None:
 
             if session.paths():
                 refresh = _refresh(session, state, targets)
-                with ui.row().classes("w-full gap-3 items-start"):
-                    with ui.column().classes("w-[48%] min-w-0 gap-2"):
+                with ui.element("div").classes("edit-workspace w-full"):
+                    with ui.column().classes("edit-area-monitor min-w-0 gap-2"):
                         monitor = edit_player.monitor_card(session, state, refresh)
-                    with ui.column().classes("flex-1 min-w-0 gap-2"):
+                    with ui.column().classes("edit-area-inspector min-w-0 gap-2"):
 
                         @ui.refreshable
                         def inspector_panel() -> None:
                             edit_panels.inspector_card(session, state, refresh)
 
                         inspector_panel()
+                    with ui.column().classes("edit-area-timeline min-w-0 gap-2"):
+                        edit_panels.timeline_card(session, state)
                 targets.extend((top_panels, monitor["header"], monitor["source"],
                                 inspector_panel))
-                edit_panels.timeline_card(session, state)
                 edit_panels.advanced_card(session, state, refresh)
                 _mount_timeline(session, state)
                 ui.timer(0.6, _poll(session, state, targets))
