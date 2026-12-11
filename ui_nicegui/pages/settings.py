@@ -139,6 +139,15 @@ def _folder_buttons() -> None:
 
 
 # ---------------------------------------------------------------- 模板
+def _initial_theme_name(current: str, options) -> str:
+    """設定頁預設選中：`custom_` 前綴先剝掉再比對，讓自訂樣式存檔也有 chip 高亮。"""
+    bare = current[len("custom_"):] if current.startswith("custom_") else current
+    names = [str(theme["name"]) for theme in options]
+    if bare in names:
+        return bare
+    return current or (names[0] if names else "")
+
+
 def _theme(session, panel, style_editor=None) -> None:
     with widgets.card():
         ui.label("模板與樣式").classes("text-sm font-bold")
@@ -152,7 +161,7 @@ def _theme(session, panel, style_editor=None) -> None:
         except (CoreError, NotReady) as exc:
             ui.label(f"讀不到模板：{exc}").classes("text-xs text-red-300")
             return
-        chosen = {"name": current or (options[0]["name"] if options else "")}
+        chosen = {"name": _initial_theme_name(current, options)}
         ui.label(f"目前模板：{current or '尚未套用'}").classes("text-xs wb-muted")
         chips = ui.row().classes("gap-2 flex-wrap")
 

@@ -75,22 +75,31 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
 
             ui.button("改 B50 分數", on_click=on_open_score).props("dense flat no-caps")
 
+        try:
+            options = settings_ops.list_themes()
+            theme_error = ""
+        except (CoreError, NotReady) as exc:
+            options, theme_error = [], str(exc)
+        # 選取狀態必須活在 refreshable 之外：點其他 chip 觸發 themes.refresh() 時，
+        # 不能又被存檔裡的舊 current（帶 custom_）重置回原本套用的模板。
+        chosen = {"name": _initial_theme(session, options)}
+
         @ui.refreshable
         def themes() -> None:
-            paths = session.paths() or {}
-            try:
-                options = settings_ops.list_themes()
-            except (CoreError, NotReady) as exc:
-                ui.label(f"讀不到模板：{exc}").classes("text-xs text-red-300")
+            if theme_error:
+                ui.label(f"讀不到模板：{theme_error}").classes("text-xs text-red-300")
                 return
+            names = [str(theme["name"]) for theme in options]
+            if not chosen["name"] or chosen["name"] not in names:
+                chosen["name"] = _initial_theme(session, options)
+            paths = session.paths() or {}
             current = str(save_state.read_theme(paths) or "")
             ui.label(f"目前模板：{current or '尚未套用'}").classes("text-xs wb-muted")
-            chosen = {"name": current or (options[0]["name"] if options else "")}
             with ui.row().classes("gap-2 flex-wrap items-center"):
                 for theme in options:
-                    widgets.chip(
-                        str(theme["name"]), theme["name"] == current,
-                        _theme_picker(chosen, theme["name"], themes))
+                    name = str(theme["name"])
+                    widgets.chip(name, name == chosen["name"],
+                                 _theme_picker(chosen, name, themes))
                 regen = ui.switch("套用後重畫已生成素材", value=False)
                 ui.button("套用模板", on_click=_apply_theme(session, chosen, regen, themes,
                                                          body)).props(
@@ -111,6 +120,16 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
 
         ui.button("進階樣式編輯（座標／顏色）", on_click=on_open_style).props(
             "dense flat no-caps")
+
+
+def _initial_theme(session, options) -> str:
+    """預設選中的模板：存檔的 `custom_` 前綴先剝掉再比對，對不上就退回第一個。"""
+    paths = session.paths() or {}
+    current = str(save_state.read_theme(paths) or "")
+    if current.startswith("custom_"):
+        current = current[len("custom_"):]
+    names = [str(theme["name"]) for theme in options]
+    return current if current in names else (names[0] if names else "")
 
 
 def _theme_picker(chosen: dict, name: str, refresher) -> None:
