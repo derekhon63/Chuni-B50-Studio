@@ -440,6 +440,36 @@ def upsert_overlay_image(save_paths, section, clip_id, overlay: dict) -> dict:
             "overlay_images": [dict(ov) for ov in result]}
 
 
+ALLOWED_OVERLAY_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+
+
+def save_overlay_upload(save_paths, filename: str, raw_bytes: bytes) -> dict:
+    """把使用者上傳的貼圖圖片落檔到存檔目錄的 `overlays/`，回傳可存入設定檔的路徑。"""
+    if not raw_bytes:
+        raise CoreError("overlay_invalid", "上傳的圖片內容為空")
+    base = os.path.basename(str(filename or "overlay.png")).strip()
+    stem, ext = os.path.splitext(base)
+    ext = ext.lower()
+    if ext not in ALLOWED_OVERLAY_EXTS:
+        raise CoreError("overlay_invalid", "僅支援 PNG／JPG／WebP／GIF 圖片")
+    image_dir = str((save_paths or {}).get("image_dir") or "")
+    if not image_dir:
+        raise CoreError("save_paths_invalid", "存檔路徑不完整（缺 image_dir）")
+    overlay_dir = os.path.join(paths.resolve_data_path(image_dir), "overlays")
+    os.makedirs(overlay_dir, exist_ok=True)
+    safe_stem = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in stem).strip("_") or "overlay"
+    saved_name = f"{safe_stem[:48]}_{uuid.uuid4().hex[:8]}{ext}"
+    abs_path = os.path.abspath(os.path.join(overlay_dir, saved_name))
+    with open(abs_path, "wb") as handle:
+        handle.write(raw_bytes)
+    root = os.path.abspath(paths.data_root())
+    try:
+        stored = os.path.relpath(abs_path, root) if os.path.commonpath([abs_path, root]) == root else abs_path
+    except ValueError:
+        stored = abs_path
+    return {"path": stored, "filename": saved_name}
+
+
 def delete_overlay_image(save_paths, section, clip_id, overlay_id: str) -> dict:
     """依 overlay id 刪掉一張貼圖並回寫存檔；找不到就丟 overlay_not_found。"""
     name = _section(section)
@@ -526,5 +556,5 @@ def render_clip_comment_image(save_paths, section, clip_id, *, seg_idx: int = 0)
 __all__ = [
     "list_clips", "move_clip", "set_range", "set_video_file", "set_video_url",
     "get_clip_detail", "set_clip_text", "split_text_segment", "delete_text_segment",
-    "upsert_overlay_image", "delete_overlay_image", "render_clip_comment_image",
+    "upsert_overlay_image", "save_overlay_upload", "delete_overlay_image", "render_clip_comment_image",
 ]
