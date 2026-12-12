@@ -172,5 +172,57 @@ class BlackBackgroundTest(unittest.TestCase):
         self.assertIsNone(paths.get_video_duration(missing))
 
 
+class ClipPathDataRootResolutionTest(unittest.TestCase):
+    """Web UI 的 cwd 在 APP_ROOT 而存檔路徑錨在 DATA_ROOT：相對路徑必須能解到 DATA_ROOT。"""
+
+    def test_relative_paths_resolve_against_data_root(self):
+        import shutil
+        from unittest import mock
+
+        render_cpu = importlib.import_module("core.render_cpu")
+        tmp_data = _workspace_tmp("data_root_ut_")
+        self.addCleanup(shutil.rmtree, tmp_data, ignore_errors=True)
+
+        vid_rel = os.path.join("videos", "downloads", "2514-MASTER.mp4")
+        img_rel = os.path.join("b30_datas", "player", "t1", "images", "background", "New_19.png")
+        seg_rel = os.path.join("b30_datas", "player", "t1", "images", "fullbg", "New_19_s1.png")
+        for rel in (vid_rel, img_rel, seg_rel):
+            full = os.path.join(tmp_data, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as f:
+                f.write(b"fake-bytes")
+
+        clip = {
+            "id": "2514",
+            "duration": 10.0,
+            "video": vid_rel,
+            "main_image": img_rel,
+            "full_image": "",
+            "text_segments": [
+                {"start": 0.0, "end": 5.0, "text": "a", "full_image": seg_rel},
+                {"start": 5.0, "end": 10.0, "text": "b", "full_image": ""},
+            ],
+        }
+
+        with mock.patch.object(
+            render_cpu,
+            "resolve_data_path",
+            side_effect=lambda p: p if os.path.isabs(p) else os.path.normpath(os.path.join(tmp_data, p)),
+        ):
+            v = render_cpu.resolve_clip_video_path(clip)
+            img = render_cpu.resolve_clip_board_image(clip)
+            tl = render_cpu.resolve_clip_overlay_timeline(clip, img, 10.0)
+            fp1 = render_cpu.clip_render_signature(clip)
+            # 改動檔案內容後，指紋必須跟著變（驗證 _file_stamp 也走了 DATA_ROOT 解析）
+            with open(os.path.join(tmp_data, img_rel), "wb") as f:
+                f.write(b"fake-bytes-modified-longer")
+            fp2 = render_cpu.clip_render_signature(clip)
+
+        self.assertEqual(v, os.path.abspath(os.path.join(tmp_data, vid_rel)).replace("\\", "/"))
+        self.assertEqual(img, os.path.abspath(os.path.join(tmp_data, img_rel)).replace("\\", "/"))
+        self.assertEqual(tl[0][2], os.path.abspath(os.path.join(tmp_data, seg_rel)).replace("\\", "/"))
+        self.assertNotEqual(fp1, fp2)
+
+
 if __name__ == "__main__":
     unittest.main()

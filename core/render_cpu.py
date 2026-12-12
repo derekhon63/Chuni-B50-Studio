@@ -12,7 +12,8 @@ from core.data_utils import sort_video_files
 from core.page_utils import format_time_difference
 from core.image_common import board_has_transparency, file_stamp_unix as _file_stamp
 from core.ffmpeg import build_loudnorm_filter, measure_audio_loudnorm
-from core.paths import (is_artifact_valid, load_config, save_config, resolve_app_path,
+from core.paths import (is_artifact_valid, load_config, save_config,
+                        resolve_app_path, resolve_data_path,
                         ERROR_LOG_DIR, TEMP_GENERATED_DIR)
 from core.variables import (REVERSE_LEVEL_LABELS, image_root_path,
                              SOFTWARE_ENCODER, fallback_encoder_on_failure)
@@ -56,6 +57,21 @@ class MissingClipInputError(ValueError):
     """
 
 
+def _resolve_clip_path(raw: Optional[str]) -> str:
+    """解析片段配置裡的素材路徑：絕對路徑原樣回；相對路徑優先錨在 DATA_ROOT
+    （CHUGEN_DATA_ROOT），不存在時再退回當前 cwd，兼顧 Web UI 與 CLI／單測。
+    """
+    text = (raw or '').strip()
+    if not text:
+        return ''
+    if os.path.isabs(text):
+        return text
+    in_data = resolve_data_path(text)
+    if os.path.exists(in_data):
+        return in_data
+    return text
+
+
 def resolve_clip_video_path(clip_config: dict) -> str:
     """谱面视频路径的唯一判据，**两条渲染路共用**。
 
@@ -64,8 +80,9 @@ def resolve_clip_video_path(clip_config: dict) -> str:
     现在两边都走这里：同一个异常类型、同一段可操作文案。
     """
     video = (clip_config.get('video') or '').strip()
-    if video and os.path.exists(video):
-        return os.path.abspath(video).replace('\\', '/')
+    resolved = _resolve_clip_path(video)
+    if resolved and os.path.exists(resolved):
+        return os.path.abspath(resolved).replace('\\', '/')
     raise MissingClipInputError(
         f"谱面视频不可用（video 字段是空路径或文件不存在：{video or '（空）'}）"
         "—— 到【搜索、检查和下载视频】页补齐，或把视频按 曲ID-难度.mp4 放进 "
@@ -90,8 +107,9 @@ def resolve_clip_board_image(clip_config: dict) -> str:
     full_image = (clip_config.get('full_image') or '').strip()
     main_image = (clip_config.get('main_image') or '').strip()
     for cand in (full_image, main_image):
-        if cand and is_artifact_valid(cand):
-            return os.path.abspath(cand).replace('\\', '/')
+        resolved = _resolve_clip_path(cand)
+        if resolved and is_artifact_valid(resolved):
+            return os.path.abspath(resolved).replace('\\', '/')
     raise MissingClipInputError(
         "成绩板图片不可用（main_image 与 full_image 都指向不存在的文件："
         f"{main_image or '（空）'} ｜ {full_image or '（空）'}）"
@@ -124,8 +142,9 @@ def resolve_clip_overlay_timeline(
         if e <= s:
             continue
         cand = (tseg.get('full_image') or '').strip()
-        if cand and is_artifact_valid(cand):
-            img_path: Optional[str] = os.path.abspath(cand).replace('\\', '/')
+        resolved = _resolve_clip_path(cand)
+        if resolved and is_artifact_valid(resolved):
+            img_path: Optional[str] = os.path.abspath(resolved).replace('\\', '/')
         else:
             img_path = default_image
         timeline.append((s, e, img_path))
@@ -200,7 +219,7 @@ def clip_render_signature(config: dict, bg_offset: float = 0.0) -> str:
                 'start': ts.get('start'),
                 'end': ts.get('end'),
                 'text': ts.get('text'),
-                'img': _file_stamp(ts.get('full_image')),
+                'img': _file_stamp(_resolve_clip_path(ts.get('full_image'))),
             }
             for ts in config['text_segments']
             if isinstance(ts, dict)
@@ -216,7 +235,7 @@ def clip_render_signature(config: dict, bg_offset: float = 0.0) -> str:
         'no_overlay': config.get('no_overlay'),
         'no_sound': config.get('no_sound'),
         'bg_offset': round(float(bg_offset or 0.0), 3),
-        'src': {name: _file_stamp(config.get(name))
+        'src': {name: _file_stamp(_resolve_clip_path(config.get(name)))
                 for name in ('main_image', 'full_image', 'video')},
     })
 
@@ -664,12 +683,13 @@ class InfoSegmentGenerator(VideoGenerator):
         if not raw:
             print(f"信息: 片段 {clip_id} 声明了底图页但没有底图路径，按纯背景渲染")
             return None
-        if not is_artifact_valid(raw):
+        resolved = _resolve_clip_path(raw)
+        if not is_artifact_valid(resolved):
             # 降级必须说破：勾了背景板却渲出纯背景，不能让人以为底图生效了
             print(f"信息: 片段 {clip_id} 的底图不存在（{raw}），本次按纯背景渲染"
                   f"{'（背景板页）' if bg_page else ''}")
             return None
-        return os.path.abspath(raw).replace('\\', '/')
+        return os.path.abspath(resolved).replace('\\', '/')
 
     def _get_bg_audio_path(self, clip_config: dict) -> Optional[str]:
         """获取背景音频路径"""
@@ -679,7 +699,7 @@ class InfoSegmentGenerator(VideoGenerator):
         # 勾了静音反而会把 BGM 路径带回去
         if clip_config.get('no_sound'):
             return None
-        path = os.path.abspath(f"{audios_path}/bgm.mp3").replace('\\', '/')
+        path = resolve_app_path(f"{audios_path}/bgm.mp3").replace('\\', '/')
         return path if os.path.exists(path) else None
     
     # def _build_ffmpeg_command(self, clip_config: dict, bg_video_path: str,
@@ -1036,7 +1056,7 @@ class VideoSegmentGenerator(VideoGenerator):
                 a_chain = f'[0:a]atrim=duration={duration},asetpts=PTS-STARTPTS{self._a_fx}[a_out]'
             return input_args, v_chain + a_chain, 'a_out'
         
-        bg_video_path = os.path.abspath(f"{bgclips_path}/bg.mp4").replace('\\', '/')
+        bg_video_path = resolve_app_path(f"{bgclips_path}/bg.mp4").replace('\\', '/')
         # 模板有專屬底圖（例 mmj 的舞台圖）時，「底圖」那一層改用它的影片，
         # 而且不再套 darkness（底圖本身已含色彩填色）。
         try:
