@@ -39,7 +39,7 @@ def register(session) -> None:
         lang = session.language
         with shell.frame(i18n.t("export.title", lang), session=session, active="/export"):
             state = {"plan": {}, "filter": "全部", "force": False, "limit": None,
-                     "threads": 4, "lines": [], "form": {}, "form_error": ""}
+                     "threads": 4, "lines": [], "last_output": "", "form": {}, "form_error": ""}
 
             async def refresh_plan() -> None:
                 await plan_block.refresh()
@@ -82,7 +82,23 @@ def register(session) -> None:
                 if not state["lines"]:
                     return
                 with widgets.card():
-                    ui.label(i18n.t("export.result", lang)).classes("text-sm font-bold")
+                    with ui.row().classes("w-full items-center gap-2 flex-wrap"):
+                        ui.label(i18n.t("export.result", lang)).classes("text-sm font-bold")
+                        ui.space()
+                        target = (
+                            state.get("last_output")
+                            or str((state.get("plan") or {}).get("output") or "")
+                            or str((state.get("plan") or {}).get("clips_dir") or "")
+                        )
+                        if target:
+                            def on_open_result(p: str = target) -> None:
+                                open_file_explorer(p)
+
+                            ui.button(
+                                i18n.t("export.open_output", lang),
+                                on_click=on_open_result,
+                                color=None,
+                            ).props("outline dense no-caps")
                     for line in state["lines"]:
                         ui.label(line).classes("text-xs")
 
@@ -319,11 +335,14 @@ async def _run(session, state: dict, label: str, fn, plan_block, result_block,
     result = await widgets.run_task(session, label, fn, dict(paths), **kwargs)
     alive = widgets.ui_alive()
     if result["ok"]:
-        state["lines"] = _lines(label, result["result"] or {}, lang)
+        payload = result["result"] or {}
+        state["last_output"] = _extract_output_path(payload)
+        state["lines"] = _lines(label, payload, lang)
         session.log(i18n.t("widgets.log_done", lang, label=label), "ok")
         if alive:
             ui.notify(i18n.t("widgets.log_done", lang, label=label), type="positive")
     else:
+        state["last_output"] = ""
         state["lines"] = [i18n.t("widgets.task_failed", lang, label=label,
                                  error=result["error"])]
     status.forget(session)
@@ -334,12 +353,25 @@ async def _run(session, state: dict, label: str, fn, plan_block, result_block,
     await plan_block.refresh()
 
 
+def _extract_output_path(result: dict) -> str:
+    """從任務結果（含 export_all 的 steps）提取成片或片段目錄路徑。"""
+    if result.get("output"):
+        return str(result["output"])
+    for step in reversed(result.get("steps") or []):
+        if isinstance(step, dict) and step.get("output"):
+            return str(step["output"])
+    if result.get("clips_dir"):
+        return str(result["clips_dir"])
+    return ""
+
+
 def _lines(label: str, result: dict, lang: str) -> list:
     out = [f"{label}｜" + "｜".join(
         f"{key} {result[key]}" for key in ("ok", "total", "failed", "segments")
         if isinstance(result.get(key), (int, str)) and result[key] != "")]
-    if result.get("output"):
-        out.append(i18n.t("export.line.output", lang, output=result["output"]))
+    output_path = _extract_output_path(result)
+    if output_path:
+        out.append(i18n.t("export.line.output", lang, output=output_path))
     if result.get("duration"):
         out.append(i18n.t("export.line.duration", lang,
                           duration=widgets.clock_text(result["duration"])))

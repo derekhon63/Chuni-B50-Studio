@@ -277,14 +277,34 @@ def get_video_duration(video_path):
 
 
 def open_file_explorer(path):
-    """用系統檔案總管打開路徑（脫離 UI 框架的 OS 動作）。"""
+    """用系統檔案總管打開路徑（脫離 UI 框架的 OS 動作）。
+
+    傳入檔案路徑時在 Windows 用 ``explorer /select,<path>`` 直接高亮該檔；
+    傳入目錄或尚不存在的路徑時打開所在目錄。Windows 的 explorer.exe 成功時
+    常回傳 exit code 1，故改用非阻塞 Popen 避免誤判失敗或卡住事件迴圈。
+    """
+    if not path:
+        return False
+    norm = os.path.normpath(os.path.abspath(str(path)))
+    is_file = os.path.isfile(norm)
+    target_dir = os.path.dirname(norm) if is_file else (
+        norm if os.path.isdir(norm) else os.path.dirname(norm)
+    )
+    if not is_file and not os.path.isdir(target_dir):
+        return False
     try:
         if platform.system() == "Windows":
-            subprocess.run(["explorer", path], check=True)
+            if is_file:
+                subprocess.Popen(["explorer", f"/select,{norm}"])
+            else:
+                subprocess.Popen(["explorer", target_dir])
         elif platform.system() == "Darwin":
-            subprocess.run(["open", path], check=True)
+            if is_file:
+                subprocess.Popen(["open", "-R", norm])
+            else:
+                subprocess.Popen(["open", target_dir])
         elif platform.system() == "Linux":
-            subprocess.run(["xdg-open", path], check=True)
+            subprocess.Popen(["xdg-open", target_dir])
         return True
     except Exception:  # noqa: BLE001
         return False
