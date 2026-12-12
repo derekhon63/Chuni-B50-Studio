@@ -116,7 +116,7 @@
   position: absolute;
   inset: 0;
   display: block;
-  z-index: 6;
+  z-index: 82;
   pointer-events: none;
 }
 

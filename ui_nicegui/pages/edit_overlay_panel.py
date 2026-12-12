@@ -76,13 +76,16 @@ def overlay_section(session, state: dict, clip_id: str) -> None:
             _overlay_row(session, state, clip_id, overlay, cache, lists)
 
     ui.label(i18n.t("edit.overlay.hint", session.language)).classes("text-xs wb-muted")
-    holder = {"path": "", "name": ""}
-    picked_label = ui.label("").classes("text-[11px] wb-muted")
-    picked_label.visible = False
+    uploader_ref = {"el": None}
 
     async def on_upload(event) -> None:
-        raw = event.content.read()
-        name = str(getattr(event, "name", "") or "overlay.png")
+        up_file = getattr(event, "file", None)
+        if up_file is not None:
+            raw = await up_file.read()
+            name = str(getattr(up_file, "name", "") or "overlay.png")
+        else:
+            raw = event.content.read()
+            name = str(getattr(event, "name", "") or "overlay.png")
         result = await widgets.run_task(
             session, i18n.t("edit.task.upload_overlay", session.language),
             clip_edit_ops.save_overlay_upload,
@@ -90,24 +93,21 @@ def overlay_section(session, state: dict, clip_id: str) -> None:
         if not result["ok"]:
             return
         data = result["result"] or {}
-        holder["path"] = str(data.get("path") or "")
-        holder["name"] = str(data.get("filename") or name)
-        picked_label.text = i18n.t("edit.overlay.uploaded", session.language, name=holder["name"])
-        picked_label.visible = True
-        widgets.notify_safe(picked_label.text, type="positive")
+        saved_path = str(data.get("path") or "").strip()
+        if not saved_path:
+            return
+        overlay = {"id": "", "path": saved_path, "x": 0.5, "y": 0.5, "scale": 0.25, "opacity": 1.0}
+        await _apply_overlay(session, state, clip_id, overlay, cache, lists,
+                             i18n.t("edit.overlay.added", session.language))
+        if uploader_ref["el"] is not None:
+            uploader_ref["el"].reset()
 
-    ui.upload(
+    uploader_ref["el"] = ui.upload(
         on_upload=on_upload,
         auto_upload=True,
         max_file_size=16 * 1024 * 1024,
         label=i18n.t("edit.overlay.upload_label", session.language),
     ).props("flat dense accept=image/png,image/jpeg,image/webp,image/gif").classes("w-full")
-    new_fields = _overlay_controls({"x": 0.5, "y": 0.5, "scale": 0.25, "opacity": 1.0})
-    with ui.row().classes("gap-2 items-center flex-wrap"):
-        ui.button(
-            i18n.t("edit.overlay.add", session.language),
-            on_click=_add_overlay(session, state, clip_id, holder, picked_label, new_fields, cache, lists),
-        ).props("dense no-caps")
     lists()
 
 
@@ -176,24 +176,6 @@ def _overlay_payload(overlay: dict, fields: dict) -> dict:
     for key, _step, _low, _high in OVERLAY_FIELDS:
         out[key] = _as_float(fields[key].value, float(overlay.get(key) or 0.0))
     return out
-
-
-def _add_overlay(session, state: dict, clip_id: str, holder: dict, picked_label,
-                 fields: dict, cache: dict, lists):
-    async def on_add() -> None:
-        overlay = _overlay_payload({}, fields)
-        overlay["path"] = str(holder.get("path") or "").strip()
-        if not overlay["path"]:
-            widgets.notify_safe(i18n.t("edit.overlay.path_required", session.language),
-                                type="warning")
-            return
-        await _apply_overlay(session, state, clip_id, overlay, cache, lists,
-                             i18n.t("edit.overlay.added", session.language))
-        holder["path"] = ""
-        holder["name"] = ""
-        picked_label.text = ""
-        picked_label.visible = False
-    return on_add
 
 
 def _save_overlay(session, state: dict, clip_id: str, overlay: dict, fields: dict,
