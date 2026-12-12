@@ -3,7 +3,6 @@
 提供视频片段生成、音频处理、视频拼接等功能
 """
 
-import numpy as np
 from datetime import datetime
 from queue import Queue, Empty
 import hashlib, json, os, threading, subprocess, time, collections
@@ -12,6 +11,7 @@ from typing import Any, Dict, List, Tuple, Optional
 from core.data_utils import sort_video_files
 from core.page_utils import format_time_difference
 from core.image_common import board_has_transparency, file_stamp_unix as _file_stamp
+from core.ffmpeg import build_loudnorm_filter, measure_audio_loudnorm
 from core.paths import (is_artifact_valid, load_config, save_config, resolve_app_path,
                         ERROR_LOG_DIR, TEMP_GENERATED_DIR)
 from core.variables import (REVERSE_LEVEL_LABELS, image_root_path,
@@ -20,7 +20,6 @@ from core.variables import (REVERSE_LEVEL_LABELS, image_root_path,
 
 # ==================== 常量定义 ====================
 
-DEFAULT_AUDIO_TARGET_DBFS = -20
 DEFAULT_FPS = 60
 DEFAULT_AUDIO_BITRATE = "320k"
 DEFAULT_AUDIO_CODEC = "aac"
@@ -30,8 +29,6 @@ DEFAULT_PIXEL_FORMAT = "yuv420p"
 DEFAULT_MAX_MUXING_QUEUE_SIZE = "4096"
 DEFAULT_THREADS = 0
 DEFAULT_THREAD_TYPE = "frame"
-GAIN_CLIP_MIN = 0.1
-GAIN_CLIP_MAX = 3.0
 
 # 路径类型说明：
 # - output_path: 片段最终输出路径，ffmpeg 单次编码直写（先 .part 再原子改名）
@@ -172,12 +169,12 @@ def global_render_signature(encoder_param: dict, style_config: dict,
         'height': position.get('height'),
         'transition': 'bake' if bake_fades else 'xfade',
         'trans_enabled': bool(trans.get('enabled')),
-        # 响度口径的版本号。修复前 Quadrants 路的 main 片段不施加逐段增益
-        # （QuadRenderer 里 volume_adjust_db 写死 0），修复后两路共用
-        # measure_audio_gain_db。这个键必须进指纹：否则升级前渲好的 GPU 片段会被
-        # 判"新鲜"继续用，跟修复后补渲的那几段差 5~10 dB 拼在同一片子里，
-        # 而界面上看不出来。代价是升级后第一次渲染会整批重编（两条路各一次）。
-        'loudness': 'per-clip-v2',
+        # 响度口径的版本号：旧版是 RMS→volume 增益（per-clip-v2），现在换成 2-pass
+        # EBU R128 loudnorm（linear=true）。两者对同一素材的增益与动态处理不同，键必须
+        # 跟着升版：否则升级前渲好的片段会被判"新鲜"继续用，旧增益段与新 loudnorm 段
+        # 混在同一条 -c copy 的拼接里相差数 dB，而界面上看不出来。代价是升级后第一次
+        # 渲染会整批重编。
+        'loudness': 'loudnorm_ebu_r128_i-14_tp-1.5_linear',
     }
     # duration 只在启用转场时影响产物（xfade/acrossfade 的窗口长度，或片段内烘焙的
     # 淡变时长）。禁用转场时它被两边都忽略——旧写法无条件收进指纹，改一个不生效的
@@ -254,23 +251,11 @@ def write_render_manifest(final_clips_dir: str, global_sig: str,
 
 # ==================== 音频处理 ====================
 
-def measure_audio_gain_db(audio_path: Optional[str], start: float = 0,
-                          duration: Optional[float] = None) -> Optional[float]:
-    """算出把该音频段对齐到 DEFAULT_AUDIO_TARGET_DBFS 所需的增益 (dB)。
-
-    与旧 MoviePy 实现同一套语义：测 RMS → 求差 → 线性增益限在 [0.1, 3.0]
-    （换算成 dB 即 [-20, +9.54]）。测量交给 RenderIO 的 volumedetect 探测，
-    它按 (path, start, duration) 缓存，多片段共用同一条 BGM 只跑一次子进程。
-    返回 None 表示不施加增益（无音频 / 静音页 / 测量失败）。
-    """
-    if not audio_path or not os.path.exists(audio_path):
-        return None
-    from core.ffmpeg import _measure_audio_rms
-    rms_db = _measure_audio_rms(audio_path, start, duration)
-    if rms_db == -20.0:            # 探测失败的兜底值：宁可不均衡也别把整段推爆
-        return None
-    delta = DEFAULT_AUDIO_TARGET_DBFS - rms_db
-    return max(20 * np.log10(GAIN_CLIP_MIN), min(20 * np.log10(GAIN_CLIP_MAX), delta))
+# 旧 measure_audio_gain_db（RMS→volume 增益）已下架：响度对齐改由 2-pass EBU R128
+# loudnorm 完成，量测与滤镜字串都在 core.ffmpeg（measure_audio_loudnorm／
+# build_loudnorm_filter），本模块只在渲染循环里串接。旧常量
+# DEFAULT_AUDIO_TARGET_DBFS／GAIN_CLIP_MIN／GAIN_CLIP_MAX 一并移除，避免留下
+# 两套口径。
 
 
 # ==================== 视频生成 ====================
@@ -327,11 +312,17 @@ class VideoGenerator:
         self.last_error = ''
 
     def _build_effects(self, duration: float, fade_duration: float,
-                       gain_db: Optional[float]) -> Tuple[str, str]:
+                       loudnorm_filter: Optional[str] = None) -> Tuple[str, str]:
         """返回 (视频滤镜后缀, 音频滤镜后缀)，直接接在滤镜链末尾的标签之前。
 
         fade 与 MoviePy 的 FadeIn/FadeOut 同义（对黑场淡入淡出）；片段短到容不下
         两次淡变时按比例压缩淡变时长，避免出现负数起始点。
+
+        loudnorm 必须排在 afade **之前**：先按整段做一次静态线性响度校正，再淡入淡出；
+        反过来的话淡变后的电平和 Pass 1 量到的素材不是同一件事，淡出尾段还会被
+        loudnorm 再拉回去。loudnorm 内部工作采样率会升到 192kHz，紧跟一个
+        aresample 拉回本模块的输出采样率（_build_base_ffmpeg_args 的 -ar 是最后一道
+        保险，两道都指向 DEFAULT_AUDIO_SAMPLE_RATE）。旧 volume=...dB 增益已下架。
 
         音频末尾固定补/裁到 duration 整长并按样本数重建 PTS：AAC 一帧 1024 样本
         （44.1kHz 下 23.2ms）不整除片段长度，产物音频会比视频长一点点。单看一个
@@ -346,11 +337,11 @@ class VideoGenerator:
             v_fx = (f',fade=t=in:st=0:d={fade:.3f}'
                     f',fade=t=out:st={duration - fade:.3f}:d={fade:.3f}')
         a_fx = ''
+        if loudnorm_filter:
+            a_fx = f',{loudnorm_filter},aresample={DEFAULT_AUDIO_SAMPLE_RATE}'
         if fade > 0:
-            a_fx = (f',afade=t=in:st=0:d={fade:.3f}'
-                    f',afade=t=out:st={duration - fade:.3f}:d={fade:.3f}')
-        if gain_db is not None and abs(gain_db) > 0.01:
-            a_fx += f',volume={gain_db:.2f}dB'
+            a_fx += (f',afade=t=in:st=0:d={fade:.3f}'
+                     f',afade=t=out:st={duration - fade:.3f}:d={fade:.3f}')
         if duration > 0:
             a_fx += f',apad,atrim=0:{duration:.3f},asetpts=N/SR/TB'
         return v_fx, a_fx
@@ -521,14 +512,14 @@ class InfoSegmentGenerator(VideoGenerator):
     
     def generate(self, clip_config: dict, output_path: str,
                  fade_duration: float = 0.0,
-                 gain_db: Optional[float] = None) -> bool:
+                 loudnorm_filter: Optional[str] = None) -> bool:
         """生成信息片段，单次编码直接写到最终路径
 
         Args:
             clip_config: 片段配置
             output_path: 最终输出文件路径（片段目录里的 {前缀}_{id}.mp4）
             fade_duration: 淡入淡出时长，0 表示不烘焙转场
-            gain_db: 响度对齐增益 (dB)，None 表示不施加
+            loudnorm_filter: Pass 2 loudnorm 滤镜字串，None 表示不套（静音页／量测失败）
 
         Returns:
             成功 True / 失败 False
@@ -546,7 +537,7 @@ class InfoSegmentGenerator(VideoGenerator):
 
         self._v_fx, self._a_fx = self._build_effects(
             float(clip_config['duration']), fade_duration,
-            gain_db if bg_audio_path else None)
+            loudnorm_filter if bg_audio_path else None)
 
         # 构建FFmpeg命令
         input_args, filter_complex, audio_stream = self._build_ffmpeg_command(
@@ -842,14 +833,14 @@ class VideoSegmentGenerator(VideoGenerator):
     
     def generate(self, clip_config: dict, output_path: str,
                  fade_duration: float = 0.0,
-                 gain_db: Optional[float] = None) -> bool:
+                 loudnorm_filter: Optional[str] = None) -> bool:
         """生成视频片段（谱面确认 + 成绩图），单次编码直接写到最终路径
 
         Args:
             clip_config: 片段配置
             output_path: 最终输出文件路径（片段目录里的 {前缀}_{id}.mp4）
             fade_duration: 淡入淡出时长，0 表示不烘焙转场
-            gain_db: 响度对齐增益 (dB)，None 表示不施加
+            loudnorm_filter: Pass 2 loudnorm 滤镜字串，None 表示不套（量测失败）
 
         Returns:
             成功 True / 失败 False
@@ -857,7 +848,7 @@ class VideoSegmentGenerator(VideoGenerator):
         start_time_generation = time.time()
 
         self._v_fx, self._a_fx = self._build_effects(
-            float(clip_config['duration']), fade_duration, gain_db)
+            float(clip_config['duration']), fade_duration, loudnorm_filter)
 
         # 构建FFmpeg命令
         try:
@@ -1611,8 +1602,12 @@ def render_all_video_clips(
                 try:
                     duration = float(config.get('duration', 0) or 0)
                     audio_path, audio_start = generator.get_audio_source(config)
-                    gain_db = measure_audio_gain_db(audio_path, audio_start, duration)
-                    ok = generator.generate(config, final_output_file, fade_duration, gain_db)
+                    # 2-pass：Pass 1 量这段素材的响度（带缓存），Pass 2 的 linear 滤镜
+                    # 在 _build_effects 里排在 afade 之前。量测失败回 None → 不套滤镜。
+                    loudnorm_filter = build_loudnorm_filter(
+                        measure_audio_loudnorm(audio_path, audio_start, duration))
+                    ok = generator.generate(config, final_output_file, fade_duration,
+                                            loudnorm_filter)
                 except MissingClipInputError as e:
                     # get_audio_source 也会走 _get_video_path：缺素材要在这一程就定性，
                     # 不能等 subprocess 拿到 None 再抛那种接不住的 TypeError

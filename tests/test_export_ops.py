@@ -13,7 +13,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
@@ -30,6 +29,20 @@ FORBIDDEN_IMPORTS = {"streamlit", "nicegui", "utils"}
 # ---------------------------------------------------------------------------
 # 測試夾具
 # ---------------------------------------------------------------------------
+
+
+def _workspace_tmp(prefix: str) -> str:
+    """在 workspace 的 `_tmp/` 下開唯一目錄（沙箱下 tempfile 的 0o700 DACL 會被拒寫）。"""
+    base = os.path.join(APP_ROOT, "_tmp")
+    os.makedirs(base, exist_ok=True)
+    for _ in range(100):
+        path = os.path.join(base, f"{prefix}{os.urandom(4).hex()}")
+        try:
+            os.makedirs(path)
+            return path
+        except FileExistsError:
+            continue
+    raise RuntimeError("無法建立測試暫存目錄")
 
 
 def _video_config(main_ids=(101, 102)):
@@ -52,7 +65,7 @@ def _video_config(main_ids=(101, 102)):
 
 def _fake_save(video_config=None):
     """造一份最小存檔目錄；回 (save_paths, video_config, cleanup_root)。"""
-    root = tempfile.mkdtemp(prefix="export_ops_ut_")
+    root = _workspace_tmp("export_ops_ut_")
     save_dir = os.path.join(root, "b30_datas", "tester", "20260101_000000")
     for sub in ("images", "videos"):
         os.makedirs(os.path.join(save_dir, sub), exist_ok=True)
@@ -718,7 +731,7 @@ class _RecordingGenerator:
     def get_audio_source(self, config):
         return _AUDIO
 
-    def generate(self, config, out_path, fade_duration, gain_db):
+    def generate(self, config, out_path, fade_duration, loudnorm_filter):
         _RecordingGenerator.records.append({
             "name": os.path.basename(out_path),
             "bg_offset": config.get("bg_offset"),
@@ -740,7 +753,7 @@ class OnlyNamesRenderTest(unittest.TestCase):
         from core import render_cpu
 
         self.render_cpu = render_cpu
-        self.root = tempfile.mkdtemp(prefix="only_names_ut_")
+        self.root = _workspace_tmp("only_names_ut_")
         self.addCleanup(shutil.rmtree, self.root, True)
         self.clips_dir = os.path.join(self.root, "videos")
         os.makedirs(self.clips_dir, exist_ok=True)
@@ -763,8 +776,8 @@ class OnlyNamesRenderTest(unittest.TestCase):
                                        side_effect=lambda path: self.black_bg))
         stack.enter_context(mock.patch("core.render_cpu.gen_black_video",
                                        side_effect=AssertionError("不該真的造底板")))
-        stack.enter_context(mock.patch("core.render_cpu.measure_audio_gain_db",
-                                       return_value=0.0))
+        stack.enter_context(mock.patch("core.render_cpu.measure_audio_loudnorm",
+                                       return_value=None))
         stack.enter_context(mock.patch("core.render_cpu.VideoSegmentGenerator",
                                        _RecordingGenerator))
         stack.enter_context(mock.patch("core.render_cpu.InfoSegmentGenerator",

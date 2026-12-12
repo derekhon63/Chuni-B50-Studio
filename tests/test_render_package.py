@@ -5,7 +5,7 @@
 `core/ffmpeg.py`。這個測試釘住三件事：
 
 1. 兩個模組都能在乾淨子進程 import（不靠本測試進程的載入順序）。
-2. `core.render_cpu` 依賴的延遲 import 目標都在 `core.ffmpeg` 裡（缺了會在渲染中途才炸）。
+2. `core.render_cpu` 依賴的 `core.ffmpeg` 符號都在（缺了會在渲染中途才炸）。
 3. `core.render_gpu` 不會回來——以前的版本把「整包可 import」當守門，結果守的是一個
    本來就該消失的套件。
 """
@@ -29,15 +29,32 @@ RENDER_MODULES = (
 )
 FORBIDDEN = {"streamlit", "nicegui", "utils"}
 
-# render_cpu 在函式內延遲 import 的符號：模組本身 import 不會碰到，缺了要到渲染時才炸。
+# render_cpu 依賴 core.ffmpeg 的符號（頂部 import 與函式內延遲 import 都有）：
+# 缺了要到渲染時才炸。
 FFMPEG_SYMBOLS = (
     "get_ffmpeg_binary", "get_ffprobe_binary", "resolve_encoder", "encoder_tuning",
-    "run_owned_complete", "render_checkpoint", "_measure_audio_rms",
+    "run_owned_complete", "render_checkpoint", "measure_audio_loudnorm",
+    "build_loudnorm_filter", "DEFAULT_LOUDNORM_I", "DEFAULT_LOUDNORM_TP",
+    "DEFAULT_LOUDNORM_LRA",
 )
 RENDER_CPU_SYMBOLS = (
     "gen_black_video", "render_all_video_clips", "concat_clip_list",
     "combine_full_video_direct", "board_has_transparency", "clip_is_fresh",
 )
+
+
+def _workspace_tmp(prefix: str) -> str:
+    """在 workspace 的 `_tmp/` 下開唯一目錄（沙箱下 tempfile 的 0o700 DACL 會被拒寫）。"""
+    base = os.path.join(APP_ROOT, "_tmp")
+    os.makedirs(base, exist_ok=True)
+    for _ in range(100):
+        path = os.path.join(base, f"{prefix}{os.urandom(4).hex()}")
+        try:
+            os.makedirs(path)
+            return path
+        except FileExistsError:
+            continue
+    raise RuntimeError("無法建立測試暫存目錄")
 
 
 def _render_files():
@@ -73,6 +90,16 @@ class RenderPackageImportTest(unittest.TestCase):
             self.assertTrue(hasattr(render_cpu, name), f"core.render_cpu 缺 {name}")
         for name in FFMPEG_SYMBOLS:
             self.assertTrue(hasattr(ffmpeg, name), f"core.ffmpeg 缺 {name}")
+
+    def test_legacy_rms_measure_is_gone(self):
+        """旧 RMS 口径必须整组下架：留着它就会有人再拿平均值当响度用。"""
+        ffmpeg = importlib.import_module("core.ffmpeg")
+        render_cpu = importlib.import_module("core.render_cpu")
+        for name in ("_measure_audio_rms", "_audio_rms_cache"):
+            self.assertFalse(hasattr(ffmpeg, name), f"core.ffmpeg 不該再有 {name}")
+        for name in ("measure_audio_gain_db", "DEFAULT_AUDIO_TARGET_DBFS",
+                     "GAIN_CLIP_MIN", "GAIN_CLIP_MAX"):
+            self.assertFalse(hasattr(render_cpu, name), f"core.render_cpu 不該再有 {name}")
 
     def test_render_gpu_package_is_gone(self):
         """整包刪掉的東西不許以任何形式回來（含殘留的 __pycache__／空目錄）。"""
@@ -116,13 +143,12 @@ class BlackBackgroundTest(unittest.TestCase):
 
     def test_generates_black_video_and_reads_duration(self):
         import shutil
-        import tempfile
         from unittest import mock
 
         self._require_ffmpeg()
         render_cpu = importlib.import_module("core.render_cpu")
         paths = importlib.import_module("core.paths")
-        tmp = tempfile.mkdtemp(prefix="black_bg_ut_")
+        tmp = _workspace_tmp("black_bg_ut_")
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
 
         with mock.patch("core.variables.bgclips_path", tmp):
@@ -137,12 +163,13 @@ class BlackBackgroundTest(unittest.TestCase):
 
     def test_missing_file_duration_is_none(self):
         """探不到就回 None，不能當 0 用（呼叫方都靠 is None 判斷）。"""
-        import tempfile
+        import shutil
 
         paths = importlib.import_module("core.paths")
-        with tempfile.TemporaryDirectory() as tmp:
-            missing = os.path.join(tmp, "no_such.mp4")
-            self.assertIsNone(paths.get_video_duration(missing))
+        tmp = _workspace_tmp("paths_ut_")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        missing = os.path.join(tmp, "no_such.mp4")
+        self.assertIsNone(paths.get_video_duration(missing))
 
 
 if __name__ == "__main__":

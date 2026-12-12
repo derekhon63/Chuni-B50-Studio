@@ -14,7 +14,8 @@ FileNotFoundError）逐字相同，差別只在「應用根怎麼來」：舊版
 * `resolve_encoder`＋`encoder_tuning`：本批實際要用的編碼器（判據只此一份）。
 * `run_owned_complete`：把 Popen 登記給當前渲染任務，取消能真的終止 ffmpeg。
 * `render_checkpoint`：寫幀熱路徑上的取消檢查點。
-* `_measure_audio_rms`：loudnorm 前的 RMS 量測（帶進程內快取）。
+* `measure_audio_loudnorm`／`build_loudnorm_filter`：2-pass EBU R128 的量測與
+  第二遍線性校正濾鏡（量測結果帶進程內快取）。
 * `get_ffprobe_binary`：ffprobe 定位（優先 ffmpeg 同目錄，其次 PATH），量時長用。
 
 另外把原本住在 `SafeRender` 的取消協議（`RenderJob`／`RenderCancelled`）一起搬了過來：
@@ -29,6 +30,8 @@ Reader 類，以及 SafeRender 的 loudnorm 與 IslandConcat 的 xfade；這些�
 """
 from __future__ import annotations
 
+import json
+import math
 import os
 import re
 import shutil
@@ -184,44 +187,176 @@ def resolve_encoder(encoder_param: dict) -> str:
 
 
 # ============================================================================
-# 音頻響度測量
+# 音頻響度測量：2-pass EBU R128 loudnorm
 # ============================================================================
+# 舊做法是 volumedetect 的 mean_volume（RMS 平均值）→ 一個 volume 增益。平均值沒有
+# 峰值／動態資訊，安靜段被整體推高、大動態曲目容易削波或聽起來被抽吸。這裡改成
+# 業界標準的 2-pass loudnorm：Pass 1 只量（I/TP/LRA/thresh/offset），Pass 2 用
+# linear=true 做**靜態**線性增益（不啟動動態壓縮），輸出響度對齊 -14 LUFS。
+# Pass 1 任何失敗（缺檔／靜音 -inf／非有限值／逾時／ffmpeg 失敗）一律回 None，
+# 呼叫方據此「不套濾鏡」，絕不拿殘缺的 measured_* 去跑第二遍。
 
-# (path, start, duration) -> RMS dB；避免對同一音頻（如各 info 片段共用的 bgm.mp3）
-# 重複 spawn ffmpeg volumedetect 子進程。只緩存成功值，不緩存失敗兜底 -20.0。
-_audio_rms_cache = {}
+DEFAULT_LOUDNORM_I = -14.0
+DEFAULT_LOUDNORM_TP = -1.5
+DEFAULT_LOUDNORM_LRA = 11.0
+
+# Pass 2 loudnorm 需要的 measured_* 欄位（名稱沿用 ffmpeg 的 JSON 輸出）。
+_LOUDNORM_JSON_FIELDS = ('input_i', 'input_tp', 'input_lra',
+                         'input_thresh', 'target_offset')
+
+# (abspath, mtime_ns, size, start, duration, (target_i, target_tp, target_lra))
+# -> measured dict。只緩存成功值：失敗（尤其逾時）若也記住，換了檔案也救不回來。
+_audio_loudnorm_cache = {}
 
 
-def _measure_audio_rms(audio_path: str, start: float = 0,
-                       duration: Optional[float] = None) -> float:
-    """用 FFmpeg volumedetect 測量音頻片段 RMS 電平 (dB)，失敗返回 -20.0。
+def _finite_float(value) -> Optional[float]:
+    """把 ffmpeg 輸出的字串轉成有限浮點；-inf／nan／非數字一律回 None。"""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
-    結果按 (path, start, duration) 緩存：同一 bgm 被多個 info 片段測量時只跑一次子進程。
+
+def _parse_loudnorm_json(stderr: str) -> Optional[dict]:
+    """取 stderr 裡**最後一個**含 loudnorm 欄位的 JSON 物件。
+
+    ffmpeg 會把 JSON 印在一般日誌之間，且同一段可能出現多個 `{...}`（濾鏡設定、
+    進度資訊）。從尾端往前找第一個欄位齊全且能 json.loads 的物件，才不會抓到殘缺塊。
     """
-    key = (audio_path, round(float(start), 2),
-           round(float(duration), 2) if duration else None)
-    cached = _audio_rms_cache.get(key)
-    if cached is not None:
-        return cached
+    if not stderr:
+        return None
+    for match in reversed(list(re.finditer(r'\{[^{}]*\}', stderr, re.S))):
+        try:
+            data = json.loads(match.group(0))
+        except (TypeError, ValueError):
+            continue
+        if isinstance(data, dict) and all(k in data for k in _LOUDNORM_JSON_FIELDS):
+            return data
+    return None
 
-    cmd = [get_ffmpeg_binary('ffmpeg'), '-hide_banner', '-loglevel', 'info']
-    if start > 0:
-        cmd += ['-ss', str(start)]
-    if duration:
-        cmd += ['-t', str(duration)]
-    cmd += ['-i', audio_path, '-af', 'volumedetect', '-f', 'null', '-']
+
+def measure_audio_loudnorm(audio_path: str, start: float = 0,
+                           duration: Optional[float] = None, *,
+                           target_i: float = DEFAULT_LOUDNORM_I,
+                           target_tp: float = DEFAULT_LOUDNORM_TP,
+                           target_lra: float = DEFAULT_LOUDNORM_LRA
+                           ) -> Optional[dict]:
+    """Pass 1：只解音訊跑 loudnorm，回傳可用於第二遍的 measured 參數。
+
+    回傳 dict 含 ``input_i``／``input_tp``／``input_lra``／``input_thresh``／
+    ``target_offset``（float）與目標值；回 None 表示不該套響度濾鏡（缺檔、靜音
+    的 ``input_i == "-inf"``、非有限浮點、超過 30 秒、ffmpeg 非零返回碼、找不到
+    JSON）。快取鍵包含絕對路徑、mtime_ns、size、量測區間與目標參數：同一條 BGM
+    被多個片段共用只 spawn 一次子進程，檔案被替換時自動失效。
+    """
+    if not audio_path:
+        return None
+    try:
+        stat = os.stat(audio_path)
+    except OSError:
+        return None
+    try:
+        start_f = float(start or 0)
+        duration_f = None if duration is None else float(duration)
+        targets = (float(target_i), float(target_tp), float(target_lra))
+    except (TypeError, ValueError):
+        return None
+    if duration_f is not None and duration_f <= 0:
+        duration_f = None
+
+    key = (os.path.abspath(audio_path), stat.st_mtime_ns, stat.st_size,
+           round(start_f, 3),
+           None if duration_f is None else round(duration_f, 3), targets)
+    cached = _audio_loudnorm_cache.get(key)
+    if cached is not None:
+        return dict(cached)
+
+    loudnorm = (f'loudnorm=I={targets[0]}:TP={targets[1]}:LRA={targets[2]}'
+                f':print_format=json')
+    cmd = [get_ffmpeg_binary('ffmpeg'), '-hide_banner', '-nostats', '-loglevel', 'info']
+    if start_f > 0:
+        cmd += ['-ss', f'{start_f:.3f}']
+    cmd += ['-i', audio_path]
+    if duration_f is not None:
+        cmd += ['-t', f'{duration_f:.3f}']
+    # 只解音訊（-vn）：量響度不需要解畫面，長片段或高解析源才不會把時間花在解碼視頻。
+    cmd += ['-vn', '-af', loudnorm, '-f', 'null', '-']
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=30)
-        match = re.search(r'mean_volume:\s*([-\d.]+)\s*dB', result.stderr)
-        if match:
-            val = float(match.group(1))
-            _audio_rms_cache[key] = val
-            return val
-    except Exception as e:
-        print(f"[ffmpeg] Warning: 音頻RMS測量失敗: {e}")
-    return -20.0
+            cmd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+            timeout=30, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except subprocess.TimeoutExpired:
+        print(f"[ffmpeg] Warning: loudnorm 量測逾時（>30s），本段不套響度濾鏡: {audio_path}")
+        return None
+    except Exception as e:  # noqa: BLE001 - 量測失敗不該讓整段渲染停擺
+        print(f"[ffmpeg] Warning: loudnorm 量測失敗: {e}")
+        return None
+
+    stderr = result.stderr or ''
+    if result.returncode != 0:
+        tail = (stderr.strip().splitlines() or [''])[-1][-200:]
+        print(f"[ffmpeg] Warning: loudnorm 量測返回碼 {result.returncode}，"
+              f"本段不套響度濾鏡: {tail}")
+        return None
+    data = _parse_loudnorm_json(stderr)
+    if data is None:
+        print("[ffmpeg] Warning: loudnorm 量測輸出找不到 JSON，本段不套響度濾鏡")
+        return None
+
+    measured = {}
+    for field_name in _LOUDNORM_JSON_FIELDS:
+        value = _finite_float(data.get(field_name))
+        if value is None:
+            # 整段靜音時 input_i 是 -inf；nan/inf 進了 linear 濾鏡會產出 NaN 樣本
+            return None
+        measured[field_name] = value
+    measured.update({'target_i': targets[0], 'target_tp': targets[1],
+                     'target_lra': targets[2]})
+    _audio_loudnorm_cache[key] = dict(measured)
+    return measured
+
+
+def build_loudnorm_filter(measured: Optional[dict], *,
+                          target_i: float = DEFAULT_LOUDNORM_I,
+                          target_tp: float = DEFAULT_LOUDNORM_TP,
+                          target_lra: float = DEFAULT_LOUDNORM_LRA
+                          ) -> Optional[str]:
+    """Pass 2：把 Pass 1 的 measured 參數組成 linear=true 的 loudnorm 濾鏡字串。
+
+    回 None = 不套濾鏡（量測失敗或參數殘缺）。``linear=true`` 是硬性要求：它讓
+    ffmpeg 只做靜態線性增益，不會像 1-pass 的動態模式那樣逐幀壓縮把人聲／鼓點壓出
+    抽吸感。濾鏡本身會把內部工作採樣率升到 192kHz，呼叫方需在鏈尾用 ``-ar`` 或
+    ``aresample`` 拉回原本的輸出採樣率。
+    """
+    if not isinstance(measured, dict):
+        return None
+    try:
+        input_i = float(measured['input_i'])
+        input_tp = float(measured['input_tp'])
+        input_lra = float(measured['input_lra'])
+        input_thresh = float(measured['input_thresh'])
+        target_offset = float(measured['target_offset'])
+        out_i = float(target_i)
+        out_tp = float(target_tp)
+        out_lra = float(target_lra)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not all(math.isfinite(v) for v in
+               (input_i, input_tp, input_lra, input_thresh, target_offset,
+                out_i, out_tp, out_lra)):
+        return None
+
+    return (
+        f'loudnorm=I={out_i}:TP={out_tp}:LRA={out_lra}'
+        f':measured_I={input_i:.2f}'
+        f':measured_TP={input_tp:.2f}'
+        f':measured_LRA={input_lra:.2f}'
+        f':measured_thresh={input_thresh:.2f}'
+        f':offset={target_offset:.2f}'
+        f':linear=true:print_format=summary'
+    )
 
 
 # ============================================================================
