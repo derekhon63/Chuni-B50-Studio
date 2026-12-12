@@ -47,6 +47,11 @@
   let liveHandler = null;
   // 事件請求序號：只採信最後一次請求的回應，避免連點時舊回應蓋掉新狀態。
   let requestSeq = 0;
+  // A1 波形快取：整條時間軸只抓一次；縮放／捲動／選取只重畫 canvas，不重抓。
+  // `waveformSig` 是「目前這份 peaks 對應的片段簽章」，只有片段或入出點變了才換。
+  let waveformPeaks = {};
+  let waveformSig = '';
+  let waveformSeq = 0;
 
   function toPayload(value) {
     if (typeof value === 'string') {
@@ -146,6 +151,97 @@
     const m = Math.floor(s / 60);
     const r = s % 60;
     return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+
+  // A1 波形的簽章：只含「波形會變」的欄位（片段身分＋入出點＋靜音），
+  // 選取／縮放／捲動都不在內，所以點一下不會重抓。
+  function waveformSignature(items) {
+    return JSON.stringify(items.map((it) => [
+      it.section,
+      it.idx,
+      it.label || '',
+      it.sub || '',
+      Math.round(Number(it.dur || 0) * 1000),
+      Math.round(Number(it.start || 0) * 1000),
+      Math.round(Number(it.end || 0) * 1000),
+      Boolean(it.no_sound),
+    ]));
+  }
+
+  // Premiere Pro 風格上下對稱波形：以中線為軸，峰值往上下對稱長；
+  // 頂到近 0 dB（>= 0.95）的桶標紅。沒有波形資料（未載入／缺片／無音軌）畫細中線。
+  function drawWaveforms() {
+    const dark = document.body.classList.contains('body--dark');
+    const waveColor = dark ? '#67e8f9' : '#0e7490';
+    const hotColor = '#f87171';
+    const midColor = dark ? 'rgba(163, 163, 163, 0.5)' : 'rgba(14, 116, 144, 0.35)';
+    const dpr = Math.max(1, Number(window.devicePixelRatio) || 1);
+    stage.querySelectorAll('canvas.nle-wave-canvas').forEach((canvas) => {
+      const rawW = canvas.clientWidth || 0;
+      const rawH = canvas.clientHeight || 0;
+      if (!rawW || !rawH) return; // 尚未佈局（例如頁面被隱藏）就先不畫
+      const cssW = Math.round(rawW);
+      const cssH = Math.round(rawH);
+      const pxW = Math.max(1, Math.round(cssW * dpr));
+      const pxH = Math.max(1, Math.round(cssH * dpr));
+      if (canvas.width !== pxW || canvas.height !== pxH) {
+        canvas.width = pxW;
+        canvas.height = pxH;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, pxW, pxH);
+      const mid = pxH / 2;
+      const wf = waveformPeaks[canvas.dataset.wfKey || ''];
+      const peaks = (wf && wf.status === 'ok' && Array.isArray(wf.peaks)) ? wf.peaks : [];
+      if (!peaks.length) {
+        ctx.strokeStyle = midColor;
+        ctx.lineWidth = dpr;
+        ctx.beginPath();
+        ctx.moveTo(0, mid);
+        ctx.lineTo(pxW, mid);
+        ctx.stroke();
+        return;
+      }
+      const binW = pxW / peaks.length;
+      for (let i = 0; i < peaks.length; i += 1) {
+        const norm = Math.max(0, Math.min(1, Number(peaks[i]) || 0));
+        if (norm <= 0.005) continue;
+        const half = Math.max(dpr * 0.5, norm * (pxH / 2 - dpr));
+        ctx.fillStyle = norm >= 0.95 ? hotColor : waveColor;
+        ctx.fillRect(i * binW, mid - half, Math.max(1, binW + 0.5), half * 2);
+      }
+    });
+  }
+
+  // 簽章沒變就直接重畫（用快取）；變了才背景抓一次。抓取不擋時間軸首屏，
+  // 回應回來前先畫中線；舊回應（簽章已換）直接丟掉。
+  function ensureWaveforms(sig) {
+    if (sig === waveformSig) {
+      drawWaveforms();
+      return;
+    }
+    waveformSig = sig;
+    waveformPeaks = {};
+    if (!allItems.length) return;
+    const seq = ++waveformSeq;
+    fetch('/api/edit/waveforms', { headers: { Accept: 'application/json' } })
+      .then((res) => res.json().catch(() => null).then((body) => ({ res, body })))
+      .then((result) => {
+        if (seq !== waveformSeq) return;
+        const { res, body } = result;
+        if (!res.ok || !body || body.ok !== true) {
+          console.warn('[chugen-timeline] 波形載入失敗：',
+            (body && body.message) || ('HTTP ' + res.status));
+          return;
+        }
+        waveformPeaks = (body.waveforms && typeof body.waveforms === 'object')
+          ? body.waveforms
+          : {};
+        drawWaveforms();
+      })
+      .catch(() => null);
   }
 
   function emitAction(payload) {
@@ -263,9 +359,13 @@
     const a1Html = positioned.map((it) => {
       const muted = Boolean(it.no_sound);
       const selCls = it.isSel ? 'selected' : '';
+      // 靜音段維持「⊘ 静音」；其餘先掛空 canvas，波形由背景抓取後就地補畫。
+      const inner = muted
+        ? `<span>${tr('muted', '⊘ 静音')}</span>`
+        : `<canvas class="nle-wave-canvas" data-wf-key="${it.section}:${it.idx}"></canvas><span class="nle-a1-tag">BGM</span>`;
       return `
         <div class="nle-a1-block ${muted ? 'muted-audio' : ''} ${selCls}" data-sec="${it.section}" data-idx="${it.idx}" style="width:${it.w}px">
-          ${muted ? `<span>${tr('muted', '⊘ 静音')}</span>` : '<span class="nle-wave"></span><span>BGM</span>'}
+          ${inner}
         </div>
       `;
     }).join('');
@@ -309,6 +409,10 @@
     }
 
     applyLivePlayhead();
+
+    // 波形先畫中線（首屏立刻有回饋），再依簽章決定是否背景抓取；縮放／選取只會走到重畫。
+    drawWaveforms();
+    ensureWaveforms(waveformSignature(positioned));
 
     // 1. 點擊時間標尺跳轉或設定當前片段切點
     const ruler = stage.querySelector('#nle-ruler');    if (ruler) {
@@ -437,6 +541,8 @@
           handle.onpointercancel = null;
           handle.classList.remove('active');
           setTimeout(() => { isTrimming = false; }, 50);
+          // 拖曳期間塊寬已變，canvas 位圖要按新尺寸重畫（快取還在，不會重抓）。
+          drawWaveforms();
           if (nextDur !== origDur) {
             emitAction({ type: 'resize', section: sec, idx, duration: nextDur });
           } else {

@@ -347,18 +347,22 @@
   color: #64748b;
 }
 #nle-shell .nle-a1-block.selected { border-color: #2563eb; }
-#nle-shell .nle-wave {
-  flex: 1;
-  height: 10px;
+#nle-shell .nle-wave-canvas {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 16px;
+  display: block;
   margin-right: 4px;
-  background-image: repeating-linear-gradient(
-    90deg,
-    rgba(14, 116, 144, 0.5) 0px,
-    rgba(14, 116, 144, 0.5) 2px,
-    transparent 2px,
-    transparent 5px
-  );
-  opacity: 0.75;
+  pointer-events: none;
+}
+#nle-shell .nle-a1-tag {
+  flex: 0 0 auto;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: #0e7490;
+  opacity: 0.85;
 }
 
 /* ================================================================
@@ -560,12 +564,6 @@ body.body--dark #nle-shell .nle-a1-block.selected {
   border-color: #ffffff;
 }
 
-body.body--dark #nle-shell .nle-wave {
-  background-image: repeating-linear-gradient(
-    90deg,
-    rgba(163, 163, 163, 0.55) 0px,
-    rgba(163, 163, 163, 0.55) 2px,
-    transparent 2px,
-    transparent 5px
-  );
+body.body--dark #nle-shell .nle-a1-tag {
+  color: #a3a3a3;
 }

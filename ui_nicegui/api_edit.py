@@ -14,6 +14,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Body
 
 from core import clip_edit_ops, save_index, settings_ops, timeline_commands
+from core.audio_waveform import extract_timeline_waveforms
 from core.contracts import CoreError, NotReady
 from core.paths import DEFAULT_SAVE_ROOT
 from core.timeline_ops import load_video_config, save_video_config
@@ -246,7 +247,8 @@ def _update_overlay(session: EditSession, event: dict) -> dict:
 
 
 def build_edit_router(session: EditSession) -> APIRouter:
-    """建立 `/api/edit/state`、`/api/edit/event`、`/api/edit/text`、`/api/edit/style` 四條路由。"""
+    """建立 `/api/edit/state`、`/api/edit/event`、`/api/edit/text`、`/api/edit/style`、
+    `/api/edit/waveforms` 五條路由。"""
     router = APIRouter()
 
     @router.get("/api/edit/state")
@@ -257,6 +259,28 @@ def build_edit_router(session: EditSession) -> APIRouter:
             return {"ok": False, "ready": False, "message": str(exc)}
         except CoreError as exc:
             return {"ok": False, "ready": False, "message": exc.message}
+
+    @router.get("/api/edit/waveforms")
+    def read_waveforms() -> dict:
+        """A1 軌波形：FFmpeg 抽 dB 峰值（落盤快取），前端在時間軸首屏後背景抓。
+
+        端點只轉接：解析目前存檔 → `core.audio_waveform.extract_timeline_waveforms`。
+        抽不到音軌／缺片是資料狀態（`status` 欄位），不是 HTTP 錯誤；只有讀不到存檔或
+        未預期例外才回 `ok=false`。
+        """
+        try:
+            paths = session.paths()
+            if not paths:
+                raise NotReady("尚未選擇存檔", hint="先到「存檔」頁選一份存檔，再回到時間軸")
+            video_config = load_video_config(paths["video_config"])
+            waveforms = extract_timeline_waveforms(dict(paths), video_config)
+            return {"ok": True, "waveforms": waveforms}
+        except NotReady as exc:
+            return {"ok": False, "message": str(exc)}
+        except CoreError as exc:
+            return {"ok": False, "message": exc.message}
+        except Exception as exc:  # noqa: BLE001 - UI 端點不把 500 丟給前端
+            return {"ok": False, "message": f"波形抽取失敗：{exc}"}
 
     @router.post("/api/edit/event")
     def post_event(event: dict = Body(default=None)) -> dict:
