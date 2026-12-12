@@ -91,22 +91,16 @@ def monitor_card(session, state: dict, refresh) -> dict:
     dialog = confirm_dialog.create()
     with widgets.card(padding="px-3 py-2"):
 
-        @ui.refreshable
-        def title_bar() -> None:
-            _title_row(session, state)
-
-        title_bar()
-
-        with ui.row().classes("w-full items-end justify-between gap-2 flex-wrap"):
+        with ui.row().classes("w-full items-center justify-between gap-2 flex-wrap"):
             with ui.tabs().props("dense inline-label no-caps align=left").classes("shrink-0") as view_tabs:
                 tab_program = ui.tab(i18n.t("edit.player.program_tab", session.language))
                 tab_source = ui.tab(i18n.t("edit.player.source_tab", session.language))
 
             @ui.refreshable
-            def jump_bar() -> None:
+            def header() -> None:
                 _jump_row(session, state, refresh, dialog)
 
-            jump_bar()
+            header()
         with ui.tab_panels(view_tabs, value=tab_program).classes("w-full"):
             with ui.tab_panel(tab_program).classes("p-0 pt-2"):
                 _stage_once(session, state)
@@ -119,21 +113,9 @@ def monitor_card(session, state: dict, refresh) -> dict:
 
                 source()
 
-    handles["header"] = _PairRefresh(title_bar, jump_bar)
+    handles["header"] = header
     handles["source"] = source
     return handles
-
-
-class _PairRefresh:
-    """把標題列與右側快速跳轉合成單一 `.refresh()` 把手，保持 edit.py 介面不動。"""
-
-    def __init__(self, first, second) -> None:
-        self._first = first
-        self._second = second
-
-    def refresh(self) -> None:
-        self._first.refresh()
-        self._second.refresh()
 
 
 def _stage_once(session, state: dict) -> None:
@@ -146,18 +128,10 @@ def _stage_once(session, state: dict) -> None:
 
 
 # ---------------------------------------------------------------- 標題列（可刷新）
-def _title_row(session, state: dict) -> None:
-    item, clip_id = edit_panels.current_item(session, state)
-    if item is None:
-        ui.label(i18n.t("edit.player.empty_track", session.language)).classes("text-xs wb-muted")
-        return
-    title = f"{clip_id or '—'} · {item.get('label') or ''}"
-    ui.label(f"{title} [{item.get('diff') or '—'}]").classes("text-sm font-bold")
-
-
 def _jump_row(session, state: dict, refresh, dialog) -> None:
     item, clip_id = edit_panels.current_item(session, state)
     if item is None:
+        ui.label(i18n.t("edit.player.empty_track", session.language)).classes("text-xs wb-muted")
         return
     with ui.row().classes("items-center gap-2 flex-nowrap"):
         options = _jump_options(session, state)
