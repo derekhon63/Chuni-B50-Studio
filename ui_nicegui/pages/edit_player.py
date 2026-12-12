@@ -91,16 +91,22 @@ def monitor_card(session, state: dict, refresh) -> dict:
     dialog = confirm_dialog.create()
     with widgets.card(padding="px-3 py-2"):
 
+        @ui.refreshable
+        def title_bar() -> None:
+            _title_row(session, state)
+
+        title_bar()
+
         with ui.row().classes("w-full items-end justify-between gap-2 flex-wrap"):
-            @ui.refreshable
-            def header() -> None:
-                _header_row(session, state, refresh, dialog)
-
-            header()
-
-            with ui.tabs().props("dense inline-label no-caps").classes("shrink-0") as view_tabs:
+            with ui.tabs().props("dense inline-label no-caps align=left").classes("shrink-0") as view_tabs:
                 tab_program = ui.tab(i18n.t("edit.player.program_tab", session.language))
                 tab_source = ui.tab(i18n.t("edit.player.source_tab", session.language))
+
+            @ui.refreshable
+            def jump_bar() -> None:
+                _jump_row(session, state, refresh, dialog)
+
+            jump_bar()
         with ui.tab_panels(view_tabs, value=tab_program).classes("w-full"):
             with ui.tab_panel(tab_program).classes("p-0 pt-2"):
                 _stage_once(session, state)
@@ -113,9 +119,21 @@ def monitor_card(session, state: dict, refresh) -> dict:
 
                 source()
 
-    handles["header"] = header
+    handles["header"] = _PairRefresh(title_bar, jump_bar)
     handles["source"] = source
     return handles
+
+
+class _PairRefresh:
+    """把標題列與右側快速跳轉合成單一 `.refresh()` 把手，保持 edit.py 介面不動。"""
+
+    def __init__(self, first, second) -> None:
+        self._first = first
+        self._second = second
+
+    def refresh(self) -> None:
+        self._first.refresh()
+        self._second.refresh()
 
 
 def _stage_once(session, state: dict) -> None:
@@ -128,28 +146,33 @@ def _stage_once(session, state: dict) -> None:
 
 
 # ---------------------------------------------------------------- 標題列（可刷新）
-def _header_row(session, state: dict, refresh, dialog) -> None:
+def _title_row(session, state: dict) -> None:
     item, clip_id = edit_panels.current_item(session, state)
     if item is None:
         ui.label(i18n.t("edit.player.empty_track", session.language)).classes("text-xs wb-muted")
         return
     title = f"{clip_id or '—'} · {item.get('label') or ''}"
-    with ui.column().classes("gap-1 min-w-0"):
-        ui.label(f"{title} [{item.get('diff') or '—'}]").classes("text-sm font-bold")
-        with ui.row().classes("items-center gap-2 flex-nowrap"):
-            options = _jump_options(session, state)
-            pick = ui.select(options, value=state["idx"], label=i18n.t(
-                "edit.player.quick_jump", session.language)).props(
-                "dense options-dense").classes("w-52 shrink-0")
+    ui.label(f"{title} [{item.get('diff') or '—'}]").classes("text-sm font-bold")
 
-            async def on_jump(event) -> None:
-                if event.value is None or int(event.value) == state["idx"]:
-                    return
-                state["idx"] = int(event.value)
-                await edit_panels.refresh_selection(session, state, refresh)
 
-            pick.on_value_change(on_jump)
-            _ellipsis(session, state, item, clip_id, refresh, dialog)
+def _jump_row(session, state: dict, refresh, dialog) -> None:
+    item, clip_id = edit_panels.current_item(session, state)
+    if item is None:
+        return
+    with ui.row().classes("items-center gap-2 flex-nowrap"):
+        options = _jump_options(session, state)
+        pick = ui.select(options, value=state["idx"], label=i18n.t(
+            "edit.player.quick_jump", session.language)).props(
+            "dense options-dense").classes("w-52 shrink-0")
+
+        async def on_jump(event) -> None:
+            if event.value is None or int(event.value) == state["idx"]:
+                return
+            state["idx"] = int(event.value)
+            await edit_panels.refresh_selection(session, state, refresh)
+
+        pick.on_value_change(on_jump)
+        _ellipsis(session, state, item, clip_id, refresh, dialog)
 
 
 def _jump_options(session, state: dict) -> dict:

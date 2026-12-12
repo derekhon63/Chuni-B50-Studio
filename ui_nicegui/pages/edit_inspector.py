@@ -33,7 +33,7 @@ def inspector_card(session, state: dict, item: dict | None, clip_id: str, refres
             # 主軌 0 段也要留「素材庫」：否則第一段永遠插不進來（T11～T14 的死路）。
             ui.label(i18n.t("edit.inspector.no_clip", session.language)).classes(
                 "text-xs wb-muted")
-        with ui.tabs().classes("w-full") as tabs:
+        with ui.tabs().props("dense align=left no-caps").classes("w-full") as tabs:
             tab_comment = ui.tab(i18n.t("edit.tab.comment", session.language))
             tab_style = ui.tab(i18n.t("edit.tab.style", session.language))
             tab_media = ui.tab(i18n.t("edit.tab.media", session.language))
