@@ -22,11 +22,15 @@ POOLS = {data_utils.POOL_BRIEF: "save.pool.brief",
          data_utils.POOL_FULL: "save.pool.full"}
 DATA_TYPES = {"全都要": "save.data_type.all", "僅舊曲": "save.data_type.old",
               "僅新曲": "save.data_type.new"}
-DEFAULT_LIMIT = 50
+CN_MODES = (
+    ("b50", "save.cn.mode_b50", data_utils.POOL_BRIEF, "全都要"),
+    ("b30", "save.cn.mode_b30", data_utils.POOL_BRIEF, "僅舊曲"),
+    ("all", "save.cn.mode_all", data_utils.POOL_FULL, "全都要"),
+)
 
 
 def cn_form(session, view: dict, form, name_input, id_input, on_created) -> None:
-    """畫出國服建檔面板（授權 → 條件 → 候選池預覽 → 建立）。
+    """畫出國服建檔面板（授權 → 抓取範圍 → 候選池預覽 → 建立）。
 
     `view` 是 `save.py` 的頁面狀態（server／pool／data_type／grouped／note 共用同一份），
     `form` 是那頁的 refreshable，`name_input`／`id_input` 是卡片上的玩家名與存檔名，
@@ -35,8 +39,6 @@ def cn_form(session, view: dict, form, name_input, id_input, on_created) -> None
     lang = session.language
     _auth_row(session, view, form)
     _condition_rows(session, view, form)
-    cap_input = ui.number(i18n.t("save.cn.cap_label", lang), value=DEFAULT_LIMIT,
-                          min=1, max=300, precision=0).classes("w-52")
     _preview_row(session, view, form)
 
     async def on_build() -> None:
@@ -46,8 +48,8 @@ def cn_form(session, view: dict, form, name_input, id_input, on_created) -> None
             return
         result = await widgets.run_task(
             session, i18n.t("save.cn.create_task", lang), _build_from_pool, username,
-            view["server"], view["pool"], view["data_type"], bool(view["grouped"]),
-            _limit_value(cap_input), (id_input.value or "").strip() or None, session.root)
+            view["server"], view["pool"], view["data_type"], True,
+            (id_input.value or "").strip() or None, session.root)
         alive = widgets.ui_alive()
         if not result["ok"]:
             view["note"] = i18n.t("save.create_failed", lang, error=result["error"])
@@ -56,10 +58,11 @@ def cn_form(session, view: dict, form, name_input, id_input, on_created) -> None
             return
         created = result["result"]
         server = i18n.t(SERVERS.get(view["server"], ""), lang) or view["server"]
-        data_type = i18n.t(DATA_TYPES.get(view["data_type"], ""), lang) or view["data_type"]
+        mode_key = _current_mode(view)
+        mode_label = next(i18n.t(lbl, lang) for k, lbl, _, _ in CN_MODES if k == mode_key)
         view["note"] = i18n.t("save.cn.created_note", lang, save_id=created["save_id"],
                               count=created["record_count"], server=server,
-                              data_type=data_type)
+                              data_type=mode_label)
         session.log(view["note"], "ok")
         if alive:
             await on_created(created)
@@ -112,21 +115,23 @@ def _auth_row(session, view: dict, form) -> None:
 
 
 # ---------------------------------------------------------------- 取池條件
+def _current_mode(view: dict) -> str:
+    if view.get("pool") == data_utils.POOL_FULL:
+        return "all"
+    if view.get("data_type") == "僅舊曲":
+        return "b30"
+    return "b50"
+
+
 def _condition_rows(session, view: dict, form) -> None:
-    """成績來源／資料類型的 chips（頂部一列，沿用本頁既有樣式）。"""
+    """抓取範圍三選一：B30 + N20／B30／全曲全抓。"""
     lang = session.language
+    active = _current_mode(view)
     with ui.row().classes("gap-2 flex-wrap items-center"):
-        ui.label(i18n.t("save.cn.source_label", lang)).classes("text-xs wb-muted")
-        for key, label_key in POOLS.items():
-            widgets.chip(i18n.t(label_key, lang), view["pool"] == key,
-                         _pool_picker(view, key, form))
-    with ui.row().classes("gap-2 flex-wrap items-center"):
-        ui.label(i18n.t("save.cn.data_type_label", lang)).classes("text-xs wb-muted")
-        for key, label_key in DATA_TYPES.items():
-            widgets.chip(i18n.t(label_key, lang), view["data_type"] == key,
-                         _type_picker(view, key, form))
-        ui.switch(i18n.t("save.cn.split_groups", lang), value=view["grouped"],
-                  on_change=_grouped_switch(view, form))
+        ui.label(i18n.t("save.cn.mode_label", lang)).classes("text-xs wb-muted")
+        for key, label_key, pool, data_type in CN_MODES:
+            widgets.chip(i18n.t(label_key, lang), active == key,
+                         _mode_picker(view, pool, data_type, form))
 
 
 def _preview_row(session, view: dict, form) -> None:
@@ -160,44 +165,24 @@ def _server_picker(view: dict, key: str, form) -> None:
     return on_pick
 
 
-def _pool_picker(view: dict, key: str, form) -> None:
+def _mode_picker(view: dict, pool: str, data_type: str, form):
     def on_pick() -> None:
-        view["pool"] = key
+        view["pool"] = pool
+        view["data_type"] = data_type
+        view["grouped"] = True
         form.refresh()
     return on_pick
-
-
-def _type_picker(view: dict, key: str, form) -> None:
-    def on_pick() -> None:
-        view["data_type"] = key
-        form.refresh()
-    return on_pick
-
-
-def _grouped_switch(view: dict, form):
-    def on_grouped(event) -> None:
-        view["grouped"] = bool(event.value)
-        form.refresh()
-    return on_grouped
 
 
 # ---------------------------------------------------------------- 執行緒池工作
-def _limit_value(cap_input) -> int:
-    """上限輸入 → int；讀不出就退回預設。合法性由 core 判（`limit_invalid`），不重寫一套。"""
-    try:
-        return int(cap_input.value)
-    except (TypeError, ValueError):
-        return DEFAULT_LIMIT
-
-
-def _build_from_pool(username, server, pool, data_type, grouped, limit, save_id, root) -> dict:
+def _build_from_pool(username, server, pool, data_type, grouped, save_id, root) -> dict:
     """執行緒池裡執行：取一次候選池（只在記憶體，不落盤）→ 交給 core 收斂並建檔。
 
-    取數與建檔合併成一個任務，是因為兩者都要等網路／磁碟；拆成兩個任務只會多一條
-    「執行中」記錄，使用者看到的還是同一段等待。
+    limit 直接取命中數（至少 1），B30+N20／B30／全曲全抓都不人為截斷。
     """
     pool_result = data_utils.build_cn_pool(server, data_type, pool_source=pool,
                                            group_parts=grouped)
+    limit = max(1, len(pool_result.get("hits") or []))
     return save_ops.create_save_from_pool(
         username, server, pool_result, save_id=save_id, limit=limit,
         make_config=True, root=root)
