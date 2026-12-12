@@ -206,9 +206,15 @@
         ctx.stroke();
         return;
       }
+      // 音遊曲多數落在 -18 dB ~ 0 dB（原 -60~0 dB 的 0.70~1.00），把底線拉高到 -18 dB 放大起伏。
+      const FLOOR_NORM = 0.70;
       const n = peaks.length;
       const xOf = (i) => (n > 1 ? (i / (n - 1)) * pxW : pxW / 2);
-      const yOf = (v) => baseY - Math.max(0, Math.min(1, Number(v) || 0)) * usableH;
+      const yOf = (v) => {
+        const raw = Math.max(0, Math.min(1, Number(v) || 0));
+        const scaled = Math.max(0, Math.min(1, (raw - FLOOR_NORM) / (1 - FLOOR_NORM)));
+        return baseY - scaled * usableH;
+      };
 
       ctx.beginPath();
       ctx.moveTo(xOf(0), baseY);
