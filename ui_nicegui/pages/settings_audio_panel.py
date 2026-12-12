@@ -44,7 +44,7 @@ def _set_values(controls: dict, values: dict) -> None:
 
 
 def audio(session, panel) -> None:
-    """在 `/settings` 右欄畫出音訊響度均衡卡片（由 `pages.settings._audio` 掛載）。"""
+    """在 `/settings` 右欄畫出音訊響度均衡卡片（由 `settings_export_panel` 掛載）。"""
     lang = session.language
     try:
         current = settings_ops.read_audio_settings()

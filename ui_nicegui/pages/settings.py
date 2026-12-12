@@ -13,15 +13,35 @@
 """
 from __future__ import annotations
 
-from nicegui import ui
+from nicegui import context, ui
 
 from core import data_utils, oauth_utils, save_state, settings_ops, sheet_constant_sync
 from core.contracts import CoreError, NotReady
 from core.paths import APP_ROOT, DATA_ROOT, open_file_explorer
 from ui_nicegui import i18n, oauth, settings_dialog, shell, status, widgets
-from ui_nicegui.pages import settings_audio_panel, settings_style_panel
+from ui_nicegui.pages import settings_export_panel, settings_style_panel
 
 APP_VERSION = "v2（NiceGUI 工作台）"
+
+
+def _requested_section(session) -> str:
+    """外部跳轉分頁：`/settings?section=…` 優先，其次 session 上的一次性旗標。
+
+    `/export` 的「進階匯出設定」同時寫 `session.settings_section="export_video"` 並導向
+    帶 query string 的網址；這裡兩種都吃，讀完就清掉 session 旗標，避免下次進設定頁
+    又被舊值帶去同一個分頁。
+    """
+    requested = ""
+    try:
+        request = context.client.request
+        if request is not None:
+            requested = str(request.query_params.get("section") or "")
+    except RuntimeError:
+        requested = ""
+    if not requested:
+        requested = str(getattr(session, "settings_section", "") or "")
+    session.settings_section = ""
+    return requested or "general"
 
 
 def register(session) -> None:
@@ -31,7 +51,8 @@ def register(session) -> None:
         with shell.frame(title, session=session, active="/settings") as ctx:
             # 沿用外殼層已建好的同一份樣式編輯器與 dark_mode（不再另建彈窗）。
             settings_dialog.build_settings_body(session, ctx["style_editor"],
-                                                ctx["dark_mode"])
+                                                ctx["dark_mode"],
+                                                initial_section=_requested_section(session))
 
 
 LIBRARY_COLUMNS = (
@@ -116,10 +137,10 @@ def _folder_buttons(lang: str | None = None) -> None:
                   on_click=on_app).props("dense flat")
 
 
-# ---------------------------------------------------------------- 音訊響度均衡
-def _audio(session, panel) -> None:
-    """音訊響度均衡卡片；實作在 `settings_audio_panel`，本頁只負責掛載。"""
-    settings_audio_panel.audio(session, panel)
+# ---------------------------------------------------------------- 影片匯出設定
+def _export_video(session, panel) -> None:
+    """影片編碼／轉場＋音訊響度均衡；實作在 `settings_export_panel`，本頁只負責掛載。"""
+    settings_export_panel.export_video(session, panel)
 
 
 # ---------------------------------------------------------------- 模板
@@ -351,7 +372,7 @@ __all__ = [
     "APP_VERSION",
     "register",
     "_about",
-    "_audio",
+    "_export_video",
     "_library",
     "_login",
     "_regen",

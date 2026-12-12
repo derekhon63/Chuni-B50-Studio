@@ -1,19 +1,14 @@
-"""④ 匯出：逐段狀態、畫面參數、烘焙／渲染／拼接、成片。
+"""④ 匯出：逐段狀態、輸出解析度、烘焙／渲染／拼接、成片。
 
-對照舊版 `st_pages/6_Compostie_Videos.py`：覆蓋／只渲染片段／碼率／編碼器／過渡這些
-渲染參數，存檔層入口在 `core.settings_ops.read_render_settings`／`apply_render_settings`
-（寫回 `global_config.yaml`，無關的鍵原樣保留）。表單初值一律來自 core，不在此寫死。
-兩件事分開存，別再混在一起：
+對照舊版 `st_pages/6_Compostie_Videos.py`：一般使用者常在這一頁調的只剩「輸出解析度」；
+碼率、轉場、編碼器與背景亮度已搬到 ⑤ 設定 →「影片匯出設定」（見
+`settings_export_panel.py`）。存檔層入口仍是 `core.settings_ops.read_render_settings`／
+`apply_render_settings`（寫回 `global_config.yaml`，無關的鍵原樣保留），表單初值一律
+來自 core，不在此寫死。
 
-- 分辨率／碼率／過渡／**編碼器** → `global_config.yaml`，`export_ops._render_params`
-  真的會讀（編碼器非空且合法時以 `hwaccel+codec` 指定，空字串＝自動實探）。
-- **背景亮度** → 當前存檔的 `customization.json["darkness"]`
-  （`settings_ops.update_customization`），那是渲染器 `eq=brightness` 的唯一真源；
-  沒有樣式檔的存檔不能調（先在 ② 準備套用模板）。
-
-表單本身在 `export_params_panel`（避免本檔超過 400 行守門線；下拉選項與亮度讀值都在
-`await widgets.run_task(...)` 裡完成，不在頁面構建期同步跑 ffmpeg）。
-真正能跑的是烘焙、渲染、拼接與一鍵出片（全部 core 入口）。
+解析度表單在 `export_params_panel`（避免本檔超過 400 行守門線；讀值仍在
+`await widgets.run_task(...)` 裡完成）。卡片右上角的「進階匯出設定」會導向
+`/settings?section=export_video`。真正能跑的是烘焙、渲染、拼接與一鍵出片（全部 core 入口）。
 """
 from __future__ import annotations
 
@@ -104,10 +99,9 @@ def register(session) -> None:
 
             @ui.refreshable
             async def form_block() -> None:
-                """畫面參數＋背景亮度表單：一次後台讀完（編碼器選項會實探 ffmpeg）。
+                """輸出解析度表單：一次後台讀完（讀值全部走 `widgets.run_task`）。
 
-                讀值全部在 `widgets.run_task` 裡：`render_encoder_choices` 會 spawn ffmpeg，
-                不准在事件迴圈同步跑。換存檔時重讀（亮度是「這份存檔」的屬性，不能沿用）。
+                換存檔時重讀，確保表單初值仍是 core 目前生效的 `VIDEO_RES`。
                 """
                 loaded = await widgets.run_task(session, i18n.t("export.task.form", lang),
                                                 export_params_panel.read_form,

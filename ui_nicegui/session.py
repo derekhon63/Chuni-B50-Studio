@@ -50,6 +50,8 @@ class WorkbenchSession(EditSession):
         self._log: list[dict] = []
         # 套用模板後是否重畫已生成素材：預設開啟，開關統一在 ⑤ 設定頁。
         self.regen_on_apply_theme: bool = True
+        # /export 的「進階匯出設定」捷徑寫入；/settings 讀一次即清（也可用 query string）。
+        self.settings_section: str = ""
         # 全域外觀與語言偏好：從 global_config.yaml 的 ui 區段載入；壞值回預設。
         prefs = settings_ops.read_ui_prefs()
         self.theme_mode: str = str(prefs.get("theme_mode") or "auto")

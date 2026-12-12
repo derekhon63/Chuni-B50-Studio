@@ -18,13 +18,15 @@ SECTIONS = (
     ("downloader", "settings.section.downloader"),
     ("library", "settings.section.library"),
     ("theme", "settings.section.theme"),
-    ("audio", "settings.section.audio"),
+    ("export_video", "settings.section.export_video"),
     ("versions", "settings.section.versions"),
     ("videos", "settings.section.videos"),
     ("regen", "settings.section.regen"),
     ("login", "settings.section.login"),
     ("about", "settings.section.about"),
 )
+# 舊網址／舊程式碼可能還在用 `audio`：一律映射到新的「影片匯出設定」分頁。
+SECTION_ALIASES = {"audio": "export_video"}
 THEME_MODES = {"auto": "settings.theme.auto", "light": "settings.theme.light",
                "dark": "settings.theme.dark"}
 LANGUAGES = {"zh-CN": "简体中文", "zh-TW": "繁體中文"}
@@ -111,7 +113,7 @@ def _paint_section(session, style_editor, dark_mode, name: str, panel) -> None:
         return
     builders = {
         "library": page_settings._library,
-        "audio": page_settings._audio,
+        "export_video": page_settings._export_video,
         "versions": page_settings._versions,
         "videos": page_settings._videos,
         "regen": page_settings._regen,
@@ -126,9 +128,14 @@ def _paint_section(session, style_editor, dark_mode, name: str, panel) -> None:
 
 
 def build_settings_body(session, style_editor, dark_mode, initial_section: str = "general") -> None:
-    """左欄 190px 大分類（高亮選中項）＋右欄可捲動詳情；彈窗與 /settings 共用。"""
+    """左欄 190px 大分類（高亮選中項）＋右欄可捲動詳情；彈窗與 /settings 共用。
+
+    `initial_section` 支援 `/settings?section=export_video` 這類外部跳轉；舊鍵
+    `audio` 經 `SECTION_ALIASES` 對到 `export_video`，未知值一律回 `general`。
+    """
     valid = {key for key, _label in SECTIONS}
-    state = {"name": initial_section if initial_section in valid else "general"}
+    requested = SECTION_ALIASES.get(initial_section, initial_section)
+    state = {"name": requested if requested in valid else "general"}
     refresh = {"fn": None}
 
     def pick(name: str) -> None:
@@ -179,6 +186,7 @@ def create_settings_dialog(session, style_editor, dark_mode):
 
 __all__ = [
     "LANGUAGES",
+    "SECTION_ALIASES",
     "SECTIONS",
     "THEME_MODES",
     "apply_theme_mode",
