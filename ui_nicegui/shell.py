@@ -137,10 +137,13 @@ body { background:var(--wb-bg); color:var(--wb-text); }
 .edit-area-inspector { grid-area:inspector; min-width:0; }
 .edit-area-timeline { grid-area:timeline; min-width:0; }
 @media (min-width: 1180px) {
-  .edit-workspace { grid-template-columns:minmax(0, 1.5fr) minmax(360px, 420px);
+  .edit-workspace { grid-template-columns:minmax(0, calc(clamp(280px, calc(100vh - 360px), 58vh) * 16 / 9 + 34px)) minmax(360px, 1fr);
                     grid-template-areas:"monitor inspector" "timeline timeline";
                     align-items:stretch; }
-  .edit-area-monitor > .wb-card, .edit-area-inspector > .wb-card { height:100%; }
+  .edit-area-monitor, .edit-area-inspector { height:100%; }
+  .edit-area-inspector > div { width:100%; height:100%; display:flex; flex-direction:column; }
+  .edit-area-monitor > .wb-card, .edit-area-inspector .wb-card { height:100%; display:flex; flex-direction:column; }
+  .edit-area-inspector .q-tab-panels { flex:1 1 auto; }
 }
 """
 

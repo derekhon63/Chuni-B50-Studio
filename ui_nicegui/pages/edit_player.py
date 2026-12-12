@@ -91,19 +91,20 @@ def monitor_card(session, state: dict, refresh) -> dict:
     dialog = confirm_dialog.create()
     with widgets.card(padding="px-3 py-2"):
 
-        @ui.refreshable
-        def header() -> None:
-            _header_row(session, state, refresh, dialog)
+        with ui.row().classes("w-full items-end justify-between gap-2 flex-wrap"):
+            @ui.refreshable
+            def header() -> None:
+                _header_row(session, state, refresh, dialog)
 
-        header()
+            header()
 
-        with ui.tabs().classes("w-full") as view_tabs:
-            tab_program = ui.tab(i18n.t("edit.player.program_tab", session.language))
-            tab_source = ui.tab(i18n.t("edit.player.source_tab", session.language))
+            with ui.tabs().props("dense inline-label no-caps").classes("shrink-0") as view_tabs:
+                tab_program = ui.tab(i18n.t("edit.player.program_tab", session.language))
+                tab_source = ui.tab(i18n.t("edit.player.source_tab", session.language))
         with ui.tab_panels(view_tabs, value=tab_program).classes("w-full"):
-            with ui.tab_panel(tab_program):
+            with ui.tab_panel(tab_program).classes("p-0 pt-2"):
                 _stage_once(session, state)
-            with ui.tab_panel(tab_source):
+            with ui.tab_panel(tab_source).classes("p-0 pt-2"):
 
                 @ui.refreshable
                 def source() -> None:
@@ -133,21 +134,22 @@ def _header_row(session, state: dict, refresh, dialog) -> None:
         ui.label(i18n.t("edit.player.empty_track", session.language)).classes("text-xs wb-muted")
         return
     title = f"{clip_id or '—'} · {item.get('label') or ''}"
-    ui.label(f"{title} [{item.get('diff') or '—'}]").classes("text-sm font-bold")
-    with ui.row().classes("w-full items-center gap-2 flex-nowrap"):
-        options = _jump_options(session, state)
-        pick = ui.select(options, value=state["idx"], label=i18n.t(
-            "edit.player.quick_jump", session.language)).props(
-            "dense options-dense").classes("w-52 shrink-0")
+    with ui.column().classes("gap-1 min-w-0"):
+        ui.label(f"{title} [{item.get('diff') or '—'}]").classes("text-sm font-bold")
+        with ui.row().classes("items-center gap-2 flex-nowrap"):
+            options = _jump_options(session, state)
+            pick = ui.select(options, value=state["idx"], label=i18n.t(
+                "edit.player.quick_jump", session.language)).props(
+                "dense options-dense").classes("w-52 shrink-0")
 
-        async def on_jump(event) -> None:
-            if event.value is None or int(event.value) == state["idx"]:
-                return
-            state["idx"] = int(event.value)
-            await edit_panels.refresh_selection(session, state, refresh)
+            async def on_jump(event) -> None:
+                if event.value is None or int(event.value) == state["idx"]:
+                    return
+                state["idx"] = int(event.value)
+                await edit_panels.refresh_selection(session, state, refresh)
 
-        pick.on_value_change(on_jump)
-        _ellipsis(session, state, item, clip_id, refresh, dialog)
+            pick.on_value_change(on_jump)
+            _ellipsis(session, state, item, clip_id, refresh, dialog)
 
 
 def _jump_options(session, state: dict) -> dict:

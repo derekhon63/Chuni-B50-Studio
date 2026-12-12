@@ -44,9 +44,12 @@
   touch-action: none;
 }
 
-/* 寬版：高度仍與視窗連動，16:9 比例換算寬度上限（280px 保底、58vh 封頂），
- * 避免 1920×1080／2560×1440 下監視器撐滿左欄、把時間軸擠出首屏。 */
+/* 寬版：外殼與舞台同寬（不留左右黑邊），高度與視窗連動、16:9 換算寬度上限。 */
 @media (min-width: 1180px) {
+  .pl-shell {
+    width: min(100%, calc(clamp(280px, calc(100vh - 360px), 58vh) * 16 / 9 + 10px));
+    margin: 0 auto;
+  }
   .pl-shell .pl-stage {
     max-height: clamp(280px, calc(100vh - 360px), 58vh);
     max-width: min(100%, calc(clamp(280px, calc(100vh - 360px), 58vh) * 16 / 9));
