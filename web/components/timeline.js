@@ -168,13 +168,13 @@
     ]));
   }
 
-  // Premiere Pro 風格上下對稱波形：以中線為軸，峰值往上下對稱長；
-  // 頂到近 0 dB（>= 0.95）的桶標紅。沒有波形資料（未載入／缺片／無音軌）畫細中線。
+  // A1 軌真實 dB 折線圖（由底往上繪製，帶淡色填底，不標紅）。
+  // 沒有波形資料（未載入／缺片／無音軌）畫一條貼底細線。
   function drawWaveforms() {
     const dark = document.body.classList.contains('body--dark');
     const waveColor = dark ? '#67e8f9' : '#0e7490';
-    const hotColor = '#f87171';
-    const midColor = dark ? 'rgba(163, 163, 163, 0.5)' : 'rgba(14, 116, 144, 0.35)';
+    const fillColor = dark ? 'rgba(103, 232, 249, 0.16)' : 'rgba(14, 116, 144, 0.14)';
+    const baseColor = dark ? 'rgba(163, 163, 163, 0.45)' : 'rgba(14, 116, 144, 0.35)';
     const dpr = Math.max(1, Number(window.devicePixelRatio) || 1);
     stage.querySelectorAll('canvas.nle-wave-canvas').forEach((canvas) => {
       const rawW = canvas.clientWidth || 0;
@@ -192,26 +192,46 @@
       if (!ctx) return;
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, pxW, pxH);
-      const mid = pxH / 2;
+      const padY = Math.max(1, dpr * 1.5);
+      const baseY = pxH - padY;
+      const usableH = Math.max(1, baseY - padY);
       const wf = waveformPeaks[canvas.dataset.wfKey || ''];
       const peaks = (wf && wf.status === 'ok' && Array.isArray(wf.peaks)) ? wf.peaks : [];
       if (!peaks.length) {
-        ctx.strokeStyle = midColor;
+        ctx.strokeStyle = baseColor;
         ctx.lineWidth = dpr;
         ctx.beginPath();
-        ctx.moveTo(0, mid);
-        ctx.lineTo(pxW, mid);
+        ctx.moveTo(0, baseY);
+        ctx.lineTo(pxW, baseY);
         ctx.stroke();
         return;
       }
-      const binW = pxW / peaks.length;
-      for (let i = 0; i < peaks.length; i += 1) {
-        const norm = Math.max(0, Math.min(1, Number(peaks[i]) || 0));
-        if (norm <= 0.005) continue;
-        const half = Math.max(dpr * 0.5, norm * (pxH / 2 - dpr));
-        ctx.fillStyle = norm >= 0.95 ? hotColor : waveColor;
-        ctx.fillRect(i * binW, mid - half, Math.max(1, binW + 0.5), half * 2);
+      const n = peaks.length;
+      const xOf = (i) => (n > 1 ? (i / (n - 1)) * pxW : pxW / 2);
+      const yOf = (v) => baseY - Math.max(0, Math.min(1, Number(v) || 0)) * usableH;
+
+      ctx.beginPath();
+      ctx.moveTo(xOf(0), baseY);
+      for (let i = 0; i < n; i += 1) {
+        ctx.lineTo(xOf(i), yOf(peaks[i]));
       }
+      ctx.lineTo(xOf(n - 1), baseY);
+      ctx.closePath();
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+
+      ctx.beginPath();
+      for (let i = 0; i < n; i += 1) {
+        const x = xOf(i);
+        const y = yOf(peaks[i]);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = waveColor;
+      ctx.lineWidth = Math.max(1, dpr * 1.25);
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.stroke();
     });
   }
 
