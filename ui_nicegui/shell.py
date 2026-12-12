@@ -90,24 +90,15 @@ body.body--dark {
   --wb-todo-bg:#141414;
   --wb-todo-border:#404040;
 }
-@layer overrides {
-  /* 全站字體與底色：Quasar 的 Roboto 換成系統字，深淺色沿用上面同一組變數。 */
-  body { background:var(--wb-bg); color:var(--wb-text);
-         font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; }
-  .q-btn, .q-tab, .q-item, .q-field, .q-table { font-family:inherit; }
-  .nicegui-content { padding:0; min-width:0; }
-  .q-btn, .q-tab, .q-item { text-transform:none; }
-  .q-btn { border-radius:6px; font-weight:500; }
-  .q-btn.bg-primary { background:var(--wb-accent) !important; color:#ffffff !important; font-weight:600; }
-  .q-btn.bg-primary:hover { background:var(--wb-accent-hover) !important; }
-  .q-btn--outline:before { border:1px solid var(--wb-border); }
-  .q-btn--outline:hover { background:var(--wb-hover); }
-  .q-tab-panels { background:transparent; }
-  /* 去掉 Material 預設的厚重陰影；選單只留一層柔和的分隔陰影。 */
-  .q-card, .q-table__container, .q-expansion-item { box-shadow:none !important; }
-  .q-menu { border:1px solid var(--wb-border-soft); border-radius:8px;
-            box-shadow:0 6px 24px rgba(0,0,0,0.10) !important; }
-}
+.nicegui-content { padding:0; min-width:0; }
+.q-btn, .q-tab, .q-item { text-transform:none; }
+.q-btn { border-radius:6px; font-weight:500; }
+.q-btn.bg-primary { background:var(--wb-accent) !important; color:#ffffff !important; font-weight:600; }
+.q-btn.bg-primary:hover { background:var(--wb-accent-hover) !important; }
+.q-btn--outline:before { border:1px solid var(--wb-border) !important; }
+.q-btn--outline:hover { background:var(--wb-hover) !important; }
+.q-tab-panels { background:transparent !important; }
+body { background:var(--wb-bg); color:var(--wb-text); }
 .wb-main { width:100%; max-width:100%; margin:0; padding:16px 22px 58px 22px; min-width:0; }
 .wb-header { background:var(--wb-header); border-bottom:1px solid var(--wb-border-soft);
              color:var(--wb-text) !important; }
@@ -143,41 +134,30 @@ body.body--dark {
 .wb-row-on { background:var(--wb-hover); border-radius:6px; }
 .wb-todo { background:var(--wb-todo-bg); border:1px dashed var(--wb-todo-border); border-radius:6px; }
 .wb-split { height:1px; background:var(--wb-border-soft); width:100%; }
-/* 全站 Quasar 元件現代化覆寫：全部放 overrides 層，一般宣告即優先於 Quasar 內建層；
-   只有 Quasar 以 !important 寫死的底色／邊框才保留 !important。 */
-@layer overrides {
-  .wb-main .q-expansion-item { background:var(--wb-header); border:1px solid var(--wb-border);
-                               border-radius:8px; overflow:hidden; }
-  .wb-main .q-expansion-item__container > .q-item { min-height:38px; padding:4px 14px;
-                                                     font-size:12.5px; font-weight:600; color:var(--wb-muted); }
-  .wb-main .q-expansion-item--expanded > .q-expansion-item__container > .q-item {
-    border-bottom:1px solid var(--wb-border-soft); color:var(--wb-text); }
-  .wb-main .q-expansion-item__content { padding:10px 14px 14px; }
-  .wb-main .q-table__container { background:var(--wb-header) !important; border:1px solid var(--wb-border);
-                                 border-radius:8px; box-shadow:none !important; overflow:hidden; }
-  .wb-main .q-table thead tr { background:var(--wb-stat); }
-  .wb-main .q-table th { font-size:11.5px; font-weight:600; color:var(--wb-muted);
-                         border-bottom:1px solid var(--wb-border); padding:6px 12px; }
-  .wb-main .q-table td { font-size:12.5px; border-bottom:1px solid var(--wb-border-soft);
-                         padding:6px 12px; line-height:1.45; }
-  .wb-main .q-table tbody tr:hover td { background:var(--wb-hover); }
-  .wb-main .q-table__bottom { border-top:1px solid var(--wb-border-soft); color:var(--wb-muted);
-                              font-size:12px; min-height:36px; }
-  .q-field--outlined .q-field__control { background:var(--wb-header); border-radius:6px; }
-  .q-field--outlined .q-field__control:before { border:1px solid var(--wb-border); border-radius:6px; }
-  .q-field--outlined .q-field__control:hover:before { border-color:var(--wb-muted); }
-  .q-field--outlined.q-field--focused .q-field__control {
-    box-shadow:0 0 0 2px rgba(59,130,246,0.22); }
-  .q-field--outlined.q-field--focused .q-field__control:before { border-color:var(--wb-accent); }
-  .q-field--outlined.q-field--focused .q-field__control:after { border-width:1px;
-                                                                border-color:var(--wb-accent);
-                                                                border-radius:6px; }
-  body.body--dark .q-checkbox__bg { border-color:#52525b !important; }
-  /* ③ 剪輯檢查器面板（原 .edit-area-inspector 樣式，移入同一覆寫層）。 */
-  .edit-area-inspector .q-tab-panels { background:#ffffff; border:1px solid #e2e8f0;
-                                       border-radius:8px; margin-top:8px; }
-  body.body--dark .edit-area-inspector .q-tab-panels { background:#0a0a0a; border-color:#262626; }
-}
+/* 全站 Quasar 元件現代化覆寫（表格、折疊區、外框輸入框、勾選框） */
+.wb-main .q-expansion-item { background:var(--wb-header); border:1px solid var(--wb-border);
+                             border-radius:8px; overflow:hidden; }
+.wb-main .q-expansion-item__container > .q-item { min-height:38px; padding:4px 14px;
+                                                  font-size:12.5px; font-weight:600; color:var(--wb-muted); }
+.wb-main .q-expansion-item--expanded > .q-expansion-item__container > .q-item {
+  border-bottom:1px solid var(--wb-border-soft); color:var(--wb-text); }
+.wb-main .q-expansion-item__content { padding:10px 14px 14px; }
+.wb-main .q-table__container { background:var(--wb-header) !important; border:1px solid var(--wb-border);
+                               border-radius:8px; box-shadow:none !important; overflow:hidden; }
+.wb-main .q-table thead tr { background:var(--wb-stat); }
+.wb-main .q-table th { font-size:11.5px; font-weight:600; color:var(--wb-muted);
+                       border-bottom:1px solid var(--wb-border); }
+.wb-main .q-table td { font-size:12.5px; border-bottom:1px solid var(--wb-border-soft); }
+.wb-main .q-table tbody tr:hover td { background:var(--wb-hover); }
+.wb-main .q-table__bottom { border-top:1px solid var(--wb-border-soft); color:var(--wb-muted);
+                            font-size:12px; min-height:36px; }
+.q-field--outlined .q-field__control { background:var(--wb-header); border-radius:6px; }
+.q-field--outlined .q-field__control:before { border:1px solid var(--wb-border) !important; border-radius:6px; }
+.q-field--outlined .q-field__control:hover:before { border-color:var(--wb-muted) !important; }
+.q-field--outlined.q-field--focused .q-field__control:after { border-width:1px !important;
+                                                              border-color:var(--wb-accent) !important;
+                                                              border-radius:6px; }
+body.body--dark .q-checkbox__bg { border-color:#52525b !important; }
 /* ① 存檔：窄屏上下單欄、≥900px 左右兩欄；子項 min-width:0 讓長字換行而不是撐寬截斷。 */
 .wb-save-grid { display:grid; width:100%; gap:12px; align-items:start;
                 grid-template-columns:minmax(0, 1fr); }
@@ -219,6 +199,9 @@ body.body--dark {
 .edit-area-monitor { grid-area:monitor; min-width:0; }
 .edit-area-inspector { grid-area:inspector; min-width:0; }
 .edit-area-timeline { grid-area:timeline; min-width:0; }
+.edit-area-inspector .q-tab-panels { background:#ffffff !important; border:1px solid #e2e8f0;
+                                     border-radius:8px; margin-top:8px; }
+body.body--dark .edit-area-inspector .q-tab-panels { background:#0a0a0a !important; border-color:#262626; }
 @media (min-width: 1180px) {
   .edit-workspace { grid-template-columns:minmax(0, calc(clamp(280px, calc(100vh - 360px), 58vh) * 16 / 9 + 34px)) minmax(360px, 1fr);
                     grid-template-areas:"monitor inspector" "timeline timeline";
@@ -229,31 +212,6 @@ body.body--dark {
   .edit-area-inspector .q-tab-panels { flex:1 1 auto; }
 }
 """
-
-_DEFAULTS_CONFIGURED = False
-
-
-def _configure_modern_defaults() -> None:
-    """全站預設 props：去 Material 陰影與冗餘底距；只套一次，不隨 frame() 累加。
-
-    以 add（而非覆寫整串 props）方式設定，頁面自己傳的 `outlined`／`borderless`／
-    `filled`／`flat`／`round` 仍會覆蓋同名預設值；dense 類預設只補間距。
-    """
-    global _DEFAULTS_CONFIGURED
-    if _DEFAULTS_CONFIGURED:
-        return
-    _DEFAULTS_CONFIGURED = True
-    for field in (ui.input, ui.number, ui.select):
-        field.default_props("dense hide-bottom-space")
-    ui.button.default_props("unelevated no-caps")
-    ui.card.default_props("flat")
-    ui.table.default_props("flat bordered dense")
-    ui.expansion.default_props("dense")
-    ui.checkbox.default_props("dense")
-    ui.switch.default_props("dense")
-
-
-_configure_modern_defaults()
 
 
 # ---------------------------------------------------------------- 活動記錄
