@@ -41,6 +41,15 @@ def register(session) -> None:
             state = {"plan": {}, "filter": "全部", "force": False, "limit": None,
                      "threads": 4, "lines": [], "form": {}, "form_error": ""}
 
+            async def refresh_plan() -> None:
+                await plan_block.refresh()
+                items_block.refresh()
+
+            async def on_export_all() -> None:
+                await _run(session, state, i18n.t("export.task.all", lang),
+                           export_ops.export_all,
+                           _Refresher(refresh_plan), result_block, force=bool(state["force"]))
+
             @ui.refreshable
             async def plan_block() -> None:
                 paths = session.paths()
@@ -59,8 +68,14 @@ def register(session) -> None:
                         return
                     plan = loaded["result"] or {}
                     state["plan"] = plan
-                _plan_card(plan, lang)
-                _items_block(session, state, plan, plan_block, result_block)
+                _plan_card(plan, lang, on_export_all)
+
+            @ui.refreshable
+            def items_block() -> None:
+                plan = state.get("plan") or {}
+                if not plan:
+                    return
+                _items_block(session, state, plan, refresh_plan, result_block)
 
             @ui.refreshable
             def result_block() -> None:
@@ -85,18 +100,30 @@ def register(session) -> None:
                     state["form"] = loaded["result"] or {}
                 else:
                     state["form_error"] = loaded["error"]
-                export_params_panel.params_card(session, state, plan_block, result_block)
+                export_params_panel.params_card(session, state, _Refresher(refresh_plan),
+                                                result_block)
 
             await plan_block()
             await form_block()
-            _actions(session, state, plan_block, result_block)
+            _actions(session, state, _Refresher(refresh_plan), result_block)
             result_block()
-            widgets.watch_save(session, _reset(state, plan_block, result_block), form_block)
+            items_block()
+            widgets.watch_save(session, _reset(state, _Refresher(refresh_plan), result_block),
+                               form_block)
 
 
-def _plan_card(plan: dict, lang: str) -> None:
+class _Refresher:
+    """把無參 async 刷新包裝成具 `.refresh()` 介面的輕量轉接器。"""
+    def __init__(self, fn) -> None:
+        self._fn = fn
+
+    async def refresh(self) -> None:
+        await self._fn()
+
+
+def _plan_card(plan: dict, lang: str, on_export_all) -> None:
     with widgets.card():
-        with ui.row().classes("w-full items-center gap-2"):
+        with ui.row().classes("w-full items-center gap-2 flex-wrap"):
             ui.label(i18n.t("export.plan_title", lang)).classes("text-sm font-bold")
             ui.space()
             output = str(plan.get("output") or "")
@@ -105,7 +132,9 @@ def _plan_card(plan: dict, lang: str) -> None:
                 open_file_explorer(output or str(plan.get("clips_dir") or ""))
 
             ui.button(i18n.t("export.open_output", lang), on_click=on_open,
-                      color=None).props("dense flat")
+                      color=None).props("outline no-caps")
+            ui.button(i18n.t("export.btn.all", lang), on_click=on_export_all).props(
+                "unelevated color=primary no-caps")
         widgets.stat_row([
             (i18n.t("export.stat.clips", lang), plan.get("clips_total", 0)),
             (i18n.t("export.stat.fresh", lang), plan.get("fresh", 0)),
@@ -164,7 +193,8 @@ def _items_block(session, state: dict, plan: dict, refresher, result_block) -> N
             force_selected = ui.switch(i18n.t("export.force_selected", lang), value=False)
             ui.button(i18n.t("export.render_selected", lang),
                       on_click=_render_selected(session, state, table, force_selected,
-                                                refresher, result_block)).props("outline")
+                                                _Refresher(refresher), result_block),
+                      color=None).props("outline no-caps")
             widgets.note(i18n.t("export.select_hint", lang))
 
 
@@ -221,7 +251,7 @@ def _count(state: dict, plan: dict, name: str) -> int:
 def _filter_picker(state: dict, name: str, refresher) -> None:
     async def on_filter() -> None:
         state["filter"] = name
-        await refresher.refresh()
+        await refresher()
     return on_filter
 
 
@@ -237,44 +267,45 @@ def _reset(state: dict, plan_block, result_block) -> None:
 def _actions(session, state: dict, plan_block, result_block) -> None:
     lang = session.language
     with widgets.card():
-        ui.label(i18n.t("export.actions_title", lang)).classes("text-sm font-bold")
-        with ui.row().classes("items-center gap-3 flex-wrap"):
-            force = ui.switch(i18n.t("export.force", lang), value=False)
-            limit = ui.number(i18n.t("export.limit", lang), value=None, min=1,
-                              precision=0).classes("w-56")
-            threads = ui.number(i18n.t("export.threads", lang), value=4, min=1, max=8,
-                                precision=0).classes("w-32")
-        state["threads"] = 4
+        with ui.expansion(i18n.t("export.actions_advanced", lang), value=False).props(
+                "dense").classes("w-full"):
+            with ui.column().classes("w-full gap-2 pt-2"):
+                def on_force_change(e) -> None:
+                    state["force"] = bool(e.value)
 
-        async def on_bake() -> None:
-            await _run(session, state, i18n.t("export.task.bake", lang),
-                       export_ops.bake_backgrounds,
-                       plan_block, result_block, force=bool(force.value))
+                with ui.row().classes("items-center gap-3 flex-wrap"):
+                    force = ui.switch(i18n.t("export.force", lang), value=bool(state["force"]),
+                                      on_change=on_force_change)
+                    limit = ui.number(i18n.t("export.limit", lang), value=None, min=1,
+                                      precision=0).props("outlined dense").classes("w-48")
+                    threads = ui.number(i18n.t("export.threads", lang), value=4, min=1, max=8,
+                                        precision=0).props("outlined dense").classes("w-28")
+                state["threads"] = 4
 
-        async def on_render() -> None:
-            await _run(session, state, i18n.t("export.task.render", lang),
-                       export_ops.render_clips,
-                       plan_block, result_block, force=bool(force.value),
-                       limit=widgets.int_or_none(limit.value),
-                       threads=int(threads.value or 4))
+                async def on_bake() -> None:
+                    await _run(session, state, i18n.t("export.task.bake", lang),
+                               export_ops.bake_backgrounds,
+                               plan_block, result_block, force=bool(force.value))
 
-        async def on_combine() -> None:
-            await _run(session, state, i18n.t("export.task.combine", lang),
-                       export_ops.combine, plan_block, result_block)
+                async def on_render() -> None:
+                    await _run(session, state, i18n.t("export.task.render", lang),
+                               export_ops.render_clips,
+                               plan_block, result_block, force=bool(force.value),
+                               limit=widgets.int_or_none(limit.value),
+                               threads=int(threads.value or 4))
 
-        async def on_all() -> None:
-            await _run(session, state, i18n.t("export.task.all", lang),
-                       export_ops.export_all,
-                       plan_block, result_block, force=bool(force.value))
+                async def on_combine() -> None:
+                    await _run(session, state, i18n.t("export.task.combine", lang),
+                               export_ops.combine, plan_block, result_block)
 
-        with ui.row().classes("items-center gap-2 flex-wrap"):
-            ui.button(i18n.t("export.btn.all", lang),
-                      on_click=on_all).props("unelevated color=primary")
-            ui.button(i18n.t("export.btn.bake", lang), on_click=on_bake).props("outline")
-            ui.button(i18n.t("export.btn.render", lang), on_click=on_render).props("outline")
-            ui.button(i18n.t("export.btn.combine", lang),
-                      on_click=on_combine).props("outline")
-        widgets.note(i18n.t("export.note", lang))
+                with ui.row().classes("items-center gap-2 flex-wrap"):
+                    ui.button(i18n.t("export.btn.bake", lang), on_click=on_bake,
+                              color=None).props("outline no-caps")
+                    ui.button(i18n.t("export.btn.render", lang), on_click=on_render,
+                              color=None).props("outline no-caps")
+                    ui.button(i18n.t("export.btn.combine", lang), on_click=on_combine,
+                              color=None).props("outline no-caps")
+                widgets.note(i18n.t("export.note", lang))
 
 
 async def _run(session, state: dict, label: str, fn, plan_block, result_block,

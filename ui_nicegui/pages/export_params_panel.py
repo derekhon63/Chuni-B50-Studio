@@ -22,6 +22,24 @@ from core import settings_ops
 from core.contracts import CoreError
 from ui_nicegui import i18n, widgets
 
+RESOLUTION_PRESETS = (
+    ("720P", 1280, 720),
+    ("1080P", 1920, 1080),
+    ("2K", 2560, 1440),
+    ("4K", 3840, 2160),
+)
+
+
+def _match_res_preset(width_val, height_val) -> str:
+    try:
+        w, h = int(width_val), int(height_val)
+    except (TypeError, ValueError):
+        return "custom"
+    for label, pw, ph in RESOLUTION_PRESETS:
+        if w == pw and h == ph:
+            return label
+    return "custom"
+
 
 def read_form(paths: dict) -> dict:
     """後台讀一次表單初值：`global_config` 參數＋編碼器選項＋存檔的 `darkness`。
@@ -93,75 +111,138 @@ def params_card(session, state: dict, plan_block, result_block) -> None:
         low, high = settings_ops.RENDER_BITRATE_RANGE
         choices = {item["codec"]: item["label"] for item in form.get("choices") or []}
         resolution = list(values.get("resolution") or [])
-        with ui.row().classes("items-center gap-3 flex-wrap"):
-            width = ui.number(i18n.t("export.params.width", lang),
-                              value=resolution[0] if resolution else None,
-                              min=16, step=2, precision=0).classes("w-24")
-            height = ui.number(i18n.t("export.params.height", lang),
-                               value=resolution[1] if len(resolution) > 1 else None,
-                               min=16, step=2, precision=0).classes("w-24")
-            bitrate = ui.number(i18n.t("export.params.bitrate", lang),
-                                value=values.get("bitrate"), min=low,
-                                max=high, step=100, precision=0).classes("w-32")
-        with ui.row().classes("items-center gap-3 flex-wrap"):
-            trans_on = ui.switch(i18n.t("export.params.trans_enabled", lang),
-                                 value=bool(values.get("trans_enabled")))
-            trans_time = ui.number(i18n.t("export.params.trans_duration", lang),
-                                   value=values.get("trans_duration"),
-                                   min=0, step=0.1).classes("w-32")
-            encoder = ui.select(choices, value=str(values.get("encoder") or ""),
-                                label=i18n.t("export.params.encoder", lang)).classes("w-96")
-        darkness = _darkness_row(form, lang)
+        res_state = {
+            "w": resolution[0] if resolution else 1920,
+            "h": resolution[1] if len(resolution) > 1 else 1080,
+            "preset": _match_res_preset(
+                resolution[0] if resolution else 1920,
+                resolution[1] if len(resolution) > 1 else 1080),
+        }
+        res_inputs = {"w": None, "h": None}
 
-        async def on_save_params() -> None:
-            result = await widgets.run_task(
-                session, i18n.t("export.params.task.save", lang),
-                settings_ops.apply_render_settings,
-                _payload(width, height, bitrate, trans_on, trans_time, encoder))
-            if not result["ok"]:
-                state["lines"] = [i18n.t("export.params.save_failed", lang,
-                                         error=result["error"])]
-            else:
-                state["form"] = dict(state.get("form") or {},
-                                     settings=result["result"] or {})
-                state["plan"] = {}
-                state["lines"] = [_params_line(result["result"] or {}, lang)]
-                if widgets.ui_alive():
-                    ui.notify(i18n.t("export.params.saved", lang), type="positive")
-            if not widgets.ui_alive():
-                return
-            result_block.refresh()
-            await plan_block.refresh()
+        with ui.element("div").classes("wb-save-subpanel"):
+            @ui.refreshable
+            def res_row() -> None:
+                with ui.element("div").classes("wb-save-subrow"):
+                    with ui.row().classes("items-center gap-2 flex-wrap"):
+                        ui.label(i18n.t("export.params.res_label", lang)).classes(
+                            "wb-save-field-lbl")
+                        with ui.element("div").classes("wb-save-seg"):
+                            for label, pw, ph in RESOLUTION_PRESETS:
+                                widgets.chip(label, res_state["preset"] == label,
+                                             _res_picker(res_state, label, pw, ph, res_row))
+                            widgets.chip(i18n.t("export.params.res_custom", lang),
+                                         res_state["preset"] == "custom",
+                                         _res_picker(res_state, "custom", None, None, res_row))
+                        if res_state["preset"] == "custom":
+                            res_inputs["w"] = ui.number(
+                                i18n.t("export.params.width", lang), value=res_state["w"],
+                                min=16, step=2, precision=0).props("outlined dense").classes("w-24")
+                            res_inputs["h"] = ui.number(
+                                i18n.t("export.params.height", lang), value=res_state["h"],
+                                min=16, step=2, precision=0).props("outlined dense").classes("w-24")
+                        else:
+                            res_inputs["w"] = None
+                            res_inputs["h"] = None
+                            ui.label(f"{res_state['w']} × {res_state['h']}").classes(
+                                "text-xs wb-muted")
 
-        with ui.row().classes("items-center gap-2 flex-wrap"):
-            ui.button(i18n.t("export.params.save", lang),
-                      on_click=on_save_params).props("outline")
-            if form.get("darkness_available"):
-                ui.button(i18n.t("export.darkness.save", lang),
-                          on_click=darkness_saver(session, state, darkness, plan_block,
-                                                  result_block)).props("outline")
+            res_row()
+
+            with ui.element("div").classes("wb-save-subrow"):
+                with ui.row().classes("items-center gap-3 flex-wrap"):
+                    encoder = ui.select(choices, value=str(values.get("encoder") or ""),
+                                        label=i18n.t("export.params.encoder", lang)).props(
+                        "outlined dense").classes("w-80")
+                    bitrate = ui.number(i18n.t("export.params.bitrate", lang),
+                                        value=values.get("bitrate"), min=low,
+                                        max=high, step=100, precision=0).props(
+                        "outlined dense").classes("w-36")
+
+            with ui.element("div").classes("wb-save-subrow"):
+                with ui.row().classes("items-center gap-4 flex-wrap"):
+                    trans_on = ui.switch(i18n.t("export.params.trans_enabled", lang),
+                                         value=bool(values.get("trans_enabled")))
+                    trans_time = ui.number(i18n.t("export.params.trans_duration", lang),
+                                           value=values.get("trans_duration"),
+                                           min=0, step=0.1).props("outlined dense").classes("w-28")
+                    darkness = _darkness_control(form, lang)
+
+                async def on_save_all() -> None:
+                    w_val = res_inputs["w"].value if res_inputs["w"] is not None else res_state["w"]
+                    h_val = res_inputs["h"].value if res_inputs["h"] is not None else res_state["h"]
+                    res_state["w"], res_state["h"] = w_val, h_val
+                    payload = {"resolution": [w_val, h_val], "bitrate": bitrate.value,
+                               "trans_enabled": bool(trans_on.value),
+                               "trans_duration": trans_time.value,
+                               "encoder": str(encoder.value or "")}
+                    await _save_all_params(session, state, form, payload, darkness.value,
+                                           plan_block, result_block)
+
+                ui.button(i18n.t("export.params.save_all", lang), on_click=on_save_all,
+                          color=None).props("outline no-caps")
+
         widgets.note(i18n.t("export.params.note_fingerprint", lang))
-        widgets.note(i18n.t("export.params.note_rewrite", lang))
 
 
-def _darkness_row(form: dict, lang: str):
-    """背景亮度控件（存檔 `customization.json["darkness"]`）；回控件本身供保存用。
+async def _save_all_params(session, state: dict, form: dict, payload: dict,
+                           darkness_val, plan_block, result_block) -> None:
+    lang = session.language
+    result = await widgets.run_task(
+        session, i18n.t("export.params.task.save", lang),
+        settings_ops.apply_render_settings, payload)
+    lines = []
+    if not result["ok"]:
+        lines.append(i18n.t("export.params.save_failed", lang, error=result["error"]))
+    else:
+        state["form"] = dict(state.get("form") or {}, settings=result["result"] or {})
+        lines.append(_params_line(result["result"] or {}, lang))
+    if result["ok"] and form.get("darkness_available") and session.paths():
+        d_res = await widgets.run_task(
+            session, i18n.t("export.darkness.task.save", lang),
+            settings_ops.update_customization,
+            dict(session.paths()), {"darkness": darkness_val})
+        if d_res["ok"]:
+            saved_d = (d_res["result"] or {}).get("darkness")
+            state["form"] = dict(state.get("form") or {},
+                                 darkness=saved_d, darkness_available=True)
+            lines.append(i18n.t("export.darkness.saved_line", lang, value=saved_d))
+        else:
+            lines.append(i18n.t("export.darkness.save_failed", lang, error=d_res["error"]))
+    state["plan"] = {}
+    state["lines"] = lines
+    if not widgets.ui_alive():
+        return
+    if result["ok"]:
+        ui.notify(i18n.t("export.params.saved", lang), type="positive")
+    result_block.refresh()
+    await plan_block.refresh()
 
-    沒有樣式檔的存檔 → 控件禁用＋人話提示：亮度是「這份存檔」的屬性，沒套模板時寫不進去，
-    假裝能調只會讓使用者白按一次。
-    """
+
+def _res_picker(res_state: dict, preset: str, pw, ph, refresher):
+    def on_pick() -> None:
+        res_state["preset"] = preset
+        if pw is not None and ph is not None:
+            res_state["w"] = pw
+            res_state["h"] = ph
+        refresher.refresh()
+    return on_pick
+
+
+def _darkness_control(form: dict, lang: str):
+    """背景亮度控件（存檔 `customization.json[\"darkness\"]`）。"""
     available = bool(form.get("darkness_available"))
     dim, bright = settings_ops.DARKNESS_RANGE
-    with ui.row().classes("items-center gap-3 flex-wrap"):
-        darkness = ui.number(i18n.t("export.darkness.label", lang),
-                             value=float(form.get("darkness") or 0.0),
-                             min=dim, max=bright, step=0.05).classes("w-32")
+    with ui.row().classes("items-center gap-2"):
+        ui.label(i18n.t("export.darkness.label", lang)).classes("text-xs wb-muted")
+        darkness = ui.number(value=float(form.get("darkness") or 0.0),
+                             min=dim, max=bright, step=0.05).props(
+            "outlined dense").classes("w-24")
         if not available:
             darkness.disable()
-        hint = str(form.get("darkness_hint") or "").strip()
-        if hint:
-            widgets.note(i18n.t("export.darkness.unavailable", lang, hint=hint))
-    widgets.note(i18n.t("export.darkness.note", lang))
+            hint = str(form.get("darkness_hint") or "").strip()
+            if hint:
+                ui.label(hint).classes("text-[11px] wb-muted")
     return darkness
 
 

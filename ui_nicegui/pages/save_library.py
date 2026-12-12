@@ -44,11 +44,18 @@ def library_card(session) -> None:
         for problem in (info.get("problems") or [])[:3]:
             ui.label(i18n.t("save.library.problem", lang, problem=problem)).classes(
                 "text-[11px] wb-warn")
+        ready = bool(state.get("core_ready"))
         with ui.row().classes("items-center gap-2"):
-            ui.button(i18n.t("save.library.update_all", lang),
-                      on_click=on_update_all).props("dense")
-            ui.button(i18n.t("save.library.update_jp", lang), on_click=on_update_jp,
-                      color=None).props("dense flat")
+            if ready:
+                ui.button(i18n.t("save.library.update_jp", lang), on_click=on_update_jp,
+                          color=None).props("dense outline no-caps")
+                ui.button(i18n.t("save.library.update_all", lang), on_click=on_update_all,
+                          color=None).props("dense flat no-caps").classes("wb-muted")
+            else:
+                ui.button(i18n.t("save.library.update_all", lang),
+                          on_click=on_update_all).props("dense unelevated color=primary no-caps")
+                ui.button(i18n.t("save.library.update_jp", lang), on_click=on_update_jp,
+                          color=None).props("dense flat no-caps")
 
 
 def _sync_jp() -> dict:

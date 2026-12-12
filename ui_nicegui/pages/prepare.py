@@ -97,9 +97,10 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
             if not chosen["name"] or chosen["name"] not in names:
                 chosen["name"] = _initial_theme(session, options)
             paths = session.paths() or {}
-            current = str(save_state.read_theme(paths) or "")
-            if not current:
-                current = i18n.t("prepare.template.not_applied", lang)
+            raw_current = str(save_state.read_theme(paths) or "")
+            bare_current = (raw_current[len("custom_"):]
+                            if raw_current.startswith("custom_") else raw_current)
+            current = raw_current or i18n.t("prepare.template.not_applied", lang)
             ui.label(i18n.t("prepare.template.current", lang, name=current)).classes(
                 "text-xs wb-muted")
             with ui.row().classes("gap-2 flex-wrap items-center"):
@@ -107,10 +108,14 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
                     name = str(theme["name"])
                     widgets.chip(name, name == chosen["name"],
                                  _theme_picker(chosen, name, themes))
-                ui.button(i18n.t("prepare.template.apply", lang),
-                          on_click=_apply_theme(session, chosen, themes,
-                                                body)).props(
-                    "dense unelevated color=primary")
+                if raw_current and chosen["name"] == bare_current:
+                    ui.label(i18n.t("prepare.template.already_applied", lang)).classes(
+                        "text-xs wb-muted")
+                else:
+                    ui.button(i18n.t("prepare.template.apply", lang),
+                              on_click=_apply_theme(session, chosen, themes,
+                                                    body)).props(
+                        "dense unelevated color=primary no-caps")
             if chosen["name"]:
                 caps = next((t.get("capabilities") for t in options
                              if t["name"] == chosen["name"]), {}) or {}
@@ -221,15 +226,20 @@ def _produce_card(session, state: dict, body) -> None:
         async def on_failed() -> None:
             await _rerun_failed(session, body=body, plan_block=plan_block)
 
+        def on_go_edit() -> None:
+            ui.navigate.to("/edit")
+
         with ui.row().classes("items-center gap-2 flex-wrap"):
             ui.button(i18n.t("prepare.produce.btn_all", lang), on_click=on_all).props(
-                "unelevated color=primary")
-            ui.button(i18n.t("prepare.produce.btn_cards", lang), on_click=on_cards).props(
-                "outline")
-            ui.button(i18n.t("prepare.produce.btn_videos", lang), on_click=on_videos).props(
-                "outline")
-            ui.button(i18n.t("prepare.produce.btn_failed", lang), on_click=on_failed).props(
-                "outline")
+                "unelevated color=primary no-caps")
+            ui.button(i18n.t("prepare.next_edit", lang), on_click=on_go_edit,
+                      color=None).props("outline no-caps")
+            ui.button(i18n.t("prepare.produce.btn_cards", lang), on_click=on_cards,
+                      color=None).props("outline no-caps")
+            ui.button(i18n.t("prepare.produce.btn_videos", lang), on_click=on_videos,
+                      color=None).props("outline no-caps")
+            ui.button(i18n.t("prepare.produce.btn_failed", lang), on_click=on_failed,
+                      color=None).props("outline no-caps")
         widgets.note(i18n.t("prepare.produce.hint", lang))
 
 

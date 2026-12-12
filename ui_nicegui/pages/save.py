@@ -101,10 +101,14 @@ def register(session) -> None:
                         open_file_explorer(
                             get_user_version_dir(row["username"], row["save_id"], sess.root))
 
-                    ui.button(i18n.t("save.load", row_lang), on_click=on_load).props(
-                        "dense " + ("unelevated color=primary" if row["active"] else "outline"))
+                    if row["active"]:
+                        ui.label(i18n.t("save.active_pill", row_lang)).classes(
+                            "wb-save-auth-pill wb-muted")
+                    else:
+                        ui.button(i18n.t("save.switch", row_lang), on_click=on_load,
+                                  color=None).props("dense outline no-caps")
                     ui.button(i18n.t("common.folder", row_lang), on_click=on_open,
-                              color=None).props("dense flat")
+                              color=None).props("dense flat no-caps")
                     ui.button(i18n.t("common.delete", row_lang), on_click=_delete_picker(
                         sess, row, dialog, refresher)).props(
                         "dense flat no-caps color=negative")
