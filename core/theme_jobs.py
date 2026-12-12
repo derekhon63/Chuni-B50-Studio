@@ -135,16 +135,38 @@ def regen_generated_images(save_paths, progress_cb=None):
             print(f"[模板] 三服面板版本读取失败，改用基本版面：{exc}")
             version_columns, version_indexes = None, None
 
+        # 原始成績記錄（b30_config.json）才帶 play_count／full_combo／full_chain／artist；
+        # video_configs.json 只存時間軸播放欄位，重畫時要先按 clip_id 合併回來，
+        # 否則套模板重畫會把遊玩次數與 FC／AJ 徽章全洗掉。
+        b30_by_cid = {}
+        data_file = (save_paths or {}).get("data_file") or os.path.join(
+            os.path.dirname(vc_path), "b30_config.json")
+        if data_file and os.path.exists(data_file):
+            try:
+                raw_b30 = load_config(data_file, use_cache=False) or []
+                if isinstance(raw_b30, list):
+                    b30_by_cid = {
+                        str(item.get("clip_id")): item
+                        for item in raw_b30
+                        if isinstance(item, dict) and item.get("clip_id")
+                    }
+            except Exception as exc:
+                print(f"[模板] 讀取 b30_config.json 失敗（略過合併）：{exc}")
+
         pending = [c for c in (vc.get("main") or []) if "_" in str(c.get("clip_id") or "")]
         regen, failed = 0, []
         if progress_cb:
             progress_cb(0, len(pending))
         for clip in pending:
             cid = str(clip.get("clip_id") or "")
-            # 時間軸片段缺 play_count / level_next 這類欄位（只有原始成績記錄才有），
-            # 補齊預設值再畫，否則 default 路徑會在 play_count 直接 KeyError。
-            rec = dict(clip)
+            base_rec = b30_by_cid.get(cid)
+            rec = dict(base_rec) if base_rec else {}
+            rec.update(clip)
             rec["clip_id"] = cid
+            if base_rec:
+                for field in ("play_count", "full_combo", "full_chain", "artist", "level_next"):
+                    if rec.get(field) in (None, "") and base_rec.get(field) not in (None, ""):
+                        rec[field] = base_rec[field]
             rec.setdefault("play_count", None)
             rec.setdefault("level_next", rec.get("level"))
             rec.setdefault("full_combo", "")
