@@ -188,6 +188,15 @@ def _render_params() -> tuple[dict, dict]:
         "bitrate": int(config.get("VIDEO_BITRATE") or 5000),
         "resolution": resolution,
     }
+    # 音訊響度均衡（2-pass EBU R128）：渲染器只認 encoder_param["loudnorm"]，
+    # 不自己讀 global_config；這裡把四個鍵一次放進去，渲染與指紋用同一份值。
+    audio = settings_ops.read_audio_settings()
+    encoder_param["loudnorm"] = {
+        "enabled": bool(audio.get("enabled", True)),
+        "target_i": float(audio.get("target_i", -14.0)),
+        "target_tp": float(audio.get("target_tp", -1.5)),
+        "target_lra": float(audio.get("target_lra", 11.0)),
+    }
     encoder = str(config.get("VIDEO_ENCODER") or "").strip()
     if encoder and encoder in settings_ops.allowed_encoders():
         encoder_param["hwaccel"] = True

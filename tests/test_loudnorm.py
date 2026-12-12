@@ -24,7 +24,8 @@ if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
 from core import ffmpeg as ff  # noqa: E402
-from core import render_cpu  # noqa: E402
+from core import render_cpu, settings_ops  # noqa: E402
+from core.contracts import CoreError  # noqa: E402
 
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -228,6 +229,21 @@ class RenderCpuFilterChainTest(unittest.TestCase):
 
 
 class FingerprintTest(unittest.TestCase):
+    def _loudness_key(self, loudnorm) -> str:
+        encoder = {"resolution": (1920, 1080), "bitrate": 5000, "codec": "libx264",
+                   "loudnorm": loudnorm}
+        style = {"darkness": 0.0,
+                 "position": {"video": {"overlay": [0.5, 0.9], "height": 0.3}}}
+        captured = {}
+
+        def fake_digest(payload):
+            captured.update(payload)
+            return "sig"
+
+        with mock.patch.object(render_cpu, "_digest", side_effect=fake_digest):
+            render_cpu.global_render_signature(encoder, style, {"enabled": False}, True)
+        return captured["loudness"]
+
     def test_loudness_key_is_upgraded_so_old_rms_clips_go_stale(self):
         encoder = {"resolution": (1920, 1080), "bitrate": 5000, "codec": "libx264"}
         style = {"darkness": 0.0,
@@ -244,6 +260,100 @@ class FingerprintTest(unittest.TestCase):
         self.assertEqual(captured["loudness"],
                          "loudnorm_ebu_r128_i-14_tp-1.5_linear")
         self.assertNotEqual(captured["loudness"], "per-clip-v2")
+
+    def test_default_enabled_keeps_legacy_key(self):
+        """預設值不能讓已渲好的片段無謂失效：鍵必須與升級前逐字相同。"""
+        self.assertEqual(
+            self._loudness_key({"enabled": True, "target_i": -14.0,
+                                "target_tp": -1.5, "target_lra": 11.0}),
+            "loudnorm_ebu_r128_i-14_tp-1.5_linear")
+
+    def test_custom_targets_change_key(self):
+        self.assertEqual(
+            self._loudness_key({"enabled": True, "target_i": -16.0,
+                                "target_tp": -2.0, "target_lra": 9.0}),
+            "loudnorm_ebu_r128_i-16_tp-2_lra9_linear")
+
+    def test_disabled_key(self):
+        self.assertEqual(self._loudness_key({"enabled": False}),
+                         "loudnorm_off")
+
+
+class AudioSettingsTest(unittest.TestCase):
+    """`settings_ops` 的音訊設定讀寫契約（暫存檔放 `_tmp`，避開 tempfile 的 ACL）。"""
+
+    def setUp(self):
+        self.root = _workspace_tmp("audio_settings_ut_")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.config_path = os.path.join(self.root, "global_config.yaml")
+        patcher = mock.patch("core.paths.GLOBAL_CONFIG_PATH", self.config_path)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _write(self, data: dict) -> None:
+        import yaml
+
+        with open(self.config_path, "w", encoding="utf-8") as handle:
+            yaml.safe_dump(data, handle)
+
+    def _read_file(self) -> dict:
+        import yaml
+
+        with open(self.config_path, "r", encoding="utf-8") as handle:
+            return yaml.safe_load(handle) or {}
+
+    def test_defaults_when_keys_missing_or_invalid(self):
+        self._write({"DATA_ROOT": "datas",
+                     "AUDIO_LOUDNORM_I": -99,
+                     "AUDIO_LOUDNORM_TP": "loud",
+                     "AUDIO_LOUDNORM_LRA": True})
+        settings = settings_ops.read_audio_settings()
+        self.assertEqual(settings, {"enabled": True, "target_i": -14.0,
+                                    "target_tp": -1.5, "target_lra": 11.0})
+
+    def test_apply_writes_and_reads_back_preserving_other_keys(self):
+        self._write({"DATA_ROOT": "datas", "VIDEO_BITRATE": 5000,
+                     "KEEP_ME": {"nested": [1, 2]}})
+        updated = settings_ops.apply_audio_settings(
+            enabled=False, target_i=-16.0, target_tp=-2.0, target_lra=9.0)
+        self.assertEqual(updated, {"enabled": False, "target_i": -16.0,
+                                   "target_tp": -2.0, "target_lra": 9.0})
+        self.assertEqual(settings_ops.read_audio_settings(), updated)
+        on_disk = self._read_file()
+        self.assertEqual(on_disk["DATA_ROOT"], "datas")
+        self.assertEqual(on_disk["VIDEO_BITRATE"], 5000)
+        self.assertEqual(on_disk["KEEP_ME"], {"nested": [1, 2]})
+        self.assertEqual(on_disk["AUDIO_LOUDNORM_ENABLE"], False)
+        self.assertAlmostEqual(on_disk["AUDIO_LOUDNORM_I"], -16.0)
+        self.assertAlmostEqual(on_disk["AUDIO_LOUDNORM_TP"], -2.0)
+        self.assertAlmostEqual(on_disk["AUDIO_LOUDNORM_LRA"], 9.0)
+
+    def test_partial_update_keeps_other_values(self):
+        self._write({"DATA_ROOT": "datas"})
+        settings_ops.apply_audio_settings(target_i=-12.0)
+        settings_ops.apply_audio_settings(target_tp=-3.0)
+        settings = settings_ops.read_audio_settings()
+        self.assertEqual(settings["target_i"], -12.0)
+        self.assertEqual(settings["target_tp"], -3.0)
+        self.assertEqual(settings["target_lra"], 11.0)
+        self.assertTrue(settings["enabled"])
+
+    def test_out_of_range_and_non_numeric_raise_without_writing(self):
+        self._write({"DATA_ROOT": "datas"})
+        cases = (
+            {"target_i": -25.0}, {"target_i": -4.0},
+            {"target_tp": -10.0}, {"target_tp": 0.5},
+            {"target_lra": 0.5}, {"target_lra": 21.0},
+            {"target_i": "loud"}, {"enabled": "yes"},
+        )
+        for kwargs in cases:
+            with self.subTest(**kwargs):
+                with self.assertRaises(CoreError) as ctx:
+                    settings_ops.apply_audio_settings(**kwargs)
+                self.assertEqual(ctx.exception.code, "audio_settings_invalid")
+        on_disk = self._read_file()
+        self.assertEqual(on_disk, {"DATA_ROOT": "datas"},
+                         "校驗失敗時一個鍵都不能寫進檔案")
 
 
 class RealFfmpegLoudnormTest(unittest.TestCase):

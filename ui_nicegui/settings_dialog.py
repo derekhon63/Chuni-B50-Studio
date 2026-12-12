@@ -18,6 +18,7 @@ SECTIONS = (
     ("downloader", "settings.section.downloader"),
     ("library", "settings.section.library"),
     ("theme", "settings.section.theme"),
+    ("audio", "settings.section.audio"),
     ("versions", "settings.section.versions"),
     ("videos", "settings.section.videos"),
     ("regen", "settings.section.regen"),
@@ -110,6 +111,7 @@ def _paint_section(session, style_editor, dark_mode, name: str, panel) -> None:
         return
     builders = {
         "library": page_settings._library,
+        "audio": page_settings._audio,
         "versions": page_settings._versions,
         "videos": page_settings._videos,
         "regen": page_settings._regen,

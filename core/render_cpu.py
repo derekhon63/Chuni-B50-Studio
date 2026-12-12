@@ -11,7 +11,9 @@ from typing import Any, Dict, List, Tuple, Optional
 from core.data_utils import sort_video_files
 from core.page_utils import format_time_difference
 from core.image_common import board_has_transparency, file_stamp_unix as _file_stamp
-from core.ffmpeg import build_loudnorm_filter, measure_audio_loudnorm
+from core.ffmpeg import (DEFAULT_LOUDNORM_I, DEFAULT_LOUDNORM_LRA,
+                         DEFAULT_LOUDNORM_TP, build_loudnorm_filter,
+                         measure_audio_loudnorm)
 from core.paths import (is_artifact_valid, load_config, save_config,
                         resolve_app_path, resolve_data_path,
                         ERROR_LOG_DIR, TEMP_GENERATED_DIR)
@@ -163,6 +165,33 @@ def _digest(payload: Any) -> str:
                         .encode('utf-8')).hexdigest()[:16]
 
 
+def _loudness_signature_key(encoder_param: dict) -> str:
+    """响度口径的指纹键（只看 `encoder_param['loudnorm']`，不读 global_config）。
+
+    - 关闭：`loudnorm_off`。
+    - 开启且是默认值（-14.0／-1.5／11.0）：保持旧键 `loudnorm_ebu_r128_i-14_tp-1.5_linear`，
+      升级后已渲好的默认参数片段不会被无谓判废。
+    - 开启且自订：把三个目标值都写进键，改一个目标值就整批重渲（增益不同，混拼会差数 dB）。
+    - 缺 `loudnorm` 键（旧调用点／旧测试）＝默认开启的旧口径。
+    """
+    loudnorm = encoder_param.get('loudnorm')
+    loudnorm = loudnorm if isinstance(loudnorm, dict) else {}
+    if not loudnorm.get('enabled', True):
+        return 'loudnorm_off'
+    try:
+        target_i = float(loudnorm.get('target_i', DEFAULT_LOUDNORM_I))
+        target_tp = float(loudnorm.get('target_tp', DEFAULT_LOUDNORM_TP))
+        target_lra = float(loudnorm.get('target_lra', DEFAULT_LOUDNORM_LRA))
+    except (TypeError, ValueError):
+        target_i, target_tp, target_lra = (DEFAULT_LOUDNORM_I, DEFAULT_LOUDNORM_TP,
+                                           DEFAULT_LOUDNORM_LRA)
+    if (target_i, target_tp, target_lra) == (DEFAULT_LOUDNORM_I, DEFAULT_LOUDNORM_TP,
+                                             DEFAULT_LOUDNORM_LRA):
+        return 'loudnorm_ebu_r128_i-14_tp-1.5_linear'
+    return (f'loudnorm_ebu_r128_i{target_i:g}_tp{target_tp:g}'
+            f'_lra{target_lra:g}_linear')
+
+
 def global_render_signature(encoder_param: dict, style_config: dict,
                             trans_param: Optional[dict] = None,
                             bake_fades: bool = True) -> str:
@@ -193,7 +222,7 @@ def global_render_signature(encoder_param: dict, style_config: dict,
         # 跟着升版：否则升级前渲好的片段会被判"新鲜"继续用，旧增益段与新 loudnorm 段
         # 混在同一条 -c copy 的拼接里相差数 dB，而界面上看不出来。代价是升级后第一次
         # 渲染会整批重编。
-        'loudness': 'loudnorm_ebu_r128_i-14_tp-1.5_linear',
+        'loudness': _loudness_signature_key(encoder_param),
     }
     # duration 只在启用转场时影响产物（xfade/acrossfade 的窗口长度，或片段内烘焙的
     # 淡变时长）。禁用转场时它被两边都忽略——旧写法无条件收进指纹，改一个不生效的
@@ -1502,6 +1531,20 @@ def render_all_video_clips(
     resolution = encoder_param['resolution']
     timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
 
+    # 音讯响度均衡（2-pass EBU R128）的参数只在入口解析一次：量测与 Pass 2 滤镜必须
+    # 用同一组目标值，否则指纹会与实际产物不符。缺键＝默认开启的旧口径；关闭时
+    # 完全不 spawn Pass 1，也不套滤镜。
+    loudnorm = encoder_param.get('loudnorm')
+    loudnorm = loudnorm if isinstance(loudnorm, dict) else {}
+    loudnorm_enabled = bool(loudnorm.get('enabled', True))
+    try:
+        loudnorm_i = float(loudnorm.get('target_i', DEFAULT_LOUDNORM_I))
+        loudnorm_tp = float(loudnorm.get('target_tp', DEFAULT_LOUDNORM_TP))
+        loudnorm_lra = float(loudnorm.get('target_lra', DEFAULT_LOUDNORM_LRA))
+    except (TypeError, ValueError):
+        loudnorm_i, loudnorm_tp, loudnorm_lra = (DEFAULT_LOUDNORM_I, DEFAULT_LOUDNORM_TP,
+                                                 DEFAULT_LOUDNORM_LRA)
+
     # 旧写法是裸 `return`（= None），而页 6 写的是 `_failed = _render_result or []` ——
     # None 被当成"零失败"，于是这一程一个片段都没渲，页面照样去拼接并弹「渲染完成」。
     # 目录里只要有上一轮的片段，拼出来的就是拿旧素材冒充本次成果的成片。缺 main 必须
@@ -1624,8 +1667,17 @@ def render_all_video_clips(
                     audio_path, audio_start = generator.get_audio_source(config)
                     # 2-pass：Pass 1 量这段素材的响度（带缓存），Pass 2 的 linear 滤镜
                     # 在 _build_effects 里排在 afade 之前。量测失败回 None → 不套滤镜。
-                    loudnorm_filter = build_loudnorm_filter(
-                        measure_audio_loudnorm(audio_path, audio_start, duration))
+                    # 总开关关闭时连量测都不跑（省一次 ffmpeg 子进程），直接 None。
+                    if loudnorm_enabled:
+                        loudnorm_filter = build_loudnorm_filter(
+                            measure_audio_loudnorm(audio_path, audio_start, duration,
+                                                   target_i=loudnorm_i,
+                                                   target_tp=loudnorm_tp,
+                                                   target_lra=loudnorm_lra),
+                            target_i=loudnorm_i, target_tp=loudnorm_tp,
+                            target_lra=loudnorm_lra)
+                    else:
+                        loudnorm_filter = None
                     ok = generator.generate(config, final_output_file, fade_duration,
                                             loudnorm_filter)
                 except MissingClipInputError as e:

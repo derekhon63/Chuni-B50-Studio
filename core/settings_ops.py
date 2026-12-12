@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import base64
 import io
+import math
 import os
 import re
 import tempfile
@@ -1296,6 +1297,147 @@ def apply_render_settings(params: dict) -> dict:
         raise CoreError("render_settings_write_failed", f"畫面參數寫回失敗：{exc}") from exc
     # 回傳重新從檔案讀回來的值：寫入是否真的落盤，這裡再看一次（不是回傳入參）。
     return read_render_settings()
+
+
+# --------------------------------------------------------------------- 7b. 音訊響度均衡（2-pass EBU R128）
+#
+# 這一節只碰 `global_config.yaml` 的四個鍵，其餘（含 `VIDEO_*`、下載器、`ui`）原樣保留：
+# - `AUDIO_LOUDNORM_ENABLE`：總開關。關閉時 `render_all_video_clips` 不量測、不套濾鏡。
+# - `AUDIO_LOUDNORM_I`／`AUDIO_LOUDNORM_TP`／`AUDIO_LOUDNORM_LRA`：Pass 1 量測與 Pass 2
+#   濾鏡共用的目標值（LUFS／dBTP／LU）。範圍與 `core.ffmpeg` 的預設值對齊；超出範圍的
+#   值寫進去只會被 ffmpeg 拒掉或產生不像話的增益，所以寫入前就擋。
+#
+# 讀不擋、寫才擋（與第 7 節同一個口徑）：`read_audio_settings` 缺鍵／壞值回預設，
+# 讓渲染器永遠拿得到一組可用的數字；`apply_audio_settings` 嚴格校驗，越界／非數字
+# 一律 `CoreError("audio_settings_invalid")`，且一個字都不寫進檔案。
+
+DEFAULT_AUDIO = {
+    "enabled": True,
+    "target_i": -14.0,
+    "target_tp": -1.5,
+    "target_lra": 11.0,
+}
+AUDIO_LOUDNORM_I_RANGE = (-24.0, -5.0)
+AUDIO_LOUDNORM_TP_RANGE = (-9.0, 0.0)
+AUDIO_LOUDNORM_LRA_RANGE = (1.0, 20.0)
+# 對外鍵 → global_config.yaml 的鍵（一對一；寫回只覆蓋這四個）。
+_AUDIO_CONFIG_KEYS = {
+    "enabled": "AUDIO_LOUDNORM_ENABLE",
+    "target_i": "AUDIO_LOUDNORM_I",
+    "target_tp": "AUDIO_LOUDNORM_TP",
+    "target_lra": "AUDIO_LOUDNORM_LRA",
+}
+_AUDIO_RANGES = {
+    "target_i": AUDIO_LOUDNORM_I_RANGE,
+    "target_tp": AUDIO_LOUDNORM_TP_RANGE,
+    "target_lra": AUDIO_LOUDNORM_LRA_RANGE,
+}
+
+
+def _audio_fail(message: str) -> CoreError:
+    return CoreError("audio_settings_invalid", message)
+
+
+def _read_audio_number(value, key: str) -> float:
+    """讀單一數值鍵：缺鍵／bool／非數字／非有限值／越界都回預設（讀不擋）。"""
+    default = DEFAULT_AUDIO[key]
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    low, high = _AUDIO_RANGES[key]
+    return number if low <= number <= high else default
+
+
+def read_audio_settings() -> dict:
+    """讀目前生效的音訊響度設定（純讀，不寫檔）。
+
+    回傳：
+        {
+          "enabled": True,        # AUDIO_LOUDNORM_ENABLE
+          "target_i": -14.0,      # AUDIO_LOUDNORM_I（LUFS，[-24, -5]）
+          "target_tp": -1.5,      # AUDIO_LOUDNORM_TP（dBTP，[-9, 0]）
+          "target_lra": 11.0,     # AUDIO_LOUDNORM_LRA（LU，[1, 20]）
+        }
+
+    缺鍵或非法值（型別不對、非有限數、超出上面範圍）逐鍵回預設；`global_config.yaml`
+    缺檔／壞檔也回整組預設——這是渲染路徑的讀取，不能因為設定檔壞掉就讓整批匯出停擺。
+    """
+    try:
+        config = _read_config_guarded()
+    except CoreError:
+        return dict(DEFAULT_AUDIO)
+    enabled = config.get(_AUDIO_CONFIG_KEYS["enabled"])
+    return {
+        "enabled": enabled if isinstance(enabled, bool) else DEFAULT_AUDIO["enabled"],
+        "target_i": _read_audio_number(config.get(_AUDIO_CONFIG_KEYS["target_i"]),
+                                       "target_i"),
+        "target_tp": _read_audio_number(config.get(_AUDIO_CONFIG_KEYS["target_tp"]),
+                                        "target_tp"),
+        "target_lra": _read_audio_number(config.get(_AUDIO_CONFIG_KEYS["target_lra"]),
+                                         "target_lra"),
+    }
+
+
+def _require_audio_number(value, label: str, low: float, high: float) -> float:
+    """嚴格校驗單一目標值：bool／非數字／非有限值／越界都丟 CoreError（寫入前擋）。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise _audio_fail(f"{label}必須是數字，讀到 {value!r}")
+    number = float(value)
+    if not math.isfinite(number):
+        raise _audio_fail(f"{label}必須是有限數字，讀到 {value!r}")
+    if not low <= number <= high:
+        raise _audio_fail(f"{label}必須介於 {low:g}～{high:g}（讀到 {number:g}）")
+    return number
+
+
+def apply_audio_settings(enabled=None, target_i=None, target_tp=None,
+                         target_lra=None) -> dict:
+    """驗證後把音訊響度設定寫回 `global_config.yaml`，回傳更新後的 `read_audio_settings()`。
+
+    - `None` 表示沿用目前值（只改有傳的欄位）。
+    - 寫回方式與第 7 節相同：先用 `core.paths.read_global_config` 讀整份，只覆蓋
+      `_AUDIO_CONFIG_KEYS` 的四個鍵，再整份交給 `core.paths.write_global_config`；
+      `DATA_ROOT`／`DOWNLOADER`／`VIDEO_*`／`ui` 等無關鍵一個都不會掉。
+      （`write_global_config` 是 yaml.dump 整份重寫，既有註解不保留——`core/paths.py`
+      的既有行為，不是本函式新引入的。）
+    - 嚴格校驗：`enabled` 非 bool、目標值非數字或超出 `AUDIO_*_RANGE` →
+      `CoreError("audio_settings_invalid", 人話)`，且一個字都不寫進檔案。
+    - 寫檔失敗 → `CoreError("audio_settings_write_failed", 人話)`。
+    - 四個參數都沒給＝不寫檔，直接回目前值。
+    """
+    changes: dict = {}
+    if enabled is not None:
+        if not isinstance(enabled, bool):
+            raise _audio_fail(f"響度均衡開關必須是布林值（true／false），讀到 {enabled!r}")
+        changes["enabled"] = enabled
+    for key, value, label in (
+            ("target_i", target_i, "目標響度 I"),
+            ("target_tp", target_tp, "真峰值上限 TP"),
+            ("target_lra", target_lra, "動態範圍 LRA")):
+        if value is None:
+            continue
+        low, high = _AUDIO_RANGES[key]
+        changes[key] = _require_audio_number(value, label, low, high)
+
+    if not changes:
+        return read_audio_settings()
+
+    config = _read_config_guarded()
+    updated = dict(config)
+    for key, value in changes.items():
+        updated[_AUDIO_CONFIG_KEYS[key]] = value
+    try:
+        write_global_config(updated)
+    except (OSError, ValueError) as exc:
+        raise CoreError("audio_settings_write_failed",
+                        f"音訊響度設定寫回失敗：{exc}") from exc
+    # 回傳重新從檔案讀回來的值：寫入是否真的落盤，這裡再看一次（不是回傳入參）。
+    return read_audio_settings()
 
 
 # --------------------------------------------------------------------- 8. 樣式／文本渲染參數

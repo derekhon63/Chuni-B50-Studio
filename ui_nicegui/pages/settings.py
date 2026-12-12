@@ -19,7 +19,7 @@ from core import data_utils, oauth_utils, save_state, settings_ops, sheet_consta
 from core.contracts import CoreError, NotReady
 from core.paths import APP_ROOT, DATA_ROOT, open_file_explorer
 from ui_nicegui import i18n, oauth, settings_dialog, shell, status, widgets
-from ui_nicegui.pages import settings_style_panel
+from ui_nicegui.pages import settings_audio_panel, settings_style_panel
 
 APP_VERSION = "v2（NiceGUI 工作台）"
 
@@ -114,6 +114,12 @@ def _folder_buttons(lang: str | None = None) -> None:
         ui.button(i18n.t("common.open_folder", lang), on_click=on_data).props("dense flat")
         ui.button(i18n.t("settings.open_app_dir", lang),
                   on_click=on_app).props("dense flat")
+
+
+# ---------------------------------------------------------------- 音訊響度均衡
+def _audio(session, panel) -> None:
+    """音訊響度均衡卡片；實作在 `settings_audio_panel`，本頁只負責掛載。"""
+    settings_audio_panel.audio(session, panel)
 
 
 # ---------------------------------------------------------------- 模板
@@ -345,6 +351,7 @@ __all__ = [
     "APP_VERSION",
     "register",
     "_about",
+    "_audio",
     "_library",
     "_login",
     "_regen",

@@ -840,6 +840,99 @@ class OnlyNamesRenderTest(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# render_all_video_clips(loudnorm=...)：開關與目標值透傳（真的渲染器）
+# ---------------------------------------------------------------------------
+
+
+class _LoudnormRecordingGenerator:
+    """記錄每段拿到的 loudnorm 濾鏡；寫一個非零檔案讓渲染流程當成成功。"""
+
+    records: list = []
+
+    def __init__(self, encoder_param, style_config, timestamp):
+        self.last_error = ""
+
+    def get_audio_source(self, config):
+        return ("audio.mp4", 0.0)
+
+    def generate(self, config, out_path, fade_duration, loudnorm_filter):
+        _LoudnormRecordingGenerator.records.append(
+            {"id": config.get("id"), "filter": loudnorm_filter})
+        with open(out_path, "wb") as fh:
+            fh.write(b"fake-clip")
+        return True
+
+
+class LoudnormRenderTest(unittest.TestCase):
+    """`enabled=False` 不量測；自訂三值要原樣傳給 Pass 1 與 Pass 2。"""
+
+    def setUp(self):
+        from core import render_cpu
+
+        self.render_cpu = render_cpu
+        self.root = _workspace_tmp("loudnorm_render_ut_")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.clips_dir = os.path.join(self.root, "videos")
+        os.makedirs(self.clips_dir, exist_ok=True)
+        self.black_bg = os.path.join(self.root, "black_bg.mp4")
+        with open(self.black_bg, "wb") as fh:
+            fh.write(b"bg")
+        self.resources = {"main": [{"id": 101, "song_name": "Song",
+                                    "duration": 3, "start": 0, "end": 3}]}
+        self.style = {"themes": "LUMINOUS", "darkness": 0.0,
+                      "position": {"video": {"overlay": [0.5, 0.9], "height": 0.3}}}
+        self.trans = {"enabled": False, "duration": 0}
+        _LoudnormRecordingGenerator.records = []
+
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch("core.ffmpeg.resolve_encoder",
+                                       return_value="libx264"))
+        stack.enter_context(mock.patch("core.render_cpu.resolve_app_path",
+                                       side_effect=lambda path: self.black_bg))
+        stack.enter_context(mock.patch("core.render_cpu.gen_black_video",
+                                       side_effect=AssertionError("不該真的造底板")))
+        stack.enter_context(mock.patch("core.render_cpu.VideoSegmentGenerator",
+                                       _LoudnormRecordingGenerator))
+        stack.enter_context(mock.patch("core.render_cpu.InfoSegmentGenerator",
+                                       _LoudnormRecordingGenerator))
+        self.measure = stack.enter_context(mock.patch(
+            "core.render_cpu.measure_audio_loudnorm", return_value={"fake": 1.0}))
+        self.build = stack.enter_context(mock.patch(
+            "core.render_cpu.build_loudnorm_filter", return_value="LNF"))
+
+    def _render(self, loudnorm: dict) -> list:
+        encoder = {"hwaccel": False, "brand": None, "bitrate": 5000,
+                   "resolution": (1920, 1080), "loudnorm": loudnorm}
+        return self.render_cpu.render_all_video_clips(
+            self.resources, self.clips_dir, self.trans, encoder, self.style,
+            force_render=True, bake_fades=True)
+
+    def test_disabled_skips_measure_and_passes_none(self):
+        failed = self._render({"enabled": False, "target_i": -16.0,
+                               "target_tp": -2.0, "target_lra": 9.0})
+        self.assertEqual(failed, [])
+        self.measure.assert_not_called()
+        self.build.assert_not_called()
+        self.assertEqual(_LoudnormRecordingGenerator.records,
+                         [{"id": 101, "filter": None}])
+
+    def test_custom_targets_are_passed_to_both_passes(self):
+        failed = self._render({"enabled": True, "target_i": -16.0,
+                               "target_tp": -2.0, "target_lra": 9.0})
+        self.assertEqual(failed, [])
+        self.assertEqual(self.measure.call_count, 1)
+        kwargs = self.measure.call_args.kwargs
+        self.assertEqual((kwargs["target_i"], kwargs["target_tp"], kwargs["target_lra"]),
+                         (-16.0, -2.0, 9.0))
+        build_kwargs = self.build.call_args.kwargs
+        self.assertEqual((build_kwargs["target_i"], build_kwargs["target_tp"],
+                          build_kwargs["target_lra"]), (-16.0, -2.0, 9.0))
+        self.assertEqual(_LoudnormRecordingGenerator.records,
+                         [{"id": 101, "filter": "LNF"}])
+
+
+# ---------------------------------------------------------------------------
 # _render_params：VIDEO_ENCODER 的「使用者指定」vs「自動」
 # ---------------------------------------------------------------------------
 
@@ -906,6 +999,22 @@ class RenderParamsTest(unittest.TestCase):
         self.assertEqual(params["trans"], {"enabled": False, "duration": 2.5})
         self.assertEqual(params["encoder"]["resolution"], (1280, 720))
         self.assertEqual(params["encoder"]["brand"], "NVIDIA")
+
+    def test_loudnorm_settings_are_injected_from_settings_ops(self):
+        audio = {"enabled": False, "target_i": -16.0,
+                 "target_tp": -2.0, "target_lra": 9.0}
+        base = {"VIDEO_RES": (1920, 1080), "VIDEO_BITRATE": 5000}
+        with mock.patch("core.paths.read_global_config", return_value=base), \
+                mock.patch("core.settings_ops.read_audio_settings", return_value=audio):
+            encoder, _trans = export_ops._render_params()
+        self.assertEqual(encoder["loudnorm"], audio)
+
+    def test_loudnorm_defaults_when_settings_ops_reads_defaults(self):
+        base = {"VIDEO_RES": (1920, 1080), "VIDEO_BITRATE": 5000}
+        with mock.patch("core.paths.read_global_config", return_value=base):
+            encoder, _trans = export_ops._render_params()
+        self.assertEqual(encoder["loudnorm"], {"enabled": True, "target_i": -14.0,
+                                               "target_tp": -1.5, "target_lra": 11.0})
 
 
 # ---------------------------------------------------------------------------
