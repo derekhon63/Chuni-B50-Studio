@@ -125,6 +125,29 @@ body { background:var(--wb-bg); color:var(--wb-text); }
 @media (min-width: 900px) {
   .wb-save-grid { grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); }
 }
+.wb-save-step-head { display:flex; align-items:center; gap:8px; margin-top:4px; }
+.wb-save-step-num { width:18px; height:18px; border-radius:999px; background:var(--wb-stat);
+                    border:1px solid var(--wb-border); color:var(--wb-info); font-size:11px;
+                    font-weight:600; display:inline-flex; align-items:center; justify-content:center;
+                    flex-shrink:0; }
+.wb-save-seg { display:inline-flex; gap:4px; padding:3px; background:var(--wb-stat);
+               border:1px solid var(--wb-border); border-radius:8px; flex-wrap:wrap; }
+.wb-save-subpanel { width:100%; background:var(--wb-header); border:1px solid var(--wb-border);
+                    border-radius:8px; padding:12px 14px; display:flex; flex-direction:column; gap:10px; }
+.wb-save-subrow { width:100%; display:flex; align-items:center; justify-content:space-between;
+                  gap:10px; flex-wrap:wrap; }
+.wb-save-subrow + .wb-save-subrow { padding-top:10px; border-top:1px solid var(--wb-border-soft); }
+.wb-save-field-lbl { min-width:58px; font-size:12px; color:var(--wb-muted); flex-shrink:0; }
+.wb-save-auth-pill { display:inline-flex; align-items:center; gap:6px; padding:2px 9px;
+                     border-radius:999px; font-size:11.5px; font-weight:500;
+                     border:1px solid var(--wb-border); background:var(--wb-stat); }
+.wb-save-auth-dot { width:6px; height:6px; border-radius:999px; flex-shrink:0; }
+.wb-save-auth-dot-ok { background:var(--wb-ok); }
+.wb-save-auth-dot-no { background:var(--wb-warn); }
+.wb-save-inputs-grid { display:grid; width:100%; gap:12px; grid-template-columns:minmax(0,1fr); }
+@media (min-width: 560px) {
+  .wb-save-inputs-grid { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+}
 .wb-cat { color:var(--wb-text) !important; justify-content:flex-start; }
 .wb-cat-on { background:var(--wb-on) !important; color:var(--wb-on-text) !important; }
 .wb-cat-rail { border-right:1px solid var(--wb-border-soft); }

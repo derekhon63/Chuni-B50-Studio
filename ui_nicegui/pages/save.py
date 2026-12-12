@@ -115,32 +115,13 @@ def register(session) -> None:
 
             with right:
                 with widgets.card():
-                    ui.label(i18n.t("save.new_or_fetch", lang)).classes("text-sm font-bold")
+                    with ui.row().classes("w-full items-baseline gap-3 flex-wrap"):
+                        ui.label(i18n.t("save.new_or_fetch", lang)).classes("text-sm font-bold")
+                        ui.label(i18n.t("save.pick_region_hint", lang)).classes("text-xs wb-muted")
                     ready = data_utils.music_data_state().get("core_ready")
                     if not ready:
                         ui.label(i18n.t("save.data_not_ready", lang)).classes(
                             "text-xs wb-warn")
-                    ui.label(i18n.t("save.pick_region_hint", lang)).classes("text-xs wb-muted")
-                    username_input = ui.input(i18n.t("save.username_label", lang)).classes(
-                        "w-full")
-                    save_id_input = ui.input(i18n.t("save.save_id_label", lang)).classes(
-                        "w-full")
-
-                    @ui.refreshable
-                    def form() -> None:
-                        if not view["region"]:
-                            ui.label(i18n.t("save.pick_region", lang)).classes("text-xs wb-muted")
-                            return
-                        if view["region"] == "CN":
-                            save_cn_panel.cn_form(
-                                session, view, form, username_input, save_id_input,
-                                on_created)
-                            return
-                        _upload_form(session, view, form)
-                        ui.button(i18n.t("save.create", lang), on_click=_build_picker(
-                            session, view, username_input, save_id_input, save_list)).props(
-                            "unelevated color=primary").classes("w-full")
-                        widgets.note(i18n.t("save.auto_switch_hint", lang))
 
                     async def on_created(created: dict) -> None:
                         """國服面板建檔成功後接手：切到新存檔並重畫左邊清單。"""
@@ -148,15 +129,57 @@ def register(session) -> None:
                         if widgets.ui_alive():
                             await save_list.refresh()
 
-                    def refresh_panel() -> None:
-                        form.refresh()
+                    def refresh_all() -> None:
+                        step1_panel.refresh()
+                        footer_bar.refresh()
 
-                    with ui.row().classes("gap-2 flex-wrap"):
-                        for key, (label_key, _hint) in REGIONS.items():
-                            widgets.chip(i18n.t(label_key, lang), view["region"] == key,
-                                         _region_picker(view, key, refresh_panel))
+                    with ui.element("div").classes("wb-save-step-head"):
+                        ui.label("1").classes("wb-save-step-num")
+                        ui.label(i18n.t("save.step1_title", lang)).classes("text-xs font-medium")
 
-                    form()
+                    @ui.refreshable
+                    def step1_panel() -> None:
+                        with ui.element("div").classes("wb-save-seg"):
+                            for key, (label_key, _hint) in REGIONS.items():
+                                widgets.chip(i18n.t(label_key, lang), view["region"] == key,
+                                             _region_picker(view, key, refresh_all))
+                        if not view["region"]:
+                            ui.label(i18n.t("save.pick_region", lang)).classes("text-xs wb-muted")
+                            return
+                        if view["region"] == "CN":
+                            save_cn_panel.cn_source_panel(session, view, refresh_all)
+                            return
+                        with ui.element("div").classes("wb-save-subpanel"):
+                            _upload_form(session, view, step1_panel)
+
+                    step1_panel()
+
+                    with ui.element("div").classes("wb-save-step-head"):
+                        ui.label("2").classes("wb-save-step-num")
+                        ui.label(i18n.t("save.step2_title", lang)).classes("text-xs font-medium")
+                    with ui.element("div").classes("wb-save-inputs-grid"):
+                        username_input = ui.input(i18n.t("save.username_label", lang)).props(
+                            "outlined dense").classes("w-full")
+                        save_id_input = ui.input(i18n.t("save.save_id_label", lang)).props(
+                            "outlined dense").classes("w-full")
+
+                    @ui.refreshable
+                    def footer_bar() -> None:
+                        if not view["region"]:
+                            return
+                        if view["region"] == "CN":
+                            save_cn_panel.cn_actions(
+                                session, view, refresh_all, username_input, save_id_input,
+                                on_created)
+                            return
+                        with ui.row().classes("w-full items-center gap-3 flex-wrap pt-1"):
+                            ui.button(i18n.t("save.create", lang), on_click=_build_picker(
+                                session, view, username_input, save_id_input, save_list)).props(
+                                "unelevated color=primary no-caps")
+                            ui.label(i18n.t("save.auto_switch_hint", lang)).classes(
+                                "text-xs wb-muted")
+
+                    footer_bar()
 
 
 def _metas_of(rows: list, root: str) -> dict:
