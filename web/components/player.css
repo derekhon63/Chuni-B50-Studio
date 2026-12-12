@@ -144,17 +144,20 @@
 
 .pl-shell .pl-resize {
   position: absolute;
-  right: -6px;
-  bottom: -6px;
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   background: #ffffff;
   border: 1.5px solid #000000;
   border-radius: 2px;
-  cursor: nwse-resize;
   display: none;
   touch-action: none;
+  z-index: 2;
 }
+
+.pl-shell .pl-resize-nw { left: -7px; top: -7px; cursor: nwse-resize; }
+.pl-shell .pl-resize-ne { right: -7px; top: -7px; cursor: nesw-resize; }
+.pl-shell .pl-resize-sw { left: -7px; bottom: -7px; cursor: nesw-resize; }
+.pl-shell .pl-resize-se { right: -7px; bottom: -7px; cursor: nwse-resize; }
 
 .pl-shell .pl-ov:hover .pl-resize,
 .pl-shell .pl-ov.selected .pl-resize {

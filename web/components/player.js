@@ -258,12 +258,13 @@
     });
   }
 
-  function bindOverlayDrag(box, handle, overlay, clip) {
+  function bindOverlayDrag(box, handles, overlay, clip) {
     box.addEventListener('pointerdown', function (event) {
-      if (event.target === handle) return;
+      if (event.target && event.target.classList && event.target.classList.contains('pl-resize')) return;
       if (state.playing) return;   // 播放中拖圖層會跟播放頭搶幀，先暫停再拖
       event.preventDefault();
       event.stopPropagation();
+      selectOverlay(overlay.id);
       var stage = byId('pl-stage');
       if (!stage) return;
       var rect = stage.getBoundingClientRect();
@@ -289,40 +290,48 @@
         box.onpointercancel = null;
         try { box.releasePointerCapture(event.pointerId); } catch (err) { /* 同上 */ }
         if (moved) saveOverlay(overlay, clip);
-        else selectOverlay(overlay.id);   // 點一下＝本地選中，core 沒有 select_overlay 入口
       };
       box.onpointerup = finish;
       box.onpointercancel = finish;
     });
 
-    handle.addEventListener('pointerdown', function (event) {
-      if (state.playing) return;
-      event.preventDefault();
-      event.stopPropagation();
-      var stage = byId('pl-stage');
-      if (!stage) return;
-      var rect = stage.getBoundingClientRect();
-      var startX = event.clientX;
-      var originScale = clamp(num(overlay.scale, 0.25), SCALE_MIN, SCALE_MAX);
-      var resized = false;
-      try { handle.setPointerCapture(event.pointerId); } catch (err) { /* 同上 */ }
-      handle.onpointermove = function (moveEvent) {
-        var dx = moveEvent.clientX - startX;
-        if (!resized && Math.abs(dx) > 1) resized = true;
-        if (!resized) return;
-        // 把手拖 1px 讓寬度變 2px：scale 是「佔畫布寬度比例」，中心對稱放大。
-        overlay.scale = clamp(originScale + (dx * 2) / Math.max(1, rect.width), SCALE_MIN, SCALE_MAX);
-        box.style.width = (overlay.scale * 100).toFixed(3) + '%';
-      };
-      var finish = function () {
-        handle.onpointermove = null;
-        handle.onpointerup = null;
-        handle.onpointercancel = null;
-        try { handle.releasePointerCapture(event.pointerId); } catch (err) { /* 同上 */ }
-        if (resized) saveOverlay(overlay, clip);
-      };
-      handle.onpointerup = finish;
-      handle.onpointercancel = finish;
+    handles.forEach(function (entry) {
+      var handle = entry.el;
+      var dirX = entry.dirX;
+      var dirY = entry.dirY;
+      handle.addEventListener('pointerdown', function (event) {
+        if (state.playing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        selectOverlay(overlay.id);
+        var stage = byId('pl-stage');
+        if (!stage) return;
+        var rect = stage.getBoundingClientRect();
+        var startX = event.clientX;
+        var startY = event.clientY;
+        var originScale = clamp(num(overlay.scale, 0.25), SCALE_MIN, SCALE_MAX);
+        var resized = false;
+        try { handle.setPointerCapture(event.pointerId); } catch (err) { /* 同上 */ }
+        handle.onpointermove = function (moveEvent) {
+          var dx = moveEvent.clientX - startX;
+          var dy = moveEvent.clientY - startY;
+          if (!resized && (Math.abs(dx) > 1 || Math.abs(dy) > 1)) resized = true;
+          if (!resized) return;
+          var outward = Math.abs(dx) >= Math.abs(dy) ? dx * dirX : dy * dirY;
+          // 把手往外拖 1px 讓寬度變 2px：scale 是「佔畫布寬度比例」，中心對稱縮放。
+          overlay.scale = clamp(originScale + (outward * 2) / Math.max(1, rect.width), SCALE_MIN, SCALE_MAX);
+          box.style.width = (overlay.scale * 100).toFixed(3) + '%';
+        };
+        var finish = function () {
+          handle.onpointermove = null;
+          handle.onpointerup = null;
+          handle.onpointercancel = null;
+          try { handle.releasePointerCapture(event.pointerId); } catch (err) { /* 同上 */ }
+          if (resized) saveOverlay(overlay, clip);
+        };
+        handle.onpointerup = finish;
+        handle.onpointercancel = finish;
+      });
     });
   }
 
@@ -331,6 +340,12 @@
     if (!host) return;
     host.innerHTML = '';
     var list = (clip && clip.overlays) || [];
+    var corners = [
+      { cls: 'pl-resize-nw', dirX: -1, dirY: -1 },
+      { cls: 'pl-resize-ne', dirX: 1, dirY: -1 },
+      { cls: 'pl-resize-sw', dirX: -1, dirY: 1 },
+      { cls: 'pl-resize-se', dirX: 1, dirY: 1 }
+    ];
     for (var i = 0; i < list.length; i += 1) {
       var overlay = list[i] || {};
       if (!overlay.src) continue;
@@ -348,11 +363,15 @@
       image.src = String(overlay.src);
       image.alt = '';
       box.appendChild(image);
-      var handle = document.createElement('div');
-      handle.className = 'pl-resize';
-      box.appendChild(handle);
+      var handles = [];
+      for (var c = 0; c < corners.length; c += 1) {
+        var handle = document.createElement('div');
+        handle.className = 'pl-resize ' + corners[c].cls;
+        box.appendChild(handle);
+        handles.push({ el: handle, dirX: corners[c].dirX, dirY: corners[c].dirY });
+      }
       host.appendChild(box);
-      bindOverlayDrag(box, handle, overlay, clip);
+      bindOverlayDrag(box, handles, overlay, clip);
     }
   }
 
