@@ -44,9 +44,13 @@ STYLE = """
   --wb-on-text:#111111;
   --wb-on-sub:#525252;
   --wb-chip:#f5f5f5;
-  --wb-chip-text:#333333;
-  --wb-chip-on:#e5e5e5;
-  --wb-chip-on-text:#111111;
+  --wb-chip-text:#52525b;
+  --wb-chip-on:rgba(37,99,235,0.10);
+  --wb-chip-on-border:#2563eb;
+  --wb-chip-on-text:#1d4ed8;
+  --wb-accent:#2563eb;
+  --wb-accent-hover:#1d4ed8;
+  --q-primary:#2563eb;
   --wb-ok:#15803d;
   --wb-warn:#b45309;
   --wb-err:#b91c1c;
@@ -71,10 +75,14 @@ body.body--dark {
   --wb-on:#262626;
   --wb-on-text:#ffffff;
   --wb-on-sub:#d4d4d4;
-  --wb-chip:#141414;
-  --wb-chip-text:#d4d4d4;
-  --wb-chip-on:#2a2a2a;
-  --wb-chip-on-text:#ffffff;
+  --wb-chip:#141418;
+  --wb-chip-text:#a1a1aa;
+  --wb-chip-on:rgba(59,130,246,0.16);
+  --wb-chip-on-border:#3b82f6;
+  --wb-chip-on-text:#bfdbfe;
+  --wb-accent:#3b82f6;
+  --wb-accent-hover:#2563eb;
+  --q-primary:#3b82f6;
   --wb-ok:#6ee7b7;
   --wb-warn:#fcd34d;
   --wb-err:#fca5a5;
@@ -84,9 +92,14 @@ body.body--dark {
 }
 .nicegui-content { padding:0; min-width:0; }
 .q-btn, .q-tab, .q-item { text-transform:none; }
+.q-btn { border-radius:6px; font-weight:500; }
+.q-btn.bg-primary { background:var(--wb-accent) !important; color:#ffffff !important; font-weight:600; }
+.q-btn.bg-primary:hover { background:var(--wb-accent-hover) !important; }
+.q-btn--outline:before { border:1px solid var(--wb-border) !important; }
+.q-btn--outline:hover { background:var(--wb-hover) !important; }
 .q-tab-panels { background:transparent !important; }
 body { background:var(--wb-bg); color:var(--wb-text); }
-.wb-main { width:100%; max-width:100%; margin:0; padding:14px 18px 58px 18px; min-width:0; }
+.wb-main { width:100%; max-width:100%; margin:0; padding:16px 22px 58px 22px; min-width:0; }
 .wb-header { background:var(--wb-header); border-bottom:1px solid var(--wb-border-soft);
              color:var(--wb-text) !important; }
 .wb-rail { background:var(--wb-rail); border-right:1px solid var(--wb-border-soft); }
@@ -95,29 +108,56 @@ body { background:var(--wb-bg); color:var(--wb-text); }
            border-radius:0; box-shadow:none !important; min-width:0; }
 .wb-card:last-child { border-bottom:none; }
 .wb-muted { color:var(--wb-muted); }
-.wb-stat { background:var(--wb-stat); border:none; border-radius:4px; min-width:96px; }
-.wb-chip { border:1px solid var(--wb-border); border-radius:4px; padding:0 10px; min-height:26px;
-           font-size:12px; background:var(--wb-chip) !important; color:var(--wb-chip-text) !important; }
-.wb-chip-on { background:var(--wb-chip-on) !important; border-color:var(--wb-border);
+.wb-stat { background:var(--wb-stat); border:1px solid var(--wb-border-soft); border-radius:8px;
+           min-width:108px; padding:8px 14px !important; }
+.wb-chip { border:1px solid var(--wb-border); border-radius:6px; padding:0 12px; min-height:28px;
+           font-size:12.5px; background:var(--wb-chip) !important; color:var(--wb-chip-text) !important; }
+.wb-save-seg .wb-chip { border-color:transparent; background:transparent !important; }
+.wb-chip-on, .wb-save-seg .wb-chip-on { background:var(--wb-chip-on) !important;
+              border-color:var(--wb-chip-on-border) !important;
               color:var(--wb-chip-on-text) !important; font-weight:600; }
 .wb-ok { color:var(--wb-ok); }
 .wb-warn { color:var(--wb-warn); }
 .wb-err { color:var(--wb-err); }
 .wb-info { color:var(--wb-info); }
 .wb-dialog-card { background:var(--wb-header); border:1px solid var(--wb-border);
-                  border-radius:4px; box-shadow:none !important; }
+                  border-radius:8px; box-shadow:none !important; }
 .wb-step { display:flex; width:100%; text-decoration:none; color:var(--wb-step);
-           padding:7px 10px; border-radius:8px; margin-bottom:2px; }
+           padding:7px 10px; border-radius:8px; margin-bottom:2px; border:1px solid transparent; }
 .wb-step:hover { background:var(--wb-hover); }
-.wb-step-on { background:var(--wb-on); color:var(--wb-on-text); }
+.wb-step-on { background:var(--wb-stat); border-color:var(--wb-border); color:var(--wb-on-text); }
 .wb-step-num { width:18px; color:var(--wb-step-num); font-size:12px; }
-.wb-step-on .wb-step-num { color:var(--wb-on-sub); }
+.wb-step-on .wb-step-num { color:var(--wb-accent); font-weight:700; }
 .wb-step-sub { font-size:11px; color:var(--wb-step-num); }
 .wb-step-on .wb-step-sub { color:var(--wb-on-sub); }
 .wb-rail-title { font-size:10px; letter-spacing:.14em; color:var(--wb-muted); margin:6px 0 4px 10px; }
 .wb-row-on { background:var(--wb-hover); border-radius:6px; }
 .wb-todo { background:var(--wb-todo-bg); border:1px dashed var(--wb-todo-border); border-radius:6px; }
 .wb-split { height:1px; background:var(--wb-border-soft); width:100%; }
+/* 全站 Quasar 元件現代化覆寫（表格、折疊區、外框輸入框、勾選框） */
+.wb-main .q-expansion-item { background:var(--wb-header); border:1px solid var(--wb-border);
+                             border-radius:8px; overflow:hidden; }
+.wb-main .q-expansion-item__container > .q-item { min-height:38px; padding:4px 14px;
+                                                  font-size:12.5px; font-weight:600; color:var(--wb-muted); }
+.wb-main .q-expansion-item--expanded > .q-expansion-item__container > .q-item {
+  border-bottom:1px solid var(--wb-border-soft); color:var(--wb-text); }
+.wb-main .q-expansion-item__content { padding:10px 14px 14px; }
+.wb-main .q-table__container { background:var(--wb-header) !important; border:1px solid var(--wb-border);
+                               border-radius:8px; box-shadow:none !important; overflow:hidden; }
+.wb-main .q-table thead tr { background:var(--wb-stat); }
+.wb-main .q-table th { font-size:11.5px; font-weight:600; color:var(--wb-muted);
+                       border-bottom:1px solid var(--wb-border); }
+.wb-main .q-table td { font-size:12.5px; border-bottom:1px solid var(--wb-border-soft); }
+.wb-main .q-table tbody tr:hover td { background:var(--wb-hover); }
+.wb-main .q-table__bottom { border-top:1px solid var(--wb-border-soft); color:var(--wb-muted);
+                            font-size:12px; min-height:36px; }
+.q-field--outlined .q-field__control { background:var(--wb-header); border-radius:6px; }
+.q-field--outlined .q-field__control:before { border:1px solid var(--wb-border) !important; border-radius:6px; }
+.q-field--outlined .q-field__control:hover:before { border-color:var(--wb-muted) !important; }
+.q-field--outlined.q-field--focused .q-field__control:after { border-width:1px !important;
+                                                              border-color:var(--wb-accent) !important;
+                                                              border-radius:6px; }
+body.body--dark .q-checkbox__bg { border-color:#52525b !important; }
 /* ① 存檔：窄屏上下單欄、≥900px 左右兩欄；子項 min-width:0 讓長字換行而不是撐寬截斷。 */
 .wb-save-grid { display:grid; width:100%; gap:12px; align-items:start;
                 grid-template-columns:minmax(0, 1fr); }
@@ -327,6 +367,7 @@ def frame(title: str, *, session=None, active: str = ""):
     yield 一個 dict（`dark_mode`／`style_editor`）：只有 ⑤ 設定頁需要拿同一份實例
     再畫一次內容；其他頁照舊 `with shell.frame(...)` 即可。
     """
+    ui.colors(primary="#3b82f6")
     ui.add_head_html(f"<style>{STYLE}</style>")
     if session is not None:
         lang = i18n.set_current_lang(getattr(session, "language", None))
