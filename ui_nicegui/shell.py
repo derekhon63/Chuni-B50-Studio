@@ -163,7 +163,7 @@ body { background:var(--wb-bg); color:var(--wb-text); }
                                      border-radius:8px; margin-top:8px; }
 body.body--dark .edit-area-inspector .q-tab-panels { background:#0a0a0a !important; border-color:#262626; }
 @media (min-width: 1180px) {
-  .edit-workspace { grid-template-columns:minmax(0, calc(clamp(280px, calc(100vh - 360px), 58vh) * 16 / 9 + 34px)) minmax(360px, 1fr);
+  .edit-workspace { grid-template-columns:minmax(0, 1fr) minmax(360px, 430px);
                     grid-template-areas:"monitor inspector" "timeline timeline";
                     align-items:stretch; }
   .edit-area-monitor, .edit-area-inspector { height:100%; }

@@ -44,15 +44,15 @@
   touch-action: none;
 }
 
-/* 寬版：外殼與舞台同寬（不留左右黑邊），高度與視窗連動、16:9 換算寬度上限。 */
+/* 寬版：外殼與舞台吃滿左欄純 CSS 比例欄寬，固定 16:9 等比縮放，不鎖死視窗高度上限。 */
 @media (min-width: 1180px) {
   .pl-shell {
-    width: min(100%, calc(clamp(280px, calc(100vh - 360px), 58vh) * 16 / 9 + 10px));
-    margin: 0 auto;
+    width: 100%;
+    margin: 0;
   }
   .pl-shell .pl-stage {
-    max-height: clamp(280px, calc(100vh - 360px), 58vh);
-    max-width: min(100%, calc(clamp(280px, calc(100vh - 360px), 58vh) * 16 / 9));
+    max-height: none;
+    max-width: 100%;
   }
 }
 
