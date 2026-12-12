@@ -1,8 +1,8 @@
 /* ③ 剪輯 Program 監視器：深色主題（舊倉 NlePlayerComponent 的結構，配色對齊 v2）。
  *
  * 為什麼舞台固定 16:9：舞台就是成片畫布的等比縮小版，圖層座標（videoRect／貼圖 0–1）
- * 只有畫布等比時才對得上。窄版（<1180px）單欄全寬、高度上限 56vh（不把時間軸擠出視口）；
- * 寬版（≥1180px）解除高度上限，讓 16:9 監視器撐滿左欄，與右檢查器等高。
+ * 只有畫布等比時才對得上。窄版（<1180px）單欄全寬、高度上限 68vh（不把時間軸擠出視口）；
+ * 寬版（≥1180px）改用與視窗高度連動的等比上限（58vh 封頂），1600×900 以上不會再撐破視窗高度。
  *
  * 圖層 z-index：bg 1 → board 2／4（依 clip.boardAbove）→ video 3 → text 5 → overlays 6，
  * 與舊倉播放器的疊法一致；overlays 的座標、寬度與透明度全部由 JS 依 payload 寫 inline。
@@ -44,11 +44,12 @@
   touch-action: none;
 }
 
-/* 寬版：左欄交給 16:9 比例決定高度（不設上限），與右檢查器同一列。 */
+/* 寬版：高度仍與視窗連動，16:9 比例換算寬度上限（280px 保底、58vh 封頂），
+ * 避免 1920×1080／2560×1440 下監視器撐滿左欄、把時間軸擠出首屏。 */
 @media (min-width: 1180px) {
   .pl-shell .pl-stage {
-    max-height: none;
-    max-width: 100%;
+    max-height: clamp(280px, calc(100vh - 360px), 58vh);
+    max-width: min(100%, calc(clamp(280px, calc(100vh - 360px), 58vh) * 16 / 9));
   }
 }
 
