@@ -130,7 +130,7 @@ class ScoreEditor:
         if self._dialog is not None and not self._dialog.is_deleted:
             return
         self._dialog = ui.dialog().props("persistent")
-        with self._dialog, widgets.card(padding="px-4 py-3"):
+        with self._dialog, ui.card().props("flat").classes("wb-dialog-card w-[42rem] max-w-[92vw] px-4 py-3 gap-2"):
             with ui.row().classes("w-full items-center gap-2"):
                 ui.label(i18n.t("prepare.score.title", self.lang)).classes(
                     "text-sm font-bold")

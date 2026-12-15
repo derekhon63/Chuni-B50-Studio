@@ -215,7 +215,8 @@ def _activity_bar(session) -> None:
         log_content.refresh()
 
     def _build_log_dialog(sess, dialog) -> None:
-        with dialog, widgets.card():
+        with dialog, ui.card().props("flat").classes(
+                "wb-dialog-card w-[560px] max-w-[92vw] max-h-[75vh] overflow-y-auto px-4 py-3 gap-2"):
             with ui.row().classes("w-full items-center"):
                 ui.label(i18n.t("shell.activity", sess.language)).classes(
                     "text-sm font-bold")
