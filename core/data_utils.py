@@ -1373,6 +1373,11 @@ CHUNIREC_VERSION_TO_INFO = {
     "X-VERSE-X": (24500, "CHUNITHM X-VERSE-X"),
     "Mate": (25000, "CHUNITHM Mate"),
     "MATE": (25000, "CHUNITHM Mate"),
+    "Mate+": (25500, "CHUNITHM Mate PLUS"),
+    "MATE+": (25500, "CHUNITHM Mate PLUS"),
+    "Mate Plus": (25500, "CHUNITHM Mate PLUS"),
+    "Mate PLUS": (25500, "CHUNITHM Mate PLUS"),
+    "MATE PLUS": (25500, "CHUNITHM Mate PLUS"),
 }
 
 _SONG_VERSION_CACHE = None

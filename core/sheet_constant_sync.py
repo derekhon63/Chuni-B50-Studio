@@ -24,7 +24,8 @@ from datetime import datetime
 SPREADSHEET_ID = "1XK3_hjMlJk1YXLMRbSNAnZdVrGh986Qp5X0rXc2qSHQ"
 JP_OFFICIAL_URL = "https://chunithm.sega.jp/"
 INT_OFFICIAL_URL = "https://chunithm.sega.com/"
-CHUNIREC_JP_URL = "https://reiwa.f5.si/chunirec_all.json"
+CHUNIREC_JP_URL = "https://static.chunisupport.net/compat/reiwa/1/chunirec_all.json"
+KICHI_CHANGES_URL = "https://chuni.kichi2004.jp/changes"
 
 SHEET_META_PATH = os.path.join("music_datasets", "sheet_sync_meta.json")
 SHEET_NEW_SONGS_PATH = os.path.join("music_datasets", "sheet_new_songs.json")
@@ -85,6 +86,8 @@ _VERSION_ALIAS = {
     "LMNS": "LUMINOUS",
     "SUNP": "SUNPLUS",
     "NEWP": "NEWPLUS",
+    "MATEP": "MATEPLUS",
+    "MATE+": "MATEPLUS",
 }
 
 _SKIP_TAB_KEYWORDS = ("レート計算", "定数変動", "シート")
@@ -329,7 +332,118 @@ def parse_sheet_constants(spreadsheet_id=SPREADSHEET_ID, timeout=20):
         "genre_map": genre_map,
         "new_song_charts": new_song_charts,
         "tabs_parsed": tabs_parsed,
+        "source": "sheet",
     }
+
+
+def _deref_nuxt_devalue(arr, idx, _cache=None):
+    """按 Nuxt 3 devalue 规则解引用单层节点（不递归解引用基础类型整数）。"""
+    if _cache is None:
+        _cache = {}
+    if not isinstance(idx, int) or idx < 0 or idx >= len(arr):
+        return idx
+    if idx in _cache:
+        return _cache[idx]
+    node = arr[idx]
+    if isinstance(node, list):
+        if (
+            len(node) == 2
+            and isinstance(node[0], str)
+            and node[0] in ("ShallowReactive", "Reactive", "Ref", "ShallowRef", "EmptyRef")
+        ):
+            res = _deref_nuxt_devalue(arr, node[1], _cache)
+            _cache[idx] = res
+            return res
+        res = []
+        _cache[idx] = res
+        for x in node:
+            res.append(_deref_nuxt_devalue(arr, x, _cache))
+        return res
+    if isinstance(node, dict):
+        res = {}
+        _cache[idx] = res
+        for k, v in node.items():
+            res[k] = _deref_nuxt_devalue(arr, v, _cache)
+        return res
+    return node
+
+
+def parse_kichi_changes_html(html):
+    """解析 chuni.kichi2004.jp/changes 页面中的 __NUXT_DATA__ 定数变化表。"""
+    m = re.search(r'<script[^>]*id="__NUXT_DATA__"[^>]*>(.*?)</script>', html or "", re.S)
+    if not m:
+        raise ValueError("kichi2004 页面缺少 __NUXT_DATA__ 载荷")
+    arr = json.loads(m.group(1))
+    if not isinstance(arr, list) or not arr:
+        raise ValueError("kichi2004 __NUXT_DATA__ 格式异常")
+
+    container_idx = None
+    for i, item in enumerate(arr):
+        if isinstance(item, dict) and {"from", "to", "rows", "versions"}.issubset(item.keys()):
+            container_idx = i
+            break
+    if container_idx is None:
+        raise ValueError("kichi2004 页面未找到定数对比容器")
+
+    cache = {}
+    container = _deref_nuxt_devalue(arr, container_idx, cache)
+    versions = container.get("versions") or []
+    ver_name_by_id = {}
+    for v in versions:
+        if isinstance(v, dict) and v.get("id") is not None and v.get("name"):
+            ver_name_by_id[v["id"]] = str(v["name"]).strip()
+
+    from_id = container.get("from")
+    to_id = container.get("to")
+    prev_col = ver_name_by_id.get(from_id) or str(from_id or "")
+    curr_col = ver_name_by_id.get(to_id) or str(to_id or "")
+
+    valid_diffs = set(DIFF_ABBR.values())
+    prev_map = {}
+    curr_map = {}
+    genre_map = {}
+    changes = []
+
+    for row in container.get("rows") or []:
+        if not isinstance(row, dict):
+            continue
+        title = str(row.get("title") or "").strip()
+        raw_diff = str(row.get("difficulty") or "").strip().upper()
+        diff = DIFF_ABBR.get(raw_diff, raw_diff)
+        if not title or diff not in valid_diffs:
+            continue
+        genre = str(row.get("genre") or "").strip()
+        if genre and title not in genre_map:
+            genre_map[title] = genre
+        pv = _parse_float(row.get("oldConstant"))
+        cv = _parse_float(row.get("newConstant"))
+        if pv is not None:
+            prev_map.setdefault(title, {})[diff] = pv
+        if cv is not None:
+            curr_map.setdefault(title, {})[diff] = cv
+        if pv is not None and cv is not None and abs(cv - pv) >= 1e-6:
+            changes.append((title, diff, prev_col, curr_col, pv, cv))
+
+    if not prev_map and not curr_map:
+        raise ValueError("kichi2004 定数变化表为空")
+
+    return {
+        "prev_col": prev_col,
+        "curr_col": curr_col,
+        "prev_map": prev_map,
+        "curr_map": curr_map,
+        "genre_map": genre_map,
+        "new_song_charts": {},
+        "tabs_parsed": [f"kichi:{prev_col}->{curr_col}"],
+        "changes": changes,
+        "source": "kichi",
+    }
+
+
+def fetch_kichi_changes(url=KICHI_CHANGES_URL, timeout=25):
+    """抓取并解析 chuni.kichi2004.jp/changes 定数变化表。"""
+    html = _http_get_text(url, timeout=timeout, encoding="utf-8")
+    return parse_kichi_changes_html(html)
 
 
 def fetch_chunirec_jp_db(existing_jp_songs=None, timeout=25):
@@ -470,8 +584,11 @@ def parse_const_history(
     curr_map=None,
     existing_history=None,
     timeout=20,
+    extra_changes=None,
+    extra_source="kichi:changes",
+    include_sheet_tabs=True,
 ):
-    """抓取试算表「定数変動」分页与本轮版本前后对比，生成定数变动历史记录。"""
+    """合并定数变动历史记录（支持 kichi2004 变动表与 Google 试算表「定数変動」分页）。"""
     history = {}
     if isinstance(existing_history, dict):
         for song_title, diff_map in existing_history.items():
@@ -503,57 +620,63 @@ def parse_const_history(
             "source": source,
         })
 
-    tabs = fetch_sheet_tabs(spreadsheet_id=spreadsheet_id, timeout=timeout)
-    for gid, name in tabs:
-        if "定数変動" not in name and "変動" not in name:
-            continue
-        csv_url = (
-            f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
-            f"/export?format=csv&gid={gid}"
-        )
-        text = _http_get_text(csv_url, timeout=timeout, encoding="utf-8-sig")
-        rows = list(csv.reader(io.StringIO(text)))
+    if extra_changes:
+        for title, diff, f_ver, t_ver, pv, cv in extra_changes:
+            _append_entry(title, diff, f_ver, t_ver, pv, cv, extra_source)
 
-        hdr_idx = None
-        for idx, row in enumerate(rows[:15]):
-            stripped = [c.strip() for c in row]
-            if "曲名" in stripped and "譜面" in stripped:
-                hdr_idx = idx
-                break
-        if hdr_idx is None:
-            continue
+    if include_sheet_tabs:
+        tabs = fetch_sheet_tabs(spreadsheet_id=spreadsheet_id, timeout=timeout)
+        for gid, name in tabs:
+            if "定数変動" not in name and "変動" not in name:
+                continue
+            csv_url = (
+                f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}"
+                f"/export?format=csv&gid={gid}"
+            )
+            text = _http_get_text(csv_url, timeout=timeout, encoding="utf-8-sig")
+            rows = list(csv.reader(io.StringIO(text)))
 
-        hdr = [c.strip() for c in rows[hdr_idx]]
-        blocks = []
-        for c in range(len(hdr) - 4):
-            if hdr[c] == "曲名" and hdr[c + 1] == "譜面":
-                # 常见列序: 曲名, 譜面, ジャンル, prev_ver, curr_ver, 変動
-                # 或无ジャンル列: 曲名, 譜面, prev_ver, curr_ver, 変動
-                if c + 4 < len(hdr) and _parse_float(rows[hdr_idx + 1][c + 3] if hdr_idx + 1 < len(rows) and c + 3 < len(rows[hdr_idx + 1]) else "") is not None:
-                    blocks.append((c, c + 3, c + 4, hdr[c + 3], hdr[c + 4]))
-                elif c + 3 < len(hdr):
-                    blocks.append((c, c + 2, c + 3, hdr[c + 2], hdr[c + 3]))
+            hdr_idx = None
+            for idx, row in enumerate(rows[:15]):
+                stripped = [c.strip() for c in row]
+                if "曲名" in stripped and "譜面" in stripped:
+                    hdr_idx = idx
+                    break
+            if hdr_idx is None:
+                continue
 
-        for row in rows[hdr_idx + 1:]:
-            for c_title, c_prev, c_curr, f_ver, t_ver in blocks:
-                if c_curr >= len(row):
-                    continue
-                title = row[c_title].strip()
-                diff = DIFF_ABBR.get(row[c_title + 1].strip().upper())
-                if not title or not diff:
-                    continue
-                pv = _parse_float(row[c_prev])
-                cv = _parse_float(row[c_curr])
-                _append_entry(title, diff, f_ver, t_ver, pv, cv, f"sheet:{name}")
+            hdr = [c.strip() for c in rows[hdr_idx]]
+            blocks = []
+            for c in range(len(hdr) - 4):
+                if hdr[c] == "曲名" and hdr[c + 1] == "譜面":
+                    # 常见列序: 曲名, 譜面, ジャンル, prev_ver, curr_ver, 変動
+                    # 或无ジャンル列: 曲名, 譜面, prev_ver, curr_ver, 変動
+                    if c + 4 < len(hdr) and _parse_float(rows[hdr_idx + 1][c + 3] if hdr_idx + 1 < len(rows) and c + 3 < len(rows[hdr_idx + 1]) else "") is not None:
+                        blocks.append((c, c + 3, c + 4, hdr[c + 3], hdr[c + 4]))
+                    elif c + 3 < len(hdr):
+                        blocks.append((c, c + 2, c + 3, hdr[c + 2], hdr[c + 3]))
+
+            for row in rows[hdr_idx + 1:]:
+                for c_title, c_prev, c_curr, f_ver, t_ver in blocks:
+                    if c_curr >= len(row):
+                        continue
+                    title = row[c_title].strip()
+                    diff = DIFF_ABBR.get(row[c_title + 1].strip().upper())
+                    if not title or not diff:
+                        continue
+                    pv = _parse_float(row[c_prev])
+                    cv = _parse_float(row[c_curr])
+                    _append_entry(title, diff, f_ver, t_ver, pv, cv, f"sheet:{name}")
 
     # 再合并主定数表 prev_map -> curr_map 的差异，避免变动分页遗漏
     if prev_map and curr_map and prev_col and curr_col:
+        diff_source = extra_source if not include_sheet_tabs else "sheet:main_diff"
         for title, curr_diffs in curr_map.items():
             prev_diffs = prev_map.get(title) or {}
             for diff, cv in curr_diffs.items():
                 pv = prev_diffs.get(diff)
                 if pv is not None and cv is not None:
-                    _append_entry(title, diff, prev_col, curr_col, pv, cv, "sheet:main_diff")
+                    _append_entry(title, diff, prev_col, curr_col, pv, cv, diff_source)
 
     return history
 
@@ -582,14 +705,23 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
     if refresh_jp_from_chunirec:
         try:
             jp_songs = fetch_chunirec_jp_db(existing_jp_songs=existing_jp)
-            jp_source = "chunirec+sheet"
+            jp_source = "chunisupport"
         except Exception as exc:
-            errors.append(f"chunirec 日服曲库拉取失败，改用本地缓存: {exc}")
+            errors.append(f"ChuniSupport 日服曲库拉取失败，改用本地缓存: {exc}")
             jp_songs = existing_jp
     else:
         jp_songs = existing_jp
 
-    parsed = parse_sheet_constants()
+    try:
+        parsed = fetch_kichi_changes()
+        const_source = "kichi"
+    except Exception as exc:
+        errors.append(f"kichi2004 定数变化表抓取失败，回退 Google 定数表: {exc}")
+        parsed = parse_sheet_constants()
+        const_source = "sheet"
+
+    jp_source = f"{jp_source}+{const_source}" if jp_source != "local_cache" else const_source
+    int_source = f"{const_source}+chunisupport"
     prev_col = parsed["prev_col"]
     curr_col = parsed["curr_col"]
     prev_map = parsed["prev_map"]
@@ -783,6 +915,9 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
             prev_map=prev_map,
             curr_map=curr_map,
             existing_history=existing_history,
+            extra_changes=parsed.get("changes"),
+            extra_source="kichi:changes",
+            include_sheet_tabs=(const_source != "kichi"),
         )
         _atomic_write_json(history_path, const_history)
     except Exception as exc:
@@ -818,7 +953,7 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
     meta = {
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "jp_source": jp_source,
-        "int_source": "sheet+chunirec",
+        "int_source": int_source,
         "jp_version": ver["jp_version"],
         "int_version": ver["int_version"],
         "int_launch_date": ver["int_launch_date"],
