@@ -16,7 +16,7 @@ APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
-from core import card_jobs, fetch_settings, prepare_jobs, prepare_ops, save_state  # noqa: E402
+from core import card_jobs, fetch_settings, paths, prepare_jobs, prepare_ops, save_state  # noqa: E402
 from core.contracts import CoreError, NotReady  # noqa: E402
 
 _TMP_SEQ = 0
@@ -161,6 +161,87 @@ class RunCardsTest(unittest.TestCase):
         self.assertFalse(save_state.is_running(paths))
         manifest = save_state.load_manifest(paths)
         self.assertIn("error", json.dumps(manifest.get("last_run") or {}))
+
+    def test_backfills_empty_or_missing_main_image_after_cards(self):
+        songs = [
+            {"clip_id": "Best_1", "id": 1001, "song_name": "SongA", "artist": "A",
+             "score": 1009000, "rating": 16.0, "level_index": 3, "level_cn": 14.5},
+            {"clip_id": "New_1", "id": 1002, "song_name": "SongB", "artist": "B",
+             "score": 995000, "rating": 15.2, "level_index": 3, "level_cn": 14.0},
+            {"clip_id": "Custom_1", "id": 1003, "song_name": "SongC", "artist": "C",
+             "score": 990000, "rating": 15.0, "level_index": 3, "level_cn": 13.5},
+        ]
+        save_paths, root = _fake_save(songs=songs)
+        self.addCleanup(shutil.rmtree, root, True)
+        custom_file = os.path.join(root, "custom.png")
+        with open(custom_file, "wb") as fh:
+            fh.write(b"custom")
+        custom_stored = os.path.relpath(custom_file, paths.data_root())
+
+        def clip(clip_id, main_image):
+            return {
+                "clip_id": clip_id, "song_name": f"曲 {clip_id}", "main_image": main_image,
+                "full_image": f"full_{clip_id}.png", "video": f"videos/{clip_id}.mp4",
+                "duration": 12, "start": 1, "end": 11, "text": f"文案 {clip_id}",
+            }
+
+        config = {
+            "intro": [], "main": [
+                clip("Best_1", ""),
+                clip("New_1", "b30_datas/missing/New_1.png"),
+                clip("Custom_1", custom_stored),
+            ], "ending": [],
+        }
+        with open(save_paths["video_config"], "w", encoding="utf-8") as fh:
+            json.dump(config, fh, ensure_ascii=False)
+
+        def fake_run(save_paths_, _songs, *, force=False, version_columns=None,
+                     threads=8, progress_cb=None):
+            folder = os.path.join(save_paths_["image_dir"], "background")
+            os.makedirs(folder, exist_ok=True)
+            for song in _songs:
+                with open(os.path.join(folder, f"{song['clip_id']}.png"), "wb") as fh:
+                    fh.write(b"png")
+            return [{"key": s["clip_id"], "status": "ok"} for s in _songs]
+
+        with mock.patch.object(card_jobs, "run_card_jobs", fake_run):
+            result = prepare_ops.run_cards(save_paths)
+        self.assertEqual(result["counts"], {"ok": 3, "skipped": 0, "failed": 0})
+
+        with open(save_paths["video_config"], "r", encoding="utf-8") as fh:
+            saved = json.load(fh)
+        by_id = {item["clip_id"]: item for item in saved["main"]}
+        for clip_id in ("Best_1", "New_1"):
+            main_image = by_id[clip_id]["main_image"]
+            self.assertTrue(main_image)
+            self.assertNotEqual(main_image, "b30_datas/missing/New_1.png")
+            self.assertTrue(paths.is_artifact_valid(paths.resolve_data_path(main_image)))
+            self.assertTrue(main_image.endswith(os.path.join("background", f"{clip_id}.png")))
+            self.assertEqual(by_id[clip_id]["full_image"], f"full_{clip_id}.png")
+            self.assertEqual(by_id[clip_id]["video"], f"videos/{clip_id}.mp4")
+            self.assertEqual(by_id[clip_id]["duration"], 12)
+            self.assertEqual(by_id[clip_id]["start"], 1)
+            self.assertEqual(by_id[clip_id]["end"], 11)
+            self.assertEqual(by_id[clip_id]["text"], f"文案 {clip_id}")
+        self.assertEqual(by_id["Custom_1"]["main_image"], custom_stored)
+
+    def test_cards_do_not_create_video_config_when_absent(self):
+        save_paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+
+        def fake_run(save_paths_, songs, *, force=False, version_columns=None,
+                     threads=8, progress_cb=None):
+            folder = os.path.join(save_paths_["image_dir"], "background")
+            os.makedirs(folder, exist_ok=True)
+            for song in songs:
+                with open(os.path.join(folder, f"{song['clip_id']}.png"), "wb") as fh:
+                    fh.write(b"png")
+            return [{"key": s["clip_id"], "status": "ok"} for s in songs]
+
+        self.assertFalse(os.path.exists(save_paths["video_config"]))
+        with mock.patch.object(card_jobs, "run_card_jobs", fake_run):
+            prepare_ops.run_cards(save_paths)
+        self.assertFalse(os.path.exists(save_paths["video_config"]))
 
 
 class RunVideosTest(unittest.TestCase):

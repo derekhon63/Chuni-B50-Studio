@@ -223,6 +223,13 @@ def run_cards(save_paths: dict, *, force: bool = False, limit: Optional[int] = N
     counts = _count(results)
     summary = {"kind": "cards", "total": len(targets), **counts}
     save_state.end_run(save_paths, summary=summary)
+    try:
+        # 卡片 PNG 落盤後回填已存在的剪輯配置；回填失敗不能把已完成的卡片說成失敗
+        from core import danger_ops
+
+        danger_ops.backfill_main_image_paths(save_paths)
+    except Exception as exc:  # noqa: BLE001 - 回填只是收尾，例外只留警告
+        print(f"[prepare_ops] 卡片完成後回填 main_image 失敗：{exc}")
     save_state.refresh_manifest(save_paths, write=True)
     return {"kind": "cards", "total": len(targets), "counts": counts,
             "failed": _failed(results)}

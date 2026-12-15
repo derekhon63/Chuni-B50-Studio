@@ -311,6 +311,67 @@ def relink_main_image_paths(save_paths) -> dict:
             "missing_files": missing_files, "warnings": warnings}
 
 
+# ---------------------------------------------------------------- 卡片後回填 main_image
+
+
+def backfill_main_image_paths(save_paths) -> dict:
+    """卡片生成後回填 `video_configs.json` 的 `main[].main_image`（不破壞既有有效路徑）。
+
+    只處理「`main_image` 為空或指向不存在檔案，且對應卡片 PNG 已存在且非空」的項目；
+    已有有效自訂圖片（含存檔內或資料根外的絕對路徑）一律保留。`video_configs.json`
+    尚未建立時直接回空結果，**不會**建立新檔；沒有任何項目需要更新時也不寫檔。
+    其他欄位（`full_image`／影片／文案／入出點等）原樣保留，寫回走
+    `timeline_ops.save_video_config`（原子替換）。
+
+    回傳 `{"updated": int, "skipped": int, "warnings": list[str]}`。
+    """
+    if not isinstance(save_paths, dict):
+        raise CoreError("save_paths_invalid", "save_paths 應該是 get_data_paths 形狀的 dict。")
+    config_path = str(save_paths.get("video_config") or "").strip()
+    if not config_path or not str(save_paths.get("image_dir") or "").strip():
+        raise CoreError("save_paths_invalid", "存檔路徑不完整（缺 video_configs.json 或 image_dir）。")
+
+    config_path = _resolve(config_path)
+    if not os.path.isfile(config_path):
+        return {"updated": 0, "skipped": 0, "warnings": []}
+
+    from core import card_jobs
+
+    config = dict(timeline_ops.load_video_config(config_path))
+    updated = 0
+    skipped = 0
+    warnings: list[str] = []
+
+    for index, item in enumerate(config.get("main") or []):
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        clip_id = str(item.get("clip_id") or "").strip()
+        if not clip_id:
+            skipped += 1
+            continue
+
+        current_raw = str(item.get("main_image") or "").strip()
+        if current_raw:
+            current_abs = _resolve(current_raw)
+            if paths.is_artifact_valid(current_abs):
+                continue
+
+        # 唯一真源：卡片檔名規則沿用 card_jobs.card_image_path，不自拼檔名
+        target = os.path.normpath(_resolve(card_jobs.card_image_path(save_paths, clip_id)))
+        if not paths.is_artifact_valid(target):
+            continue
+        stored = _stored_path(target)
+        if stored != current_raw:
+            item["main_image"] = stored
+            updated += 1
+
+    if updated:
+        timeline_ops.save_video_config(config_path, config)
+        warnings.extend(_refresh_manifest(save_paths))
+    return {"updated": updated, "skipped": skipped, "warnings": warnings}
+
+
 # ---------------------------------------------------------------- T8 刪除剪輯配置
 
 
@@ -492,6 +553,7 @@ def delete_clip_video(save_paths, section, clip_id) -> dict:
 __all__ = [
     "delete_save",
     "relink_main_image_paths",
+    "backfill_main_image_paths",
     "delete_video_config",
     "inspect_downloads",
     "clear_downloads",
