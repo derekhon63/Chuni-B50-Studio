@@ -66,29 +66,38 @@ def _get_bootcdn_source():
             if emoji in _emoji_cache:
                 return BytesIO(_emoji_cache[emoji])
             
-            # 将 emoji 转换为 Unicode 码点（小写）
-            codepoint = '-'.join(f'{ord(c):x}' for c in emoji)
-            url = f'{self.BASE_URL}{codepoint}.png'
-            
-            try:
-                req = Request(
-                    url, 
-                    headers={
-                        'User-Agent': 'Mozilla/5.0',
-                        'Accept': 'image/png,*/*'
-                    }
-                )
-                with urlopen(req, timeout=10) as response:
-                    data = response.read()
-                    # 缓存原始字节数据（不是 BytesIO）
-                    _emoji_cache[emoji] = data
-                    return BytesIO(data)
-                    
-            except Exception as e:
-                # 记录失败，避免反复尝试
-                _failed_emojis.add(emoji)
-                _logger.warning(f"Failed to fetch emoji '{emoji}' from BootCDN: {e}")
-                return None
+            # 将 emoji 转换为 Twemoji 码点候选（无 ZWJ 时 Twemoji 惯例省略 fe0f，如 ❤️ -> 2764.png）
+            raw_cp = '-'.join(f'{ord(c):x}' for c in emoji)
+            no_fe0f_cp = '-'.join(f'{ord(c):x}' for c in emoji if ord(c) != 0xFE0F)
+            if '\u200d' in emoji:
+                candidates = [raw_cp, no_fe0f_cp]
+            else:
+                candidates = [no_fe0f_cp, raw_cp]
+            candidates = list(dict.fromkeys(cp for cp in candidates if cp))
+
+            last_err = None
+            for codepoint in candidates:
+                url = f'{self.BASE_URL}{codepoint}.png'
+                try:
+                    req = Request(
+                        url,
+                        headers={
+                            'User-Agent': 'Mozilla/5.0',
+                            'Accept': 'image/png,*/*'
+                        }
+                    )
+                    with urlopen(req, timeout=10) as response:
+                        data = response.read()
+                        # 缓存原始字节数据（不是 BytesIO）
+                        _emoji_cache[emoji] = data
+                        return BytesIO(data)
+                except Exception as e:
+                    last_err = e
+
+            # 记录失败，避免反复尝试
+            _failed_emojis.add(emoji)
+            _logger.warning(f"Failed to fetch emoji '{emoji}' from BootCDN: {last_err}")
+            return None
         
         def get_discord_emoji(self, id: int) -> None:
             """Discord emoji 不支持"""
@@ -1308,8 +1317,38 @@ class TextRenderer:
         for ox, oy in offsets:
             draw.text((x + ox, y + oy), span.text, font=font, fill=color)
 
+    @staticmethod
+    def _sanitize_render_text(text: str) -> str:
+        """清理会落到中文字体层渲染成豆腐块的不可见控制符与孤立变体选择符。
+
+        例如 Windows 表情面板常产出 ``😭\\ufe0f``（U+1F62D + U+FE0F），pilmoji 仅把
+        ``😭`` 当作 emoji 绘制，残余的 ``\\ufe0f`` 交给 FreeType 后因无字形而显示为
+        ``☒``。此处仅剥离未被 ``emoji.emoji_list`` 吸收的孤立 VS15/VS16，保留
+        ``❤️``（\\u2764\\ufe0f）、``1️⃣`` 等合法序列中的变体选择符。
+        """
+        if not text:
+            return text
+        cleaned = text.replace("\u200b", "").replace("\ufeff", "")
+        if "\ufe0f" not in cleaned and "\ufe0e" not in cleaned:
+            return cleaned
+        try:
+            import emoji as _emoji
+            covered: set = set()
+            for item in _emoji.emoji_list(cleaned):
+                covered.update(range(item["match_start"], item["match_end"]))
+            return "".join(
+                ch for idx, ch in enumerate(cleaned)
+                if ch not in ("\ufe0e", "\ufe0f") or idx in covered
+            )
+        except Exception:
+            return cleaned.replace("\ufe0e", "").replace("\ufe0f", "")
+
     def render(self, text: str, auto_scale: bool = True) -> Image.Image:
         """渲染文字为 PIL Image 对象"""
+        if not text:
+            return Image.new("RGBA", (self.layout.width, 1), (0, 0, 0, 0))
+
+        text = self._sanitize_render_text(text)
         if not text:
             return Image.new("RGBA", (self.layout.width, 1), (0, 0, 0, 0))
 

@@ -25,7 +25,7 @@
       <span class="nle-sep"></span>
       <button type="button" class="nle-btn" data-act="move_left" title="將選中片段左移一位">◀</button>
       <button type="button" class="nle-btn" data-act="move_right" title="將選中片段右移一位">▶</button>
-      <button type="button" class="nle-btn" data-act="split_clip" title="剃刀工具：將當前片段的影片與評論一起剪開成兩段（可先點時間標尺指定切點，預設從中點剪開）">✂ 剪開</button>
+      <button type="button" class="nle-btn" data-act="split_clip" title="剃刀工具：在目前播放頭位置將片段的影片與評論剪開成兩段（可拖動播放進度或點擊時間標尺定位切點）">✂ 剪開</button>
       <button type="button" class="nle-btn" data-act="sort_countdown" title="一鍵按 N20 → N1 → B30 → B1 倒序重排曲目">↕ 倒序</button>
       <button type="button" class="nle-btn nle-btn-danger" data-act="delete" title="從時間軸移除選中片段">✕ 移除</button>
     </div>
@@ -92,7 +92,7 @@
       add_ending: ['add_ending', '+片尾', 'add_ending_title', '在末尾新增片尾页'],
       move_left: [null, null, 'move_left_title', '将选中片段左移一位'],
       move_right: [null, null, 'move_right_title', '将选中片段右移一位'],
-      split_clip: ['split', '✂ 剪开', 'split_title', '剃刀工具：将当前片段的视频与评论一起剪开成两段（可先点时间标尺指定切点，默认从中点剪开）'],
+      split_clip: ['split', '✂ 剪开', 'split_title', '剃刀工具：在当前播放头位置将片段的视频与评论剪开成两段（可拖动播放进度或点击时间标尺定位切点）'],
       sort_countdown: ['sort', '↕ 倒序', 'sort_title', '一键按 N20 → N1 → B30 → B1 倒序重排曲目'],
       delete: ['delete', '✕ 移除', 'delete_title', '从时间轴移除选中片段'],
     };
@@ -625,6 +625,7 @@
   liveHandler = (ev) => {
     const d = ev && ev.detail;
     if (!d) return;
+    cutOffsetSec = null;
     window.__chugenNlePlayhead = { section: d.section || 'main', idx: Number(d.idx || 0), t: Number(d.t || 0) };
     applyLivePlayhead();
   };
@@ -633,12 +634,62 @@
   zoomInput.oninput = () => renderTimeline();
   viewport.onscroll = () => { prefs.scrollLeft = viewport.scrollLeft; };
 
+  function resolvePlayheadCut() {
+    const layout = window.__chugenNleLayout;
+    const items = (layout && Array.isArray(layout.items)) ? layout.items : [];
+    const sel = items.find((i) => i.isSel);
+    if (cutOffsetSec !== null && sel) {
+      const dur = Math.round(Number(sel.dur || 0));
+      const off = Math.round(Number(cutOffsetSec));
+      if (dur < 2) {
+        notify(tr('split_too_short', '片段时长不足 2 秒，无法剪开'));
+        return null;
+      }
+      if (off >= 1 && off < dur) {
+        return { section: sel.section, idx: sel.idx, offset_sec: off };
+      }
+    }
+    const live = window.__chugenNlePlayhead;
+    if (live) {
+      const it = items.find((i) => i.section === live.section && i.idx === live.idx);
+      if (it) {
+        const dur = Math.round(Number(it.dur || 0));
+        if (dur < 2) {
+          notify(tr('split_too_short', '片段时长不足 2 秒，无法剪开'));
+          return null;
+        }
+        let localSec;
+        if (it.section === 'main' && Number.isFinite(Number(it.start)) && Number.isFinite(Number(it.end))) {
+          localSec = Number(live.t) - Number(it.start);
+        } else {
+          localSec = Number(live.t);
+        }
+        const off = Math.round(localSec);
+        if (off >= 1 && off < dur) {
+          return { section: it.section, idx: it.idx, offset_sec: off };
+        }
+      }
+    }
+    if (sel && Math.round(Number(sel.dur || 0)) < 2) {
+      notify(tr('split_too_short', '片段时长不足 2 秒，无法剪开'));
+      return null;
+    }
+    notify(tr('split_need_playhead', '请先将播放头停在片段中间位置（或点击时间标尺指定切点），再点击剪开'));
+    return null;
+  }
+
   root.querySelectorAll('.nle-btn[data-act]').forEach((btn) => {
     btn.onclick = () => {
       if (btn.dataset.act === 'split_clip') {
-        const off = cutOffsetSec;
+        const cut = resolvePlayheadCut();
+        if (!cut) return;
         cutOffsetSec = null;
-        emitAction({ type: 'split_clip', offset_sec: off });
+        emitAction({
+          type: 'split_clip',
+          section: cut.section,
+          idx: cut.idx,
+          offset_sec: cut.offset_sec,
+        });
       } else {
         emitAction({ type: btn.dataset.act });
       }
