@@ -196,6 +196,7 @@ def template_finish(session, state: dict):
         state["insert_bg"] = {"save_id": str(session.save_id or ""),
                               "clip_id": str(data.get("clip_id") or ""),
                               "job_id": job_id}
+        _watch_bg_notify(session, state, state["insert_bg"])
         return i18n.t("edit.insert.bg_download", session.language)
     return on_finish
 
@@ -337,6 +338,28 @@ def _bg_job_view(job, lang=None):
     return (i18n.t("edit.bg.running", lang), "wb-info", False)
 
 
+def _watch_bg_notify(session, state: dict, info: dict) -> None:
+    """背景下載結束（成功／失敗）時全域彈窗通知，切離素材庫分頁也不會漏掉報錯。"""
+    def on_check() -> None:
+        if not widgets.ui_alive():
+            return
+        job = _find_bg_job(session, info)
+        text, _css, done = _bg_job_view(job, session.language)
+        if not done:
+            ui.timer(BG_POLL_SECONDS, on_check, once=True)
+            return
+        status = str((job or {}).get("status") or "")
+        key = (str(info.get("job_id") or ""), status)
+        seen = state.setdefault("insert_bg_notified", set())
+        if status not in ("ok", "failed") or key in seen:
+            return
+        seen.add(key)
+        prefix = f"[{info.get('clip_id')}] " if info.get("clip_id") else ""
+        ui.notify(prefix + text, type="positive" if status == "ok" else "negative",
+                  close_button=True, timeout=0 if status == "failed" else 5000)
+    ui.timer(BG_POLL_SECONDS, on_check, once=True)
+
+
 def _bg_poll(block):
     async def on_tick() -> None:
         if widgets.ui_alive():
@@ -366,26 +389,9 @@ def _bg_dismiss(session, state: dict, info: dict, block):
 
 
 __all__ = [
-    "BG_POLL_SECONDS",
-    "INSERT_MODE_OPTIONS",
-    "after_insert",
-    "background_status_block",
-    "diff_label",
-    "do_insert",
-    "float_or",
-    "insert_error_text",
-    "insert_form",
-    "insert_handler",
-    "insert_mode_of",
-    "insert_mode_select",
-    "int_or",
-    "pick_changed",
-    "record_label",
-    "record_picker",
-    "save_dir_of",
-    "save_paths",
-    "selected_index",
-    "song_label",
-    "sync_insert_state",
-    "template_finish",
+    "BG_POLL_SECONDS", "INSERT_MODE_OPTIONS", "after_insert", "background_status_block",
+    "diff_label", "do_insert", "float_or", "insert_error_text", "insert_form",
+    "insert_handler", "insert_mode_of", "insert_mode_select", "int_or", "pick_changed",
+    "record_label", "record_picker", "save_dir_of", "save_paths", "selected_index",
+    "song_label", "sync_insert_state", "template_finish",
 ]

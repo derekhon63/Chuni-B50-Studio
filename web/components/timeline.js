@@ -493,6 +493,51 @@
 
     let dragState = null;
     let isTrimming = false;
+    let autoScrollVel = 0;
+    let autoScrollRaf = 0;
+
+    function stopAutoScroll() {
+      autoScrollVel = 0;
+      if (autoScrollRaf) {
+        cancelAnimationFrame(autoScrollRaf);
+        autoScrollRaf = 0;
+      }
+    }
+
+    function updateAutoScroll(clientX) {
+      if (!dragState) { stopAutoScroll(); return; }
+      const rect = viewport.getBoundingClientRect();
+      const EDGE = 84;
+      const MAX_SPEED = 24;
+      const leftBound = rect.left + HDR_W + EDGE;
+      const rightBound = rect.right - EDGE;
+      if (clientX < leftBound) {
+        const ratio = Math.min(1, Math.max(0.15, (leftBound - clientX) / (EDGE + HDR_W)));
+        autoScrollVel = -Math.round(MAX_SPEED * ratio);
+      } else if (clientX > rightBound) {
+        const ratio = Math.min(1, Math.max(0.15, (clientX - rightBound) / EDGE));
+        autoScrollVel = Math.round(MAX_SPEED * ratio);
+      } else {
+        stopAutoScroll();
+        return;
+      }
+      if (!autoScrollRaf) {
+        const tick = () => {
+          if (!dragState || !autoScrollVel) { autoScrollRaf = 0; return; }
+          viewport.scrollLeft += autoScrollVel;
+          prefs.scrollLeft = viewport.scrollLeft;
+          autoScrollRaf = requestAnimationFrame(tick);
+        };
+        autoScrollRaf = requestAnimationFrame(tick);
+      }
+    }
+
+    root.ondragover = (e) => {
+      if (!dragState) return;
+      e.preventDefault();
+      updateAutoScroll(e.clientX);
+    };
+    root.ondrop = () => { stopAutoScroll(); };
 
     stage.querySelectorAll('.nle-v1-block').forEach((block) => {
       block.onclick = (e) => {
@@ -507,10 +552,17 @@
         e.dataTransfer.setData('text/plain', `${dragState.section}:${dragState.idx}`);
       };
 
+      block.ondragend = () => {
+        stopAutoScroll();
+        dragState = null;
+        stage.querySelectorAll('.nle-v1-block.drag-over').forEach((el) => el.classList.remove('drag-over'));
+      };
+
       block.ondragover = (e) => {
         if (dragState && dragState.section === block.dataset.sec) {
           e.preventDefault();
           block.classList.add('drag-over');
+          updateAutoScroll(e.clientX);
         }
       };
 
@@ -519,6 +571,7 @@
       block.ondrop = (e) => {
         e.preventDefault();
         block.classList.remove('drag-over');
+        stopAutoScroll();
         if (!dragState) return;
         const toSec = block.dataset.sec;
         const toIdx = Number(block.dataset.idx);
