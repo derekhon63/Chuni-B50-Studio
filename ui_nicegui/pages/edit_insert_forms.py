@@ -13,7 +13,7 @@ import json
 
 from nicegui import ui
 
-from core import card_library, data_utils, timeline_ops
+from core import card_library, data_utils, music_meta, timeline_ops
 from core.contracts import CoreError
 from ui_nicegui import i18n, widgets
 from ui_nicegui.pages import edit_insert_panel as panel
@@ -268,7 +268,11 @@ def records_from_json(payload, lang=None) -> list[dict]:
 
 
 def _manual_score_block(session, state: dict, refresh) -> None:
-    name = ui.input(_t(session, "edit.form.song_name")).props("dense outlined").classes("w-full")
+    region = music_meta.resolve_save_region(panel.save_paths(session), str(getattr(session, "region", "") or "CN"))
+    typed = [""]
+    name = ui.select(music_meta.list_song_titles(), label=_t(session, "edit.form.song_name"),
+                     with_input=True, new_value_mode="add-unique", clearable=True).props(
+        "dense outlined hide-selected fill-input input-debounce=0 options-dense").classes("w-full")
     diff = ui.select(DIFFICULTIES, value=3, label=_t(session, "edit.form.difficulty")).props("dense").classes("w-full")
     level = ui.number(_t(session, "edit.form.level"), value=14.0, min=0, step=0.1, format="%.1f").props("dense").classes("w-full")
     score = ui.number(_t(session, "edit.form.score"), value=1009000, min=0, max=1010000, step=1).props("dense").classes("w-full")
@@ -278,19 +282,28 @@ def _manual_score_block(session, state: dict, refresh) -> None:
     mode = panel.insert_mode_select(session, "edit.insert.mode_template")
     button = ui.button(_t(session, "edit.form.insert_template")).props("dense no-caps")
 
+    def on_name_input(event) -> None:
+        typed[0] = str(event.args or "")
+
+    def on_song_meta_change(_event) -> None:
+        info = music_meta.lookup_song_manual_defaults(
+            str(name.value or typed[0] or "").strip(), panel.int_or(diff.value, 3), region)
+        if not info: return
+        if info["level"] is not None: level.set_value(info["level"])
+        if info["artist"]: artist.set_value(info["artist"])
+
+    name.on("input-value", on_name_input); name.on_value_change(on_song_meta_change); diff.on_value_change(on_song_meta_change)
+
     def build_payload():
-        song_name = str(name.value or "").strip()
+        song_name = str(name.value or typed[0] or "").strip()
         if not song_name:
             widgets.notify_safe(_t(session, "edit.form.song_required"), type="warning")
             return None
         video_path = str(video.value or "").strip()
         record = {"song_name": song_name, "artist": str(artist.value or "").strip(),
-                  "level_index": panel.int_or(diff.value, 3),
-                  "level": panel.float_or(level.value, 0.0),
-                  "score": panel.int_or(score.value, 0),
-                  "full_combo": str(combo.value or ""), "video_path": video_path}
-        return {"record": record, "insert_mode": panel.insert_mode_of(mode),
-                "video_path": video_path}
+                  "level_index": panel.int_or(diff.value, 3), "level": panel.float_or(level.value, 0.0),
+                  "score": panel.int_or(score.value, 0), "full_combo": str(combo.value or ""), "video_path": video_path}
+        return {"record": record, "insert_mode": panel.insert_mode_of(mode), "video_path": video_path}
 
     button.on_click(panel.insert_handler(
         session, state, refresh, _t(session, "edit.form.insert_template"), "b30_template",
