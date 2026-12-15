@@ -190,7 +190,14 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
 
     兩段刻意分開：搜尋受平台限流（B 站只建議 1 路），下載可以吃滿頻寬（預設 4 路），
     同一條管線跑會讓下載被搜尋的等待拖慢，也讓兩個平台共用同一個併發數。
-    progress_cb(done, total, key, status, reason)：每首定案回呼一次，done/total 為全部曲目。
+
+    progress_cb(done, total, key, status, reason)（維持原簽名）：
+    - 搜尋階段：每首搜完立即回呼（找到配源 status="found"／失敗 status="failed"），
+      done/total 為搜尋階段進度（待搜尋曲目數）；
+    - 下載階段：每首定案回呼一次（ok/skipped/failed），done/total 為全部曲目，
+      搜尋階段已定案的失敗數計入已完成，最終 done == total。
+    若 progress_cb 另提供 set_stage(stage, done, total)，階段切換時會收到通知
+    （可選，純 5 參數回呼完全相容）。
     """
     config_file = ensure_download_config(save_paths)
     index = load_config(config_file)
@@ -230,14 +237,6 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
     search_workers = max(1, int(threads if search_threads is None else search_threads or 1))
     download_workers = max(1, int(threads if download_threads is None else download_threads or 1))
     work_results: list[dict | None] = [None] * total
-    done = 0
-
-    def finalize(job_index, result):
-        """定案一首：記結果＋回報進度（只動記憶體，索引已由搜尋階段寫回）。"""
-        nonlocal done
-        work_results[job_index] = result
-        done += 1
-        _emit(progress_cb, done, total, result)
 
     def apply_patch(job_index, patch):
         """把搜尋到的配源寫回索引並落盤（同一把鎖，避免半截 JSON）。"""
@@ -261,6 +260,10 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
     settled = set()
     pending_search = [job_index for job_index in range(total)
                       if not index[jobs[job_index][0]].get("video_info_match")]
+    search_total = len(pending_search)
+    if search_total:
+        _notify_stage(progress_cb, "search", 0, search_total)
+    search_done = 0
     for job_index, outcome in _run_phase(
             pending_search, search_one, min(search_workers, total)):
         if isinstance(outcome, Exception):
@@ -269,12 +272,21 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
         else:
             result, patch = outcome
         apply_patch(job_index, patch)
+        search_done += 1
         if result is not None:
             settled.add(job_index)
-            finalize(job_index, result)
+            work_results[job_index] = result
+            event = result
+        else:
+            event = {"key": jobs[job_index][1], "status": "found", "reason": "已配源"}
+        # 搜尋一完成就回報（找到配源也要動，不能等整段搜完才跳）
+        _emit(progress_cb, search_done, search_total, event)
 
     pending_download = [job_index for job_index in range(total)
                         if job_index not in settled]
+    if pending_download:
+        _notify_stage(progress_cb, "download", len(settled), total)
+    finalized = len(settled)
     for job_index, outcome in _run_phase(
             pending_download, download_one, min(download_workers, total)):
         if isinstance(outcome, Exception):
@@ -282,7 +294,9 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
                       "reason": f"下載異常: {outcome}"}
         else:
             result = outcome
-        finalize(job_index, result)
+        work_results[job_index] = result
+        finalized += 1
+        _emit(progress_cb, finalized, total, result)
 
     return [item or {"key": "", "status": "failed", "reason": "未回報結果"}
             for item in work_results]
@@ -297,3 +311,14 @@ def _emit(progress_cb, done, total, result):
                     result.get("reason", ""))
     except Exception as exc:  # noqa: BLE001
         print(f"[PrepareJobs] progress_cb 失敗：{exc}")
+
+
+def _notify_stage(progress_cb, stage, done, total):
+    """通知階段切換（可選介面：回呼有 set_stage 才呼叫，沒有就略過）。"""
+    setter = getattr(progress_cb, "set_stage", None)
+    if not callable(setter):
+        return
+    try:
+        setter(stage, done, total)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[PrepareJobs] progress_cb.set_stage 失敗：{exc}")

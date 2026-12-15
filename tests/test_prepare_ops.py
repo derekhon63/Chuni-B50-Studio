@@ -9,7 +9,6 @@ import json
 import os
 import shutil
 import sys
-import tempfile
 import unittest
 from unittest import mock
 
@@ -20,10 +19,28 @@ if APP_ROOT not in sys.path:
 from core import card_jobs, fetch_settings, prepare_jobs, prepare_ops, save_state  # noqa: E402
 from core.contracts import CoreError, NotReady  # noqa: E402
 
+_TMP_SEQ = 0
+
+
+def _workspace_tmp(prefix: str = "prepare_ops_ut_") -> str:
+    """工作區 `_tmp/` 下開唯一目錄（沙箱下系統 tempfile 的 0o700 DACL 會拒絕寫入）。"""
+    global _TMP_SEQ
+    base = os.path.join(APP_ROOT, "_tmp")
+    os.makedirs(base, exist_ok=True)
+    for _ in range(100):
+        _TMP_SEQ += 1
+        path = os.path.join(base, f"{prefix}{os.getpid()}_{_TMP_SEQ}")
+        try:
+            os.makedirs(path)
+            return path
+        except FileExistsError:
+            continue
+    raise RuntimeError("無法建立測試暫存目錄")
+
 
 def _fake_save(songs=None):
     """造一份最小存檔目錄；回 (save_paths, cleanup)。"""
-    root = tempfile.mkdtemp(prefix="prepare_ops_ut_")
+    root = _workspace_tmp()
     save_dir = os.path.join(root, "b30_datas", "tester", "20260101_000000")
     for sub in ("images", "videos"):
         os.makedirs(os.path.join(save_dir, sub), exist_ok=True)
@@ -174,6 +191,56 @@ class RunVideosTest(unittest.TestCase):
         self.assertEqual(captured["download_threads"], 5)
         self.assertEqual(result["counts"]["skipped"], 2)
         self.assertEqual(save_state.load_manifest(paths)["last_run"]["kind"], "videos")
+
+    def test_search_progress_updates_manifest_stage_and_message(self):
+        """第一段搜尋配源成功時，manifest 即時反映搜尋階段進度，之後切到下載階段。"""
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        songs = prepare_ops.load_songs(paths)
+        seen = []
+
+        def on_progress(kind, done, total, key, status, reason):
+            run = save_state.load_manifest(paths).get("run") or {}
+            seen.append((kind, done, total, key, status,
+                         run.get("stage"), run.get("stage_label"), run.get("message")))
+
+        def search_impl(_dl, entry):
+            video = {"id": str(entry["clip_id"]), "title": entry["clip_id"]}
+            return ({"video_info_list": [video], "video_info_match": video}, "ok")
+
+        settings = {"search_wait_time": [0, 0], "download_high_res": False,
+                    "search_concurrency": 1, "download_concurrency": 1}
+        with mock.patch.object(prepare_jobs, "ensure_download_config",
+                               return_value=paths["config_yt"]), \
+             mock.patch.object(prepare_jobs, "load_config",
+                               return_value=json.loads(json.dumps(songs))), \
+             mock.patch.object(prepare_jobs, "save_config"), \
+             mock.patch.object(prepare_jobs, "load_video_cache_index",
+                               return_value={}), \
+             mock.patch.object(prepare_jobs, "is_video_cached", return_value=False), \
+             mock.patch.object(prepare_jobs, "search_one_video",
+                               side_effect=search_impl), \
+             mock.patch.object(prepare_jobs, "download_one_video",
+                               return_value={"status": "success", "info": ""}), \
+             mock.patch.object(prepare_jobs, "_polite_wait"):
+            result = prepare_ops.run_videos(paths, downloader=object(),
+                                            settings=settings, on_progress=on_progress)
+        self.assertEqual(result["counts"], {"ok": 2, "skipped": 0, "failed": 0})
+        search_rows = [row for row in seen if row[5] == "search"]
+        download_rows = [row for row in seen if row[5] == "download"]
+        self.assertEqual(search_rows[:2], [
+            ("videos", 1, 2, "Best_1", "found", "search", "搜尋配源",
+             "搜尋配源｜Best_1: found"),
+            ("videos", 2, 2, "New_1", "found", "search", "搜尋配源",
+             "搜尋配源｜New_1: found"),
+        ])
+        self.assertEqual(download_rows, [
+            ("videos", 1, 2, "Best_1", "ok", "download", "下載影片",
+             "下載影片｜Best_1: ok"),
+            ("videos", 2, 2, "New_1", "ok", "download", "下載影片",
+             "下載影片｜New_1: ok"),
+        ])
+        self.assertFalse(save_state.is_running(paths))
 
 
 # ---------------------------------------------------------------------------

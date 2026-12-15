@@ -111,7 +111,7 @@ def run_snapshot(paths: dict | None) -> dict:
     """目前工作進度的正規化快照（唯讀）。"""
     if not paths:
         return {"running": False, "kind": "", "done": 0, "total": 0,
-                "message": "", "last_run": {}}
+                "stage": "", "stage_label": "", "message": "", "last_run": {}}
     manifest = save_state.load_manifest(paths)
     info = dict(manifest.get("run") or {})
     return {
@@ -119,6 +119,8 @@ def run_snapshot(paths: dict | None) -> dict:
         "kind": str(info.get("kind") or ""),
         "done": int(info.get("done") or 0),
         "total": int(info.get("total") or 0),
+        "stage": str(info.get("stage") or ""),
+        "stage_label": str(info.get("stage_label") or ""),
         "message": str(info.get("message") or ""),
         "last_run": dict(manifest.get("last_run") or {}),
     }

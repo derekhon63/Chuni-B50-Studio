@@ -234,14 +234,14 @@ def _activity_bar(session) -> None:
             paths = session.paths()
             snap = widgets.run_snapshot(paths)
             with ui.row().classes("w-full items-center gap-3"):
-                if session.activity:
+                if snap["running"]:
+                    ui.label(f"{snap['stage_label'] or snap['kind'] or i18n.t('shell.job', lang)}"
+                             f"｜{snap['done']}/{snap['total']}"
+                             ).classes("text-xs wb-info")
+                elif session.activity:
                     ui.label(i18n.t("shell.running", lang,
                                     activity=session.activity)).classes(
                         "text-xs wb-info")
-                elif snap["running"]:
-                    ui.label(f"{snap['kind'] or i18n.t('shell.job', lang)}"
-                             f"｜{snap['done']}/{snap['total']}"
-                             ).classes("text-xs wb-info")
                 else:
                     ui.label(widgets.last_run_text(snap["last_run"])).classes(
                         "text-xs wb-muted")
@@ -261,8 +261,9 @@ def _activity_bar(session) -> None:
         def tick() -> None:
             paths = session.paths()
             snap = widgets.run_snapshot(paths)
-            key = (session.activity, snap["running"], snap["kind"], snap["done"],
-                   snap["total"], snap["message"], tuple(sorted(snap["last_run"].items())))
+            key = (session.activity, snap["running"], snap["kind"], snap["stage"],
+                   snap["stage_label"], snap["done"], snap["total"], snap["message"],
+                   tuple(sorted(snap["last_run"].items())))
             if key == state["key"]:
                 return
             state["key"] = key

@@ -25,6 +25,7 @@ KINDS = ("cards", "videos")
 # 把它算成失敗只會讓「只重跑失敗項」永遠有事做。
 FAILED_STATUSES = ("failed", "unconfirmed", "missing", "stale")
 ProgressCb = Callable[[str, int, int, str, str, str], None]
+_STAGE_LABELS = {"search": "搜尋配源", "download": "下載影片"}
 
 
 def _status_field(kind: str) -> str:
@@ -134,15 +135,27 @@ def _select_targets(songs: list, *, kind: str, keys, limit: Optional[int]) -> tu
 
 def _make_progress(save_paths: dict, kind: str, on_progress: Optional[ProgressCb]):
     """包一層：先把進度寫進 manifest，再（可選）交給 cli 印字。"""
+    state = {"stage": "", "stage_label": ""}
 
     def cb(done: int, total: int, key: str, status: str, reason: str = "") -> None:
-        save_state.update_run(save_paths, done=done, total=total, message=f"{key}: {status}")
+        prefix = f"{state['stage_label']}｜" if state["stage_label"] else ""
+        save_state.update_run(save_paths, done=done, total=total,
+                              message=f"{prefix}{key}: {status}")
         if on_progress is not None:
             try:
                 on_progress(kind, done, total, key, status, reason)
             except Exception as exc:  # noqa: BLE001 - 回呼壞掉不能影響產出
                 print(f"[prepare_ops] on_progress 失敗：{exc}")
 
+    def set_stage(stage: str, done: int, total: int) -> None:
+        """階段切換（由 prepare_jobs 的可選 set_stage 介面呼叫）：更新 manifest 顯示。"""
+        stage = str(stage or "")
+        label = _STAGE_LABELS.get(stage, "")
+        state["stage"], state["stage_label"] = stage, label
+        save_state.update_run(save_paths, stage=stage, stage_label=label,
+                              done=int(done), total=int(total), message=label)
+
+    cb.set_stage = set_stage
     return cb
 
 

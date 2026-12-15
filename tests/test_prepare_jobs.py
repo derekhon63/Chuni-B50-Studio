@@ -9,12 +9,32 @@
 from __future__ import annotations
 
 import copy
-import tempfile
+import os
+import shutil
 import threading
 import unittest
 from unittest import mock
 
 from core import prepare_jobs
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_TMP_SEQ = 0
+
+
+def _workspace_tmp(prefix: str = "prepare_jobs_ut_") -> str:
+    """工作區 `_tmp/` 下開唯一目錄（沙箱下系統 tempfile 的 0o700 DACL 會拒絕寫入）。"""
+    global _TMP_SEQ
+    base = os.path.join(ROOT, "_tmp")
+    os.makedirs(base, exist_ok=True)
+    for _ in range(100):
+        _TMP_SEQ += 1
+        path = os.path.join(base, f"{prefix}{os.getpid()}_{_TMP_SEQ}")
+        try:
+            os.makedirs(path)
+            return path
+        except FileExistsError:
+            continue
+    raise RuntimeError("無法建立測試暫存目錄")
 
 
 def _entries() -> list:
@@ -36,11 +56,12 @@ def _ok_download(*_args, **_kwargs) -> dict:
 
 class RunVideoJobsConcurrencyTest(unittest.TestCase):
     def _run(self, search_impl, download_impl, *, songs=None, search_threads=2,
-             download_threads=2, threads=4):
-        index = _entries()
+             download_threads=2, threads=4, index=None, progress_cb=None,
+             cache_hit=False):
+        index = _entries() if index is None else index
         saved = []
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+        tmp_dir = _workspace_tmp()
+        self.addCleanup(shutil.rmtree, tmp_dir, True)
         kwargs = {"threads": threads}
         if search_threads is not None:
             kwargs["search_threads"] = search_threads
@@ -52,7 +73,7 @@ class RunVideoJobsConcurrencyTest(unittest.TestCase):
              mock.patch.object(prepare_jobs, "save_config",
                                side_effect=lambda _path, data: saved.append(copy.deepcopy(data))), \
              mock.patch.object(prepare_jobs, "load_video_cache_index", return_value={}), \
-             mock.patch.object(prepare_jobs, "is_video_cached", return_value=False), \
+             mock.patch.object(prepare_jobs, "is_video_cached", return_value=cache_hit), \
              mock.patch.object(prepare_jobs, "search_one_video", side_effect=search_impl), \
              mock.patch.object(prepare_jobs, "download_one_video", side_effect=download_impl), \
              mock.patch.object(prepare_jobs, "_polite_wait"):
@@ -60,7 +81,7 @@ class RunVideoJobsConcurrencyTest(unittest.TestCase):
                 {"data_file": ""}, songs if songs is not None else _entries(),
                 dl_instance=object(),
                 settings={"search_wait_time": [0, 0], "download_high_res": False},
-                downloads_dir=tmp.name, **kwargs)
+                downloads_dir=tmp_dir, progress_cb=progress_cb, **kwargs)
         return results, saved
 
     def test_search_then_download_each_uses_its_own_thread_pool(self):
@@ -109,6 +130,125 @@ class RunVideoJobsConcurrencyTest(unittest.TestCase):
                                    search_threads=None, download_threads=None, threads=1)
         self.assertEqual([item["status"] for item in results], ["ok", "ok"])
         self.assertEqual(len(saved), 2)
+
+    def test_search_success_emits_progress_immediately(self):
+        """第一段搜尋成功也要即時回呼：每搜完一首 done 立即遞增，且早於下載。"""
+        events = []
+
+        def search_impl(_dl, entry):
+            events.append(("search", entry["clip_id"]))
+            return _found(entry)
+
+        def download_impl(_dl, entry, *_args, **_kwargs):
+            events.append(("download", entry["clip_id"]))
+            return _ok_download()
+
+        def progress_cb(done, total, key, status, reason):
+            events.append(("progress", done, total, key, status))
+
+        results, _saved = self._run(
+            search_impl, download_impl, search_threads=1, download_threads=1,
+            progress_cb=progress_cb)
+        self.assertEqual([item["status"] for item in results], ["ok", "ok"])
+        search_progress = [e for e in events if e[0] == "progress"
+                           and e[4] == "found"]
+        self.assertEqual(search_progress, [
+            ("progress", 1, 2, "Best_1", "found"),
+            ("progress", 2, 2, "New_1", "found"),
+        ])
+        first_download = next(i for i, e in enumerate(events) if e[0] == "download")
+        for event in search_progress:
+            self.assertLess(events.index(event), first_download,
+                            "搜尋進度必須在下載開始前就回報")
+        download_progress = [e for e in events if e[0] == "progress"
+                             and e[4] == "ok"]
+        self.assertEqual(download_progress, [
+            ("progress", 1, 2, "Best_1", "ok"),
+            ("progress", 2, 2, "New_1", "ok"),
+        ])
+
+    def test_search_progress_increments_on_failure(self):
+        def search_impl(_dl, _entry):
+            return {"video_info_list": [], "video_info_match": {}}, "沒有結果"
+
+        seen = []
+
+        def progress_cb(done, total, key, status, reason):
+            seen.append((done, total, key, status))
+
+        results, _saved = self._run(
+            search_impl, _ok_download, search_threads=1, download_threads=1,
+            progress_cb=progress_cb)
+        self.assertEqual([item["status"] for item in results], ["failed", "failed"])
+        self.assertEqual(seen, [
+            (1, 2, "Best_1", "failed"),
+            (2, 2, "New_1", "failed"),
+        ])
+
+    def test_stage_handoff_reports_download_over_all_songs(self):
+        """混合情況：搜尋成功後進下載，下載進度仍以全部曲目為 total 並收斂到 total。"""
+        index = _entries()
+        index[1]["video_info_match"] = {"id": "pre", "title": "pre"}
+        stages, progress = [], []
+
+        def progress_cb(done, total, key, status, reason):
+            progress.append((done, total, key, status))
+
+        progress_cb.set_stage = lambda stage, done, total: stages.append(
+            (stage, done, total))
+
+        results, _saved = self._run(
+            lambda _dl, entry: _found(entry), _ok_download,
+            index=index, search_threads=1, download_threads=1,
+            progress_cb=progress_cb)
+        self.assertEqual([item["status"] for item in results], ["ok", "ok"])
+        self.assertEqual(stages, [("search", 0, 1), ("download", 0, 2)])
+        self.assertEqual(progress, [
+            (1, 1, "Best_1", "found"),
+            (1, 2, "Best_1", "ok"),
+            (2, 2, "New_1", "ok"),
+        ])
+        self.assertEqual(progress[-1][:2], (2, 2))
+
+    def test_failed_search_counts_as_settled_then_download_finishes_total(self):
+        index = _entries()
+        index[1]["video_info_match"] = {"id": "pre", "title": "pre"}
+        stages, progress = [], []
+
+        def progress_cb(done, total, key, status, reason):
+            progress.append((done, total, key, status))
+
+        progress_cb.set_stage = lambda stage, done, total: stages.append(
+            (stage, done, total))
+
+        results, _saved = self._run(
+            lambda _dl, _entry: ({"video_info_list": [], "video_info_match": {}},
+                                 "沒有結果"),
+            _ok_download, index=index, search_threads=1, download_threads=1,
+            progress_cb=progress_cb)
+        self.assertEqual([item["status"] for item in results], ["failed", "ok"])
+        self.assertEqual(stages, [("search", 0, 1), ("download", 1, 2)])
+        self.assertEqual(progress, [
+            (1, 1, "Best_1", "failed"),
+            (2, 2, "New_1", "ok"),
+        ])
+
+    def test_cached_download_still_reports_progress(self):
+        progress = []
+
+        def progress_cb(done, total, key, status, reason):
+            progress.append((done, total, key, status, reason))
+
+        results, _saved = self._run(
+            lambda _dl, entry: _found(entry), _ok_download,
+            songs=_entries()[:1], index=_entries()[:1],
+            search_threads=1, download_threads=1,
+            progress_cb=progress_cb, cache_hit=True)
+        self.assertEqual(results[0]["status"], "skipped")
+        self.assertEqual(progress, [
+            (1, 1, "Best_1", "found", "已配源"),
+            (1, 1, "Best_1", "skipped", "已快取"),
+        ])
 
 
 if __name__ == "__main__":
