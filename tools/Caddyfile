@@ -1,0 +1,16 @@
+{
+	admin off
+	auto_https off
+}
+
+http://:8081 {
+	bind 127.0.0.1
+
+	basic_auth {
+		{$CADDY_AUTH_USER} {$CADDY_AUTH_HASH}
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		flush_interval -1
+	}
+}
