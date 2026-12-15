@@ -223,7 +223,10 @@ def _versions(session, panel) -> None:
         if not paths:
             widgets.empty(i18n.t("common.no_save", lang), "")
             return
-        state = settings_ops.version_state(paths)
+        state = widgets.section_async(session, panel, "versions",
+                                      settings_ops.version_state, paths)
+        if state is None:
+            return
         available = list(state.get("available") or [])
         selected = list(state.get("selected") or [])
         if not state.get("ready") or not available:
@@ -265,7 +268,10 @@ def _videos(session, panel) -> None:
         if not paths:
             widgets.empty(i18n.t("common.no_save", lang), "")
             return
-        rows = settings_ops.list_videos(paths)
+        rows = widgets.section_async(session, panel, "videos",
+                                     settings_ops.list_videos, paths)
+        if rows is None:
+            return
         ui.label(i18n.t("settings.videos.summary", lang, count=len(rows))).classes(
             "text-xs wb-muted")
         ui.table(columns=[

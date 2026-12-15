@@ -202,13 +202,17 @@ def _activity_bar(session) -> None:
 
     log_dialog = ui.dialog()
 
+    @ui.refreshable
+    def log_content() -> None:
+        _log_body(session)
+
     def open_log() -> None:
+        log_content.refresh()
         log_dialog.open()
 
     def clear_log() -> None:
         session.clear_log()
-        log_dialog.clear()
-        _build_log_dialog(session, log_dialog)
+        log_content.refresh()
 
     def _build_log_dialog(sess, dialog) -> None:
         with dialog, widgets.card():
@@ -218,7 +222,7 @@ def _activity_bar(session) -> None:
                 ui.space()
                 ui.button(i18n.t("shell.clear", sess.language), on_click=clear_log,
                           color=None).props("dense flat no-caps")
-            _log_body(sess)
+            log_content()
 
     with ui.footer().classes("wb-footer w-full px-4 py-1"):
         @ui.refreshable
@@ -303,9 +307,26 @@ def _rail(session, active: str, open_settings):
             ":breakpoint=768").classes("wb-rail").style("width:206px") as drawer:
         with ui.column().classes("w-full h-full gap-0 p-2"):
             ui.label(i18n.t("shell.flow", lang)).classes("wb-rail-title")
-            badges = status.rail_badges(session) if session is not None else {}
-            for number, label, path in STAGES:
-                _step(number, i18n.t(label, lang), path, active, badges.get(path, ""))
+
+            @ui.refreshable
+            def steps() -> None:
+                badges = status.rail_badges(session) if session is not None else {}
+                for number, label, path in STAGES:
+                    _step(number, i18n.t(label, lang), path, active, badges.get(path, ""))
+
+            steps()
+            if session is not None:
+                seen = {"badges": None}
+
+                def tick_badges() -> None:
+                    badges = status.rail_badges(session)
+                    key = tuple(sorted(badges.items()))
+                    if key == seen["badges"]:
+                        return
+                    seen["badges"] = key
+                    steps.refresh()
+
+                ui.timer(status.TTL_SECONDS, tick_badges)
             ui.space()
             ui.element("div").classes("wb-split my-2")
             ui.button(i18n.t("shell.settings", lang), icon="settings",

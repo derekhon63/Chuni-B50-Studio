@@ -32,6 +32,7 @@ class EditSession:
         self.section = "main"
         self.idx = 0
         self.text_seg_idx = 0
+        self.overlay_rev = 0
 
     def select_save(self, username: str, save_id: str) -> bool:
         """設定目前存檔；換了存檔就把選取重置回 main[0]。回傳該存檔是否真的存在。"""
@@ -243,6 +244,7 @@ def _update_overlay(session: EditSession, event: dict) -> dict:
     merged["id"] = overlay_id
     merged["path"] = str(target.get("path") or "")
     result = clip_edit_ops.upsert_overlay_image(dict(paths), section, clip_id, merged)
+    session.overlay_rev += 1
     return {"ok": True, "result": result}
 
 

@@ -32,14 +32,34 @@ from ui_nicegui import i18n, shell, widgets
 from ui_nicegui.pages import edit_panels, edit_player
 
 TIMELINE_JS = r"""
+window.__chugenToast = function (message) {
+  var text = String(message == null ? '' : message);
+  if (!text) return false;
+  try {
+    if (window.Quasar && window.Quasar.Notify) {
+      window.Quasar.Notify.create({ message: text, type: 'negative', position: 'top', timeout: 5000 });
+      return true;
+    }
+  } catch (err) { /* 沒有 Quasar 就走下面的 DOM 提示 */ }
+  var host = document.getElementById('chugen-toast');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'chugen-toast';
+    host.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:9999;padding:8px 14px;border-radius:6px;background:#b91c1c;color:#fff;font-size:13px;box-shadow:0 4px 12px rgba(0,0,0,.25);';
+    document.body.appendChild(host);
+  }
+  host.textContent = text;
+  host.style.display = 'block';
+  clearTimeout(window.__chugenToastTimer);
+  window.__chugenToastTimer = setTimeout(function () { host.style.display = 'none'; }, 5000);
+  return true;
+};
 window.chugenUpdateTimeline = async function (payload) {
   if (window.chugenTimeline && payload) window.chugenTimeline.update(payload);
 };
-// 選取同步：先用「播放器目前正在哪一段」比對，同一段不重複 load。
-// 少了這道比對，連播自動換段後 0.6 秒輪詢會把剛換好的影片再重載一次，播放當場中斷。
+// 選取同步：先用播放器目前段比對，同一段不重複 load（避免輪詢把連播換好的影片再重載）。
 window.chugenSelectIfChanged = function (section, idx) {
-  var wantSection = String(section || 'main');
-  var wantIdx = Number(idx == null ? 0 : idx);
+  var wantSection = String(section || 'main'), wantIdx = Number(idx == null ? 0 : idx);
   var player = window.chugenPlayer;
   if (player && player.current) {
     var cur = player.current();
@@ -50,7 +70,6 @@ window.chugenSelectIfChanged = function (section, idx) {
   return true;
 };
 """
-
 
 RTE_GLUE_JS = r"""
 /* 富文本編輯器 ←→ core 的膠水（③ 剪輯頁專用；掛載點與 data 由 edit_rte_panel 組）。
@@ -191,7 +210,6 @@ window.chugenRteAttach = function (host, ctx) {
 };
 """
 
-
 RTE_TEXT_KEYS = ("segment", "saved", "saved_ignored", "connect_failed", "save_failed")
 
 
@@ -278,7 +296,7 @@ def register(session) -> None:
                                 inspector_panel))
                 edit_panels.advanced_card(session, state, refresh)
                 _mount_timeline(session, state)
-                ui.timer(0.6, _poll(session, state, targets))
+                ui.timer(0.6, _poll(session, state, targets, inspector_panel))
 
 
 async def _load_clips(session, state: dict) -> None:
@@ -352,15 +370,23 @@ def _refresh(session, state: dict, targets):
     return on_refresh
 
 
-def _poll(session, state: dict, targets):
-    """時間軸（JS→core）改到的選取同步回監視器標題列／Source／檢查器；沒變就不動 DOM。"""
+def _poll(session, state: dict, targets, inspector_panel):
+    """選取變化同步各面板；只有貼圖版本變動時只刷新右側檢查器，不重載舞台／時間軸。"""
     seen = {"key": (session.username, session.save_id, session.section, session.idx,
-                    session.text_seg_idx)}
+                    session.text_seg_idx, session.overlay_rev)}
 
     async def on_tick() -> None:
         current = (session.username, session.save_id, session.section, session.idx,
-                   session.text_seg_idx)
+                   session.text_seg_idx, session.overlay_rev)
         if current == seen["key"]:
+            return
+        if current[:-1] == seen["key"][:-1]:
+            seen["key"] = current
+            if not widgets.ui_alive():
+                return
+            result = inspector_panel.refresh()
+            if inspect.isawaitable(result):
+                await result
             return
         seen["key"] = current
         state["section"] = session.section or "main"
@@ -370,6 +396,5 @@ def _poll(session, state: dict, targets):
         await _sync_panels(session, state, targets)
 
     return on_tick
-
 
 __all__ = ["register"]

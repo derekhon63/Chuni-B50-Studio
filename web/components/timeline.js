@@ -541,7 +541,9 @@
         const sec = handle.dataset.sec;
         const idx = Number(handle.dataset.idx);
         const v1Block = handle.closest('.nle-v1-block');
-        const v2Block = stage.querySelector(`.nle-v2-block[data-sec="${sec}"][data-idx="${idx}"]`);
+        const v2Block = stage.querySelector(
+          `.nle-v2-block[data-sec="${sec}"][data-idx="${idx}"], `
+          + `.nle-v2-group[data-sec="${sec}"][data-idx="${idx}"]`);
         const a1Block = stage.querySelector(`.nle-a1-block[data-sec="${sec}"][data-idx="${idx}"]`);
         const durTag = v1Block.querySelector('.nle-dur-tag');
         const origDur = Number(v1Block.dataset.dur || 10);

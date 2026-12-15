@@ -10,6 +10,22 @@
 from __future__ import annotations
 
 import os
+import sys
+
+
+def _force_utf8_stdio() -> None:
+    """Windows 非 start.bat 啟動時主控台可能是 cp950；安全改 UTF-8，缺 reconfigure 就略過。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
+_force_utf8_stdio()
 
 from nicegui import app, ui
 

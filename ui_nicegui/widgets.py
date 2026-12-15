@@ -92,11 +92,13 @@ async def run_task(session, label: str, fn: Callable[..., Any],
     except (NotReady, CoreError) as exc:
         message = str(exc) if isinstance(exc, NotReady) else exc.message
         session.log(i18n.t("widgets.log_error", label=label, error=message), "error")
-        notify_exception(exc)
+        if ui_alive():
+            notify_exception(exc)
         return {"ok": False, "result": None, "error": message}
     except Exception as exc:  # noqa: BLE001 - 不能讓畫面停在「執行中」的假狀態
         session.log(i18n.t("widgets.log_unexpected", label=label, error=repr(exc)), "error")
-        ui.notify(i18n.t("widgets.task_failed", label=label, error=exc), type="negative")
+        if ui_alive():
+            ui.notify(i18n.t("widgets.task_failed", label=label, error=exc), type="negative")
         return {"ok": False, "result": None, "error": str(exc)}
     finally:
         session.activity = ""
@@ -207,6 +209,44 @@ def watch_save(session, *refreshers) -> None:
     ui.timer(1.0, tick)
 
 
+# ---------------------------------------------------------------- 分頁慢讀
+def section_async(session, panel, name: str, fn: Callable[..., Any], paths: dict) -> Any:
+    """先畫載入狀態，再一次性 timer 丟執行緒池讀；頁面已釋放就安靜收手。
+
+    回快取資料；還沒好（或讀取失敗）回 None，呼叫端直接 return 讓下次 refresh 接手。
+    同一存檔只讀一次，切分頁／重畫不會同步卡住 UI 執行緒或重複打 core。
+    """
+    store = getattr(session, "_section_loads", None)
+    if not isinstance(store, dict):
+        store = {}
+        session._section_loads = store
+    key = (str(session.root), session.username, session.save_id, name)
+    cache = store.setdefault(key, {})
+    if cache.get("data") is not None:
+        return cache["data"]
+    if cache.get("error"):
+        ui.label(i18n.t("settings.load.failed", session.language,
+                        error=cache["error"])).classes("text-xs wb-err")
+        return None
+    ui.label(i18n.t("settings.load.loading", session.language)).classes("text-xs wb-muted")
+    if not cache.get("loading"):
+        cache["loading"] = True
+        label = i18n.t("common.loading", session.language)
+
+        async def on_load() -> None:
+            result = await run_task(session, label, fn, dict(paths))
+            cache["loading"] = False
+            if result["ok"]:
+                cache["data"] = result["result"]
+            else:
+                cache["error"] = str(result.get("error") or "")
+            if ui_alive():
+                panel.refresh()
+
+        ui.timer(0.05, on_load, once=True)
+    return None
+
+
 def note(text: str) -> None:
     ui.label(text).classes("text-[11px] wb-muted")
 
@@ -225,6 +265,7 @@ __all__ = [
     "notify_safe",
     "run_snapshot",
     "run_task",
+    "section_async",
     "stat",
     "stat_row",
     "ui_alive",

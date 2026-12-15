@@ -85,7 +85,7 @@ def _comment_tab(session, state: dict, clip_id: str) -> None:
                     "dense options-dense").classes("flex-1")
                 pick.on_value_change(_pick_segment(state, body))
         ui.label(_editor_label(state, session.language)).classes("text-xs wb-muted")
-        edit_rte_panel.mount_host(lang=session.language)
+        edit_rte_panel.mount_host(show_status=True, lang=session.language)
         edit_rte_panel.attach(dict(session.paths() or {}), state["section"], clip_id,
                               seg_idx, segs[seg_idx], session.language)
         edit_overlay_panel.overlay_section(session, state, clip_id)

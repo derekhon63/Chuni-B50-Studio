@@ -178,7 +178,8 @@ def register(session) -> None:
                             return
                         with ui.row().classes("w-full items-center gap-3 flex-wrap pt-1"):
                             ui.button(i18n.t("save.create", lang), on_click=_build_picker(
-                                session, view, username_input, save_id_input, save_list)).props(
+                                session, view, username_input, save_id_input, save_list,
+                                refresh_all)).props(
                                 "unelevated color=primary no-caps")
                             ui.label(i18n.t("save.auto_switch_hint", lang)).classes(
                                 "text-xs wb-muted")
@@ -261,7 +262,7 @@ def _region_picker(view: dict, key: str, refresh) -> None:
     return on_pick
 
 
-def _build_picker(session, view: dict, name_input, id_input, refresher):
+def _build_picker(session, view: dict, name_input, id_input, list_refresher, form_refresher):
     async def on_build() -> None:
         lang = session.language
         username = (name_input.value or "").strip()
@@ -281,7 +282,7 @@ def _build_picker(session, view: dict, name_input, id_input, refresher):
         if not result["ok"]:
             view["note"] = i18n.t("save.create_failed", lang, error=result["error"])
             if alive:
-                refresher.refresh()
+                form_refresher.refresh()
             return
         created = result["result"]
         _select(session, created["username"], created["save_id"])
@@ -289,7 +290,8 @@ def _build_picker(session, view: dict, name_input, id_input, refresher):
                               count=created["count"], region=created["region"])
         session.log(view["note"], "ok")
         if alive:
-            await refresher.refresh()
+            await list_refresher.refresh()
+            form_refresher.refresh()
     return on_build
 
 

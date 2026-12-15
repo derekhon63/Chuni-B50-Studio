@@ -33,52 +33,102 @@ CACHE_LABELS = {
 # ---------------------------------------------------------------- 逐首來源
 async def sources_block(session, state: dict, body) -> None:
     @ui.refreshable
-    async def sources() -> None:
-            paths = session.paths()
-            if not paths:
-                return
-            lang = session.language
-            if not state["rows"]:
-                loaded = await widgets.run_task(
-                    session, i18n.t("prepare.sources.load_task", lang), _load_rows,
-                    dict(paths))
-                if not widgets.ui_alive():
-                    return
-                if not loaded["ok"]:
-                    ui.label(i18n.t("prepare.sources.load_failed", lang,
-                                    error=loaded["error"])).classes("text-xs wb-err")
-                    return
-                state["rows"] = loaded["result"]["rows"]
-                state["songs"] = loaded["result"]["songs"]
-            rows = _filtered(state)
-            total = len(state["rows"])
-            with ui.row().classes("items-center gap-2 flex-wrap"):
-                for name in FILTERS:
-                    label = i18n.t(FILTER_LABELS[name], lang)
-                    widgets.chip(f"{label} {_count(state, name)}", state["filter"] == name,
-                                 _filter_picker(state, name, sources))
-                search = ui.input(i18n.t("prepare.sources.search", lang),
-                                  value=state["query"]).props(
-                    "dense outlined clearable").classes("w-56")
-                search.on_value_change(_query_changed(state, search, sources))
-                ui.label(i18n.t("prepare.sources.showing", lang, rows=len(rows),
-                                total=total)).classes("text-xs wb-muted")
-                ui.button(i18n.t("prepare.sources.reset", lang),
-                          on_click=_reset(state, sources),
-                          color=None).props("dense flat")
-            with ui.row().classes("w-full gap-3 items-start"):
-                with ui.column().classes("flex-1 gap-0 max-h-[420px] overflow-auto"):
-                    if not rows:
-                        widgets.empty(i18n.t("prepare.sources.no_match", lang),
-                                      i18n.t("prepare.sources.no_match_hint", lang))
-                    for row in rows:
-                        _clip_row(state, row, sources, lang)
-                with ui.column().classes("w-[380px] gap-2"):
-                    await _inspector(session, state, sources)
+    async def list_panel() -> None:
+        """只重繪清單與檢視器；篩選列與搜尋框留在外層，打字時焦點不流失。"""
+        if not widgets.ui_alive():
+            return
+        if not session.paths():
+            return
+        lang = session.language
+        if not state.get("rows_loaded") and not await _ensure_rows(session, state):
+            if widgets.ui_alive():
+                ui.label(i18n.t("prepare.sources.load_failed", lang,
+                                error=state.get("load_error") or "")).classes("text-xs wb-err")
+            return
+        refresh_counts = state.get("refresh_counts")
+        if callable(refresh_counts):
+            refresh_counts()
+        rows = _filtered(state)
+        with ui.row().classes("w-full gap-3 items-start"):
+            with ui.column().classes("flex-1 gap-0 max-h-[420px] overflow-auto"):
+                if not rows:
+                    widgets.empty(i18n.t("prepare.sources.no_match", lang),
+                                  i18n.t("prepare.sources.no_match_hint", lang))
+                for row in rows:
+                    _clip_row(state, row, list_panel, lang)
+            with ui.column().classes("w-[380px] gap-2"):
+                await _inspector(session, state, list_panel)
 
     with widgets.card():
-        _sources_header(session, state, sources)
-        await sources()
+        _sources_header(session, state, list_panel)
+        if not session.paths():
+            return
+        if not await _ensure_rows(session, state):
+            if widgets.ui_alive():
+                ui.label(i18n.t("prepare.sources.load_failed", session.language,
+                                error=state.get("load_error") or "")).classes("text-xs wb-err")
+            return
+        if not widgets.ui_alive():
+            return
+        _filter_bar(session, state, list_panel)
+        await list_panel()
+
+
+async def _ensure_rows(session, state: dict) -> bool:
+    if state.get("rows_loaded"):
+        return True
+    paths = session.paths()
+    if not paths:
+        return False
+    state["load_error"] = ""
+    loaded = await widgets.run_task(
+        session, i18n.t("prepare.sources.load_task", session.language), _load_rows,
+        dict(paths))
+    if not widgets.ui_alive():
+        return False
+    if not loaded["ok"]:
+        state["load_error"] = str(loaded.get("error") or "")
+        return False
+    state["rows"] = loaded["result"]["rows"]
+    state["songs"] = loaded["result"]["songs"]
+    state["rows_loaded"] = True
+    return True
+
+
+def _filter_bar(session, state: dict, refresher) -> None:
+    lang = session.language
+    buttons: dict = {}
+    showing = {"label": None}
+
+    def update_counts() -> None:
+        for name, button in buttons.items():
+            text = i18n.t(FILTER_LABELS[name], lang)
+            button.set_text(f"{text} {_count(state, name)}")
+        if showing["label"] is not None:
+            showing["label"].set_text(i18n.t(
+                "prepare.sources.showing", lang, rows=len(_filtered(state)),
+                total=len(state["rows"])))
+
+    state["refresh_counts"] = update_counts
+    with ui.row().classes("items-center gap-2 flex-wrap"):
+        for name in FILTERS:
+            text = i18n.t(FILTER_LABELS[name], lang)
+            button = widgets.chip(
+                f"{text} {_count(state, name)}", state["filter"] == name,
+                _filter_picker(state, name, refresher, update_counts))
+            buttons[name] = button
+        search = ui.input(i18n.t("prepare.sources.search", lang),
+                          value=state["query"]).props(
+            "dense outlined clearable").classes("w-56")
+        timer_box: dict = {}
+        search.on_value_change(_query_changed(state, search, refresher,
+                                              update_counts, timer_box))
+        showing["label"] = ui.label(i18n.t(
+            "prepare.sources.showing", lang, rows=len(_filtered(state)),
+            total=len(state["rows"]))).classes("text-xs wb-muted")
+        ui.button(i18n.t("prepare.sources.reset", lang),
+                  on_click=_reset(state, search, refresher, update_counts),
+                  color=None).props("dense flat")
 
 
 def _sources_header(session, state: dict, refresher) -> None:
@@ -147,31 +197,47 @@ def _count(state: dict, name: str) -> int:
         state["filter"] = saved
 
 
-def _filter_picker(state: dict, name: str, refresher) -> None:
+def _filter_picker(state: dict, name: str, refresher, on_changed) -> None:
     async def on_filter() -> None:
         state["filter"] = name
+        on_changed()
         await refresher.refresh()
     return on_filter
 
 
-def _query_changed(state: dict, search, refresher):
-    async def on_query(_event) -> None:
+def _query_changed(state: dict, search, refresher, on_changed, timer_box: dict):
+    def on_query(_event) -> None:
         state["query"] = search.value or ""
-        await refresher.refresh()
+        seq = int(timer_box.get("seq") or 0) + 1
+        timer_box["seq"] = seq
+
+        async def on_debounce() -> None:
+            if seq != timer_box.get("seq"):
+                return
+            if not widgets.ui_alive():
+                return
+            on_changed()
+            await refresher.refresh()
+
+        ui.timer(0.3, on_debounce, once=True)
     return on_query
 
 
-def _reset(state: dict, refresher) -> None:
+def _reset(state: dict, search, refresher, on_changed) -> None:
     async def on_reset() -> None:
         state["filter"] = "all"
         state["query"] = ""
         state["clip_id"] = ""
+        if search.value:
+            search.set_value("")
+        on_changed()
         await refresher.refresh()
     return on_reset
 
 
 def _reload_rows(session, state: dict, refresher) -> None:
     async def on_reload() -> None:
+        state["rows_loaded"] = False
         state["rows"] = []
         await refresher.refresh()
     return on_reload
@@ -240,7 +306,7 @@ async def _inspector(session, state: dict, refresher) -> None:
                               type="warning")
                     return
                 await _apply_source(session, state, row, "prepare.sources.apply_candidate_task",
-                                    settings_ops.set_video_source, info, refresher)
+                                    _set_video_source, info, refresher)
 
             ui.button(i18n.t("prepare.sources.apply_candidate", lang),
                       on_click=on_candidate).props("dense").classes("w-full")
@@ -275,6 +341,7 @@ async def _inspector(session, state: dict, refresher) -> None:
                                            i18n.t("prepare.sources.regen_task", lang),
                                            card_jobs.generate_one, dict(paths), song)
             if result["ok"]:
+                state["rows_loaded"] = False
                 state["rows"] = []
                 if widgets.notify_safe(i18n.t("prepare.sources.card_regenerated", lang),
                                        type="positive"):
@@ -286,6 +353,10 @@ async def _inspector(session, state: dict, refresher) -> None:
                 "dense flat")
             ui.button(i18n.t("prepare.sources.regen", lang), on_click=on_regen).props(
                 "dense flat")
+
+
+def _set_video_source(paths, clip_id, value):
+    return settings_ops.set_video_source(paths, clip_id, value)
 
 
 def _set_video_url(paths, clip_id, value):
@@ -304,12 +375,12 @@ async def _apply_source(session, state: dict, row: dict, label_key: str, fn, val
         ui.notify(i18n.t("common.no_save", lang), type="warning")
         return
     label = i18n.t(label_key, lang)
-    result = await widgets.run_task(session, label, fn, dict(paths), "main",
-                                    row["clip_id"], value)
+    result = await widgets.run_task(session, label, fn, dict(paths), row["clip_id"], value)
     if not result["ok"]:
         return
     alive = widgets.notify_safe(i18n.t("prepare.sources.done", lang, label=label),
                                 type="positive")
+    state["rows_loaded"] = False
     state["rows"] = []
     status.forget(session)
     if not alive:

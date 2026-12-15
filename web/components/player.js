@@ -112,6 +112,7 @@
       next: byId('pl-next'),
       clock: byId('pl-clock'),
       trim: byId('pl-trim'),
+      mute: byId('pl-mute'),
       markIn: byId('pl-mark-in'),
       markOut: byId('pl-mark-out'),
       scrub: byId('pl-scrub'),
@@ -422,6 +423,26 @@
   }
 
   // ---------------------------------------------------------------- 控制條
+  function paintMuteButton(button) {
+    if (!button) return;
+    button.textContent = state.muted ? '🔇' : '🔊';
+    button.title = tr('mute_title', '切换静音（M）');
+    button.setAttribute('aria-pressed', state.muted ? 'true' : 'false');
+  }
+
+  function setMuted(value) {
+    state.muted = !!value;
+    var video = byId('pl-video');
+    if (video) video.muted = state.muted;
+    paintMuteButton(byId('pl-mute'));
+    syncControls();
+  }
+
+  function toggleMute() {
+    setMuted(!state.muted);
+    setTip(state.muted ? tr('mute', '静音') : tr('unmute', '取消静音'));
+  }
+
   function syncControls() {
     var e = els();
     var clip = state.clip;
@@ -458,6 +479,7 @@
     var trimable = state.kind !== 'still' && String(clip.section || '') === 'main';
     if (e.markIn) e.markIn.disabled = !trimable;
     if (e.markOut) e.markOut.disabled = !trimable;
+    if (e.mute) paintMuteButton(e.mute);
   }
 
   // ---------------------------------------------------------------- 播放時鐘
@@ -556,8 +578,7 @@
 
   function retryMuted(video, reason) {
     if (!state.muted) {
-      state.muted = true;
-      video.muted = true;
+      setMuted(true);
       var retry = video.play();
       if (retry && retry.then) {
         retry.then(function () {
@@ -825,6 +846,7 @@
   function bindVideo(clip, keep) {
     var video = byId('pl-video');
     if (!video) return;
+    video.muted = state.muted;
     var kind = String(clip.kind || 'still');
     var src = String(clip.src || '');
     var playable = (kind === 'video' || kind === 'transition') && !!src;
@@ -889,6 +911,7 @@
     if (e.next) e.next.onclick = function (event) { event.stopPropagation(); step(1); };
     if (e.markIn) e.markIn.onclick = function (event) { event.stopPropagation(); setTrim('in'); };
     if (e.markOut) e.markOut.onclick = function (event) { event.stopPropagation(); setTrim('out'); };
+    if (e.mute) e.mute.onclick = function (event) { event.stopPropagation(); toggleMute(); };
     if (e.stage) {
       // 點監視器畫面＝播放／暫停「這一段」；貼圖與按鈕的點擊不算。
       e.stage.onclick = function (event) {
@@ -1021,6 +1044,9 @@
       handled = true;
     } else if (code === 'KeyO') {
       setTrim('out');
+      handled = true;
+    } else if (code === 'KeyM') {
+      toggleMute();
       handled = true;
     }
     if (!handled) return;

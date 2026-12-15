@@ -52,6 +52,7 @@ PLAYER_STAGE_HTML = """
     <span class="pl-clock" id="pl-clock">00:00 / 00:00</span>
     <span class="pl-spacer"></span>
     <span class="pl-trim" id="pl-trim"></span>
+    <button class="pl-tb" id="pl-mute" type="button" title="%(mute_title)s">%(mute)s</button>
     <button class="pl-tb" id="pl-mark-in" type="button" title="%(mark_in_title)s">%(mark_in)s</button>
     <button class="pl-tb" id="pl-mark-out" type="button" title="%(mark_out_title)s">%(mark_out)s</button>
   </div>
@@ -69,7 +70,7 @@ PLAYER_STAGE_HTML = """
 
 PLAYER_TEXT_KEYS = ("play_clip", "prev", "play_all", "next", "mark_in_title", "mark_in",
                     "mark_out_title", "mark_out", "scrub_title", "in_point", "out_point",
-                    "in_short", "out_short")
+                    "in_short", "out_short", "mute", "mute_title")
 
 
 def stage_html(lang=None) -> str:

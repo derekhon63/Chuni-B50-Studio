@@ -246,7 +246,8 @@ def insert_handler(session, state: dict, refresh, label: str, kind: str,
         lang = session.language
         data = await do_insert(session, state, label, kind, payload)
         if not data.get("ok"):
-            button.enable()
+            if widgets.ui_alive():
+                button.enable()
             widgets.notify_safe(i18n.t("edit.insert.failed", lang, label=label,
                                        error=insert_error_text(data, lang)), type="negative")
             return

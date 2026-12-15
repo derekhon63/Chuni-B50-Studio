@@ -57,6 +57,8 @@ def register(session) -> None:
                     loaded = await widgets.run_task(
                         session, i18n.t("export.task.plan", lang), export_ops.plan,
                         dict(paths), force=bool(state["force"]))
+                    if not widgets.ui_alive():
+                        return
                     if not loaded["ok"]:
                         ui.label(i18n.t("export.plan_failed", lang,
                                         error=loaded["error"])).classes("text-xs wb-err")
@@ -106,6 +108,8 @@ def register(session) -> None:
                 loaded = await widgets.run_task(session, i18n.t("export.task.form", lang),
                                                 export_params_panel.read_form,
                                                 dict(session.paths() or {}))
+                if not widgets.ui_alive():
+                    return
                 if loaded["ok"]:
                     state["form"] = loaded["result"] or {}
                 else:
