@@ -178,15 +178,12 @@ function Select-FunnelPort {
 		return $true
 	}
 
-	if (& $portIsFree 443) {
-		return 443
-	}
-	foreach ($port in 8443..8499) {
+	foreach ($port in @(443, 8443, 10000)) {
 		if (& $portIsFree $port) {
 			return $port
 		}
 	}
-	throw "找不到可用的 Funnel HTTPS 連接埠（443 與 8443-8499 均被占用）。"
+	throw "找不到可用的 Funnel HTTPS 連接埠（Tailscale Funnel 僅支援 443、8443、10000，目前均被占用）。"
 }
 
 function Get-FunnelUrl {
@@ -369,8 +366,6 @@ try {
 	}
 	Write-Log ("Caddy 已開始監聽 http://127.0.0.1:{0}" -f $LocalPort)
 
-	$script:WatchdogProc = Start-Watchdog -ParentPid $PID -CaddyPid $script:CaddyProc.Id -TailscalePath $script:TailscalePath -HttpsPort $funnelPort
-
 	$funnelTarget = "http://127.0.0.1:$LocalPort"
 	$funnelResult = Invoke-NativeCapture -FilePath $script:TailscalePath -Arguments @('funnel', '--bg', '--yes', "--https=$funnelPort", $funnelTarget)
 	if ($funnelResult.ExitCode -ne 0) {
@@ -379,6 +374,7 @@ try {
 		throw 'Tailscale Funnel 啟用失敗。'
 	}
 	$script:FunnelApplied = $true
+	$script:WatchdogProc = Start-Watchdog -ParentPid $PID -CaddyPid $script:CaddyProc.Id -TailscalePath $script:TailscalePath -HttpsPort $funnelPort
 	Write-Log ("已開啟 Tailscale Funnel：HTTPS 連接埠 {0} -> 本機 {1}" -f $funnelPort, $LocalPort)
 
 	$funnelUrl = Get-FunnelUrl -TailscalePath $script:TailscalePath -HttpsPort $funnelPort
