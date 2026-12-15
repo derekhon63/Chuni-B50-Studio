@@ -389,9 +389,15 @@ def parse_kichi_changes_html(html):
     container = _deref_nuxt_devalue(arr, container_idx, cache)
     versions = container.get("versions") or []
     ver_name_by_id = {}
+    version_releases = []
     for v in versions:
         if isinstance(v, dict) and v.get("id") is not None and v.get("name"):
-            ver_name_by_id[v["id"]] = str(v["name"]).strip()
+            vname = str(v["name"]).strip()
+            ver_name_by_id[v["id"]] = vname
+            rdate = str(v.get("releaseDate") or "").strip()[:10]
+            if rdate:
+                version_releases.append((rdate, vname))
+    version_releases.sort(key=lambda x: x[0])
 
     from_id = container.get("from")
     to_id = container.get("to")
@@ -436,8 +442,39 @@ def parse_kichi_changes_html(html):
         "new_song_charts": {},
         "tabs_parsed": [f"kichi:{prev_col}->{curr_col}"],
         "changes": changes,
+        "version_releases": version_releases,
         "source": "kichi",
     }
+
+
+def _kichi_ver_to_tag(vname):
+    """将 kichi2004 版本名归一化为 jp_songs_info 惯用版本标签。"""
+    s = str(vname or "").strip()
+    if not s:
+        return ""
+    if s.upper() == "CHUNITHM":
+        return "無印"
+    if s.upper() == "CHUNITHM PLUS":
+        return "PLUS"
+    if s.upper() == "PARADISE LOST":
+        return "PARADISE×"
+    if s.upper().endswith(" PLUS"):
+        return s[:-5].strip() + "+"
+    return s
+
+
+def _infer_version_from_release(release_date, version_releases):
+    """根据曲目发售日与版本发售日阶梯反推所属版本标签。"""
+    rd = str(release_date or "").strip()[:10]
+    if not rd or not version_releases:
+        return ""
+    matched = ""
+    for vdate, vname in version_releases:
+        if vdate <= rd:
+            matched = vname
+        else:
+            break
+    return _kichi_ver_to_tag(matched) if matched else ""
 
 
 def fetch_kichi_changes(url=KICHI_CHANGES_URL, timeout=25):
@@ -737,6 +774,7 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
 
     jp_consts = curr_map if jp_slot == "curr" else prev_map
     int_consts = curr_map if int_slot == "curr" else prev_map
+    version_releases = parsed.get("version_releases") or []
 
     # 1. 更新并补充日服曲库（先收集真实 chunirec 曲名并清理此前别名未对齐导致的重复 sheet_ 项）
     jp_charts_updated = 0
@@ -765,7 +803,12 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
     jp_songs = dedup_jp
 
     for song in jp_songs:
-        title = (song.get("meta") or {}).get("title")
+        meta = song.setdefault("meta", {})
+        if not meta.get("version") and version_releases:
+            inferred_ver = _infer_version_from_release(meta.get("release"), version_releases)
+            if inferred_ver:
+                meta["version"] = inferred_ver
+        title = meta.get("title")
         _register_title_keys(title, jp_existing_titles, jp_existing_norm, jp_existing_compact)
         matched = _lookup_song_consts(title, jp_consts, jp_norm_idx, alias_lookup=alias_lookup)
         if not matched:
