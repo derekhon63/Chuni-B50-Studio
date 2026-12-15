@@ -87,6 +87,7 @@ body.body--dark {
 .q-tab-panels { background:transparent !important; }
 body { background:var(--wb-bg); color:var(--wb-text); }
 .wb-main { width:100%; max-width:100%; margin:0; padding:14px 18px 58px 18px; min-width:0; }
+.wb-main-narrow { max-width:960px; margin:0 auto; }
 .wb-header { background:var(--wb-header); border-bottom:1px solid var(--wb-border-soft);
              color:var(--wb-text) !important; }
 .wb-rail { background:var(--wb-rail); border-right:1px solid var(--wb-border-soft); }
@@ -132,6 +133,7 @@ body { background:var(--wb-bg); color:var(--wb-text); }
                     flex-shrink:0; }
 .wb-save-seg { display:inline-flex; gap:4px; padding:3px; background:var(--wb-stat);
                border:1px solid var(--wb-border); border-radius:8px; flex-wrap:wrap; }
+.wb-save-seg .wb-chip { border:none !important; }
 .wb-save-subpanel { width:100%; background:var(--wb-header); border:1px solid var(--wb-border);
                     border-radius:8px; padding:12px 14px; display:flex; flex-direction:column; gap:10px; }
 .wb-save-subrow { width:100%; display:flex; align-items:center; justify-content:space-between;
@@ -163,7 +165,7 @@ body { background:var(--wb-bg); color:var(--wb-text); }
                                      border-radius:8px; margin-top:8px; }
 body.body--dark .edit-area-inspector .q-tab-panels { background:#0a0a0a !important; border-color:#262626; }
 @media (min-width: 1180px) {
-  .edit-workspace { --edit-top-h:clamp(440px, 56vh, 660px);
+  .edit-workspace { --edit-top-h:clamp(400px, 50vh, 620px);
                     grid-template-columns:minmax(0, 1fr) minmax(0, 1fr);
                     grid-template-rows:var(--edit-top-h) auto;
                     grid-template-areas:"monitor inspector" "timeline timeline";
@@ -379,7 +381,9 @@ def frame(title: str, *, session=None, active: str = ""):
             dialog.open()
 
     _header(title, session, open_settings, _rail(session, active, open_settings))
-    with ui.column().classes("wb-main gap-3"):
+    main_cls = ("wb-main wb-main-narrow gap-3"
+                if active in {"/save", "/prepare", "/export"} else "wb-main gap-3")
+    with ui.column().classes(main_cls):
         yield {"dark_mode": dark_mode, "style_editor": style_editor}
     if session is not None:
         _activity_bar(session)

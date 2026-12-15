@@ -368,9 +368,9 @@ class PlayerStageIsolationTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(PAGES_DIR, "edit_player.py")))
 
     def test_poll_only_refreshes_handles(self):
-        """0.6 秒輪詢必須走 `_sync_panels` 的把手刷新，不准再呼叫 `.refresh()` 全部重來。"""
+        """0.15 秒輪詢必須走 `_sync_panels` 的把手刷新，不准再呼叫 `.refresh()` 全部重來。"""
         source = self._source("edit.py")
-        self.assertIn("ui.timer(0.6", source)
+        self.assertIn("ui.timer(0.15", source)
         self.assertIn("monitor[\"header\"]", source)
         self.assertIn("monitor[\"source\"]", source)
 

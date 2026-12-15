@@ -268,6 +268,7 @@ def register(session) -> None:
                 state.update({"section": "main", "idx": 0, "text_seg": 0,
                               "clips": [], "clips_key": None})
                 session.section, session.idx = "main", 0
+                state["seen_key"] = _poll_key(session)
                 await _refresh_targets(targets)
                 _push_timeline(session)
                 _push_selection(state)
@@ -296,7 +297,7 @@ def register(session) -> None:
                                 inspector_panel))
                 edit_panels.advanced_card(session, state, refresh)
                 _mount_timeline(session, state)
-                ui.timer(0.6, _poll(session, state, targets, inspector_panel))
+                ui.timer(0.15, _poll(session, state, targets, inspector_panel))
 
 
 async def _load_clips(session, state: dict) -> None:
@@ -311,12 +312,7 @@ async def _load_clips(session, state: dict) -> None:
 
 
 def _mount_timeline(session, state: dict) -> None:
-    """把目前 payload 掛到 `#nle-host`（時間軸資產已在 `_install_assets` 送過）。
-
-    一律 fire-and-forget（不 await）：頁面建構階段客戶端還沒連上，
-    `await ui.run_javascript` 會等 1 秒然後丟 TimeoutError。訊息本身有順序，
-    `timeline_card` 的 `#nle-host` 先建、這條後送，掛得到。
-    """
+    """將 payload 掛到 `#nle-host`（fire-and-forget，避免頁面建構階段 await 超時）。"""
     payload = edit_panels.safe_payload(session)
     if payload is None:
         return
@@ -356,10 +352,16 @@ async def _refresh_targets(targets) -> None:
 
 async def _sync_panels(session, state: dict, targets) -> None:
     """選取同步的唯一出口：重讀片段清單 → 推時間軸 → 叫播放器換段 → 刷新可刷新區塊。"""
+    state["seen_key"] = _poll_key(session)
     await _load_clips(session, state)
     _push_timeline(session)
     _push_selection(state)
     await _refresh_targets(targets)
+
+
+def _poll_key(session) -> tuple:
+    return (session.username, session.save_id, session.section, session.idx,
+            session.text_seg_idx, session.overlay_rev)
 
 
 def _refresh(session, state: dict, targets):
@@ -372,27 +374,24 @@ def _refresh(session, state: dict, targets):
 
 def _poll(session, state: dict, targets, inspector_panel):
     """選取變化同步各面板；只有貼圖版本變動時只刷新右側檢查器，不重載舞台／時間軸。"""
-    seen = {"key": (session.username, session.save_id, session.section, session.idx,
-                    session.text_seg_idx, session.overlay_rev)}
+    state["seen_key"] = _poll_key(session)
 
     async def on_tick() -> None:
-        current = (session.username, session.save_id, session.section, session.idx,
-                   session.text_seg_idx, session.overlay_rev)
-        if current == seen["key"]:
+        current = _poll_key(session)
+        prev = state.get("seen_key")
+        if current == prev:
             return
-        if current[:-1] == seen["key"][:-1]:
-            seen["key"] = current
+        state["seen_key"] = current
+        if prev is not None and current[:-1] == prev[:-1]:
             if not widgets.ui_alive():
                 return
             result = inspector_panel.refresh()
             if inspect.isawaitable(result):
                 await result
             return
-        seen["key"] = current
-        state["section"] = session.section or "main"
-        state["text_seg"] = int(session.text_seg_idx or 0)
-        state["idx"] = int(session.idx or 0)
-        state["clips"] = []
+        state.update(section=session.section or "main",
+                     text_seg=int(session.text_seg_idx or 0),
+                     idx=int(session.idx or 0), clips=[])
         await _sync_panels(session, state, targets)
 
     return on_tick

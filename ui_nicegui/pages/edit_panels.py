@@ -229,27 +229,12 @@ def inspector_card(session, state: dict, refresh) -> None:
 
 # ---------------------------------------------------------------- 時間軸（Zone 3）
 def timeline_card(session, state: dict) -> None:
-    with widgets.card(padding="px-3 py-2"):
-        with ui.row().classes("w-full items-center gap-2"):
-            ui.label(i18n.t("edit.timeline.title", session.language)).classes(
-                "text-sm font-bold")
-            ui.label(i18n.t("edit.timeline.selected", session.language,
-                            section=i18n.t(SECTIONS[state['section']], session.language),
-                            index=state['idx'] + 1)).classes("text-[11px] wb-muted")
-            ui.space()
-            ui.button(i18n.t("common.reload", session.language), on_click=_reload_timeline,
-                      color=None).props("dense flat no-caps")
+    with widgets.card(padding="px-2 py-1.5"):
         host = ui.html('<div style="width:100%;max-width:100%;overflow-x:auto;overflow-y:hidden">'
                        '<div id="nle-host" style="min-width:1200px"></div></div>')
         # ui.html 的元素本身是 inline，會隨內容撐寬（時間軸 51 段 ~8400px）→ 明確改成 block 滿寬，
         # 讓橫向捲動發生在內層 wrapper，而不是把整頁撐出橫向捲軸。
         host.style("display:block;width:100%;max-width:100%")
-
-
-def _reload_timeline() -> None:
-    ui.run_javascript("if (window.chugenTimeline) { fetch('/api/edit/state')"
-                      ".then(r => r.json()).then(d => d && d.payload && "
-                      "window.chugenTimeline.update(d.payload)); }")
 
 
 # ---------------------------------------------------------------- 進階／危險區域
