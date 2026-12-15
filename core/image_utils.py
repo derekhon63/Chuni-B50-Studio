@@ -797,6 +797,27 @@ def _mmj_number(draw, text, center_x, baseline, size, color, font_file, group_ga
 MMJ_JACKET_CDN = "https://assets2.lxns.net/chunithm/jacket/{song_id}.png"
 MMJ_SEGA_JP_JACKET_CDN = "https://new.chunithm-net.com/chuni-mobile/html/mobile/img/{img}.jpg"
 MMJ_SEGA_INT_JACKET_CDN = "https://chunithm-net-eng.com/mobile/img/{img}.jpg"
+DEFAULT_MIRROR_URL = "https://chuni-data-mirror.oss-cn-hongkong.aliyuncs.com/chunithm/"
+MIRROR_URL_ENV = "CHUGEN_MIRROR_URL"
+
+
+def _mirror_base_url():
+    """读取当前镜像根地址；环境变量未设置走默认，设为空白则停用。"""
+    raw = os.environ.get(MIRROR_URL_ENV, DEFAULT_MIRROR_URL)
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    return text if text.endswith("/") else text + "/"
+
+
+def _mirror_jacket_url(img_hash):
+    url_hash = str(img_hash or "").strip()
+    if not url_hash:
+        return None
+    base = _mirror_base_url()
+    if not base:
+        return None
+    return f"{base}jackets/{url_hash}.jpg"
 
 _CHUNIREC_IMG_CACHE = None
 
@@ -851,8 +872,13 @@ def _mmj_fetch_jacket(song_id, dest_path, song_name=None):
     if not song_id:
         return False
 
-    candidates = [MMJ_JACKET_CDN.format(song_id=song_id)]
     img_hash = _resolve_chunirec_jacket_hash(song_id, song_name=song_name)
+    candidates = []
+    if img_hash:
+        mirror_url = _mirror_jacket_url(img_hash)
+        if mirror_url:
+            candidates.append(mirror_url)
+    candidates.append(MMJ_JACKET_CDN.format(song_id=song_id))
     if img_hash:
         candidates.append(MMJ_SEGA_JP_JACKET_CDN.format(img=img_hash))
         candidates.append(MMJ_SEGA_INT_JACKET_CDN.format(img=img_hash))
@@ -867,6 +893,16 @@ def _mmj_fetch_jacket(song_id, dest_path, song_name=None):
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) chu-gen-videob30/mmj"},
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
+                status = getattr(resp, "status", None)
+                if status is None:
+                    getcode = getattr(resp, "getcode", None)
+                    if callable(getcode):
+                        try:
+                            status = getcode()
+                        except Exception:
+                            status = None
+                if status is not None and int(status) != 200:
+                    raise ValueError(f"HTTP {status}: {url}")
                 data = resp.read()
             if len(data) < 2000:
                 raise ValueError("too small")
@@ -2050,4 +2086,3 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
         _notify(on_warning, "error", f"生成失败：{str(e)}")
         _notify(on_warning, "error", traceback.format_exc())
         return [], []
-

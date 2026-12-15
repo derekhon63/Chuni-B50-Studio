@@ -26,6 +26,11 @@ JP_OFFICIAL_URL = "https://chunithm.sega.jp/"
 INT_OFFICIAL_URL = "https://chunithm.sega.com/"
 CHUNIREC_JP_URL = "https://static.chunisupport.net/compat/reiwa/1/chunirec_all.json"
 KICHI_CHANGES_URL = "https://chuni.kichi2004.jp/changes"
+MIRROR_URL_ENV = "CHUGEN_MIRROR_URL"
+DEFAULT_MIRROR_URL = "https://chuni-data-mirror.oss-cn-hongkong.aliyuncs.com/chunithm/"
+MIRROR_MANIFEST_NAME = "manifest.json"
+MIRROR_JP_SONGS_NAME = "jp_songs_info.json"
+MIRROR_SHEET_CONSTANTS_NAME = "sheet_constants.json"
 
 SHEET_META_PATH = os.path.join("music_datasets", "sheet_sync_meta.json")
 SHEET_NEW_SONGS_PATH = os.path.join("music_datasets", "sheet_new_songs.json")
@@ -97,7 +102,30 @@ _USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) chu-gen-videob30"
 def _http_get_text(url, timeout=15, encoding="utf-8"):
     req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
+        status = getattr(resp, "status", None)
+        if status is None:
+            getcode = getattr(resp, "getcode", None)
+            if callable(getcode):
+                try:
+                    status = getcode()
+                except Exception:
+                    status = None
+        if status is not None and int(status) != 200:
+            raise ValueError(f"HTTP {status}: {url}")
         return resp.read().decode(encoding, errors="replace")
+
+
+def _normalize_mirror_base(url):
+    """归一化镜像根地址，空值返回空字串（代表停用镜像）。"""
+    text = str(url or "").strip()
+    if not text:
+        return ""
+    return text if text.endswith("/") else text + "/"
+
+
+def _mirror_base_url():
+    """读取当前镜像根地址；环境变量未设置走默认，设为空白则停用。"""
+    return _normalize_mirror_base(os.environ.get(MIRROR_URL_ENV, DEFAULT_MIRROR_URL))
 
 
 def _norm_ver(name):
@@ -483,14 +511,8 @@ def fetch_kichi_changes(url=KICHI_CHANGES_URL, timeout=25):
     return parse_kichi_changes_html(html)
 
 
-def fetch_chunirec_jp_db(existing_jp_songs=None, timeout=25):
-    """直接从 chunirec 导出的日服资料库拉取全曲目并保留既有的 version/aliases 字段。"""
-    text = _http_get_text(CHUNIREC_JP_URL, timeout=timeout, encoding="utf-8-sig")
-    raw = json.loads(text)
-    songs = raw if isinstance(raw, list) else raw.get("songs", [])
-    if not isinstance(songs, list) or not songs:
-        raise ValueError("chunirec 日服曲库返回为空或格式异常")
-
+def _convert_chunirec_songs(songs, existing_jp_songs=None):
+    """把 ChuniSupport 格式曲库转成 chu-gen-v2 本地 jp_songs_info 结构。"""
     version_by_id = {}
     version_by_title = {}
     aliases_by_id = {}
@@ -533,6 +555,162 @@ def fetch_chunirec_jp_db(existing_jp_songs=None, timeout=25):
             "aliases": aliases,
         })
     return result
+
+
+def fetch_chunirec_jp_db(existing_jp_songs=None, timeout=25):
+    """直接从 chunirec 导出的日服资料库拉取全曲目并保留既有的 version/aliases 字段。"""
+    text = _http_get_text(CHUNIREC_JP_URL, timeout=timeout, encoding="utf-8-sig")
+    raw = json.loads(text)
+    if isinstance(raw, list):
+        songs = raw
+    elif isinstance(raw, dict):
+        songs = raw.get("songs", [])
+    else:
+        songs = []
+    if not isinstance(songs, list) or not songs:
+        raise ValueError("chunirec 日服曲库返回为空或格式异常")
+    return _convert_chunirec_songs(songs, existing_jp_songs)
+
+
+def fetch_mirror_manifest(base_url=None, timeout=15):
+    """读取镜像 manifest.json，转成与 detect_official_versions 兼容的版本信息。"""
+    base = _normalize_mirror_base(base_url) if base_url is not None else _mirror_base_url()
+    if not base:
+        raise ValueError("未设置镜像根地址")
+    text = _http_get_text(
+        base + MIRROR_MANIFEST_NAME, timeout=timeout, encoding="utf-8"
+    )
+    raw = json.loads(text)
+    if not isinstance(raw, dict):
+        raise ValueError("镜像 manifest 格式异常（应为 JSON 对象）")
+    jp_version = str(raw.get("jp_version") or "").strip() or None
+    int_version = str(raw.get("int_version") or "").strip() or None
+    if not jp_version or not int_version:
+        raise ValueError("镜像 manifest 缺少 jp_version 或 int_version")
+    same_raw = raw.get("same_version")
+    if isinstance(same_raw, bool):
+        same_version = same_raw
+    else:
+        same_version = _norm_ver(jp_version) == _norm_ver(int_version)
+    return {
+        "jp_version": jp_version,
+        "int_version": int_version,
+        "int_launch_date": raw.get("int_launch_date"),
+        "same_version": same_version,
+        "errors": [],
+    }
+
+
+def fetch_mirror_jp_songs(base_url=None, existing_jp_songs=None, timeout=25):
+    """从镜像 jp_songs_info.json 拉取日服曲库并转换成既有的本地结构。"""
+    base = _normalize_mirror_base(base_url) if base_url is not None else _mirror_base_url()
+    if not base:
+        raise ValueError("未设置镜像根地址")
+    text = _http_get_text(
+        base + MIRROR_JP_SONGS_NAME, timeout=timeout, encoding="utf-8-sig"
+    )
+    raw = json.loads(text)
+    if isinstance(raw, dict):
+        raw = raw.get("songs", [])
+    if (
+        not isinstance(raw, list)
+        or not raw
+        or not isinstance(raw[0], dict)
+        or not isinstance(raw[0].get("meta"), dict)
+    ):
+        raise ValueError("镜像日服曲库返回为空或格式异常")
+    return _convert_chunirec_songs(raw, existing_jp_songs)
+
+
+def _normalize_mirror_const_map(raw_map):
+    if not isinstance(raw_map, dict):
+        raise ValueError("镜像定数表 prev_map/curr_map 格式异常")
+    valid_diffs = set(DIFF_ABBR.values())
+    result = {}
+    for title, diffs in raw_map.items():
+        title_text = str(title or "").strip()
+        if not title_text or not isinstance(diffs, dict):
+            continue
+        converted = {}
+        for key, value in diffs.items():
+            raw_diff = str(key or "").strip().upper()
+            diff = DIFF_ABBR.get(raw_diff, raw_diff)
+            if diff not in valid_diffs:
+                continue
+            val = _parse_float(value)
+            if val is not None:
+                converted[diff] = val
+        if converted:
+            result[title_text] = converted
+    return result
+
+
+def fetch_mirror_sheet_constants(base_url=None, timeout=25):
+    """读取镜像 sheet_constants.json 并转换为既有 parse_kichi_changes_html 结构。"""
+    base = _normalize_mirror_base(base_url) if base_url is not None else _mirror_base_url()
+    if not base:
+        raise ValueError("未设置镜像根地址")
+    text = _http_get_text(
+        base + MIRROR_SHEET_CONSTANTS_NAME, timeout=timeout, encoding="utf-8"
+    )
+    raw = json.loads(text)
+    if not isinstance(raw, dict):
+        raise ValueError("镜像定数表格式异常（应为 JSON 对象）")
+
+    prev_col = str(raw.get("prev_col") or "").strip()
+    curr_col = str(raw.get("curr_col") or "").strip()
+    prev_map = _normalize_mirror_const_map(raw.get("prev_map") or {})
+    curr_map = _normalize_mirror_const_map(raw.get("curr_map") or {})
+    if not prev_map and not curr_map:
+        raise ValueError("镜像定数表为空或格式异常")
+
+    valid_diffs = set(DIFF_ABBR.values())
+    changes = []
+    for item in raw.get("changes") or []:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        raw_diff = str(item.get("diff") or item.get("difficulty") or "").strip().upper()
+        diff = DIFF_ABBR.get(raw_diff, raw_diff)
+        if not title or diff not in valid_diffs:
+            continue
+        from_ver = str(item.get("from_ver") or item.get("from") or prev_col or "")
+        to_ver = str(item.get("to_ver") or item.get("to") or curr_col or "")
+        raw_old = item.get("old_const")
+        if raw_old is None:
+            raw_old = item.get("oldConstant")
+        raw_new = item.get("new_const")
+        if raw_new is None:
+            raw_new = item.get("newConstant")
+        old_val = _parse_float(raw_old)
+        new_val = _parse_float(raw_new)
+        if old_val is not None and new_val is not None:
+            changes.append((title, diff, from_ver, to_ver, old_val, new_val))
+
+    version_releases = []
+    for item in raw.get("versions") or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("tag") or "").strip()
+        rdate = str(
+            item.get("releaseDate") or item.get("release_date") or ""
+        ).strip()[:10]
+        if name and rdate:
+            version_releases.append((rdate, name))
+    version_releases.sort(key=lambda x: x[0])
+
+    return {
+        "prev_col": prev_col or None,
+        "curr_col": curr_col or None,
+        "prev_map": prev_map,
+        "curr_map": curr_map,
+        "genre_map": {},
+        "new_song_charts": {},
+        "tabs_parsed": [f"mirror:{prev_col}->{curr_col}"],
+        "changes": changes,
+        "version_releases": version_releases,
+        "source": "mirror",
+    }
 
 
 def choose_column(version_name, prev_col, curr_col, default="curr"):
@@ -735,30 +913,55 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
         except Exception:
             existing_jp = []
 
-    ver = detect_official_versions()
-    errors = list(ver["errors"])
+    errors = []
+    mirror_url = _mirror_base_url()
+    mirror_used = False
+    mirror_fallback_reason = ""
 
-    jp_source = "local_cache"
-    if refresh_jp_from_chunirec:
+    if mirror_url:
         try:
-            jp_songs = fetch_chunirec_jp_db(existing_jp_songs=existing_jp)
-            jp_source = "chunisupport"
+            ver = fetch_mirror_manifest(base_url=mirror_url)
+            if refresh_jp_from_chunirec:
+                jp_songs = fetch_mirror_jp_songs(
+                    base_url=mirror_url, existing_jp_songs=existing_jp
+                )
+            else:
+                jp_songs = existing_jp
+            parsed = fetch_mirror_sheet_constants(base_url=mirror_url)
+            const_source = "mirror"
+            mirror_used = True
         except Exception as exc:
-            errors.append(f"ChuniSupport 日服曲库拉取失败，改用本地缓存: {exc}")
+            mirror_fallback_reason = f"{type(exc).__name__}: {exc}"
+            errors.append(f"鏡像讀取失敗，回退原站流程: {mirror_fallback_reason}")
+
+    if not mirror_used:
+        ver = detect_official_versions()
+        errors = list(ver["errors"]) + errors
+
+        jp_source = "local_cache"
+        if refresh_jp_from_chunirec:
+            try:
+                jp_songs = fetch_chunirec_jp_db(existing_jp_songs=existing_jp)
+                jp_source = "chunisupport"
+            except Exception as exc:
+                errors.append(f"ChuniSupport 日服曲库拉取失败，改用本地缓存: {exc}")
+                jp_songs = existing_jp
+        else:
             jp_songs = existing_jp
+
+        try:
+            parsed = fetch_kichi_changes()
+            const_source = "kichi"
+        except Exception as exc:
+            errors.append(f"kichi2004 定数变化表抓取失败，回退 Google 定数表: {exc}")
+            parsed = parse_sheet_constants()
+            const_source = "sheet"
+
+        jp_source = f"{jp_source}+{const_source}" if jp_source != "local_cache" else const_source
+        int_source = f"{const_source}+chunisupport"
     else:
-        jp_songs = existing_jp
-
-    try:
-        parsed = fetch_kichi_changes()
-        const_source = "kichi"
-    except Exception as exc:
-        errors.append(f"kichi2004 定数变化表抓取失败，回退 Google 定数表: {exc}")
-        parsed = parse_sheet_constants()
-        const_source = "sheet"
-
-    jp_source = f"{jp_source}+{const_source}" if jp_source != "local_cache" else const_source
-    int_source = f"{const_source}+chunisupport"
+        jp_source = "mirror" if refresh_jp_from_chunirec else "local_cache+mirror"
+        int_source = "mirror"
     prev_col = parsed["prev_col"]
     curr_col = parsed["curr_col"]
     prev_map = parsed["prev_map"]
@@ -960,7 +1163,7 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
             existing_history=existing_history,
             extra_changes=parsed.get("changes"),
             extra_source="kichi:changes",
-            include_sheet_tabs=(const_source != "kichi"),
+            include_sheet_tabs=(const_source == "sheet"),
         )
         _atomic_write_json(history_path, const_history)
     except Exception as exc:
@@ -1016,6 +1219,9 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
         "intl_charts_updated": intl_charts_updated,
         "override_songs": len(existing_override),
         "const_history_songs": len(const_history),
+        "mirror_used": mirror_used,
+        "mirror_url": mirror_url,
+        "mirror_fallback_reason": mirror_fallback_reason,
         "errors": errors,
     }
     _atomic_write_json(meta_path, meta)
