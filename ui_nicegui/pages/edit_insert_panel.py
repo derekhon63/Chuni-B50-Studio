@@ -304,7 +304,7 @@ def _last_log(job: dict) -> str:
     entries = job.get("log") or []
     return str((entries[-1] or {}).get("message") or "") if entries else ""
 
-_BOT_ERROR_RE = re.compile(r"sign\s+in\s+to\s+confirm\b[^\n]{0,120}\bbot\b", re.I)
+_BOT_ERROR_RE = re.compile(r"sign\s+in\s+to\s+confirm\b[^\n]{0,120}\bbot\b|detected\s+as\s+a\s+bot|bot\s*detection|人[机機][验驗][证證]|bot\s*[检檢][测測]", re.I)
 _FAILURE_PREFIXES = ("背景下載失敗", "后台下载失败", "下載失敗", "下载失败")
 
 def _strip_failure_prefix(text) -> str:
@@ -348,20 +348,21 @@ def _watch_bg_notify(session, state: dict, info: dict) -> None:
         if not widgets.ui_alive():
             return
         job = _find_bg_job(session, info)
-        text, _css, done = _bg_job_view(job, session.language)
+        text, css, done = _bg_job_view(job, session.language)
         if not done:
             ui.timer(BG_POLL_SECONDS, on_check, once=True)
             return
         status = str((job or {}).get("status") or "")
-        key = (job_id, str((job or {}).get("started_at") or ""), status)
+        key = (job_id, str((job or {}).get("started_at") or ""), status, bool((job or {}).get("synced", True)))
         seen = state.setdefault("insert_bg_notified", set())
         if status not in ("ok", "failed") or key in seen:
             return
         seen.add(key)
-        prefix = f"[{info.get('clip_id')}] " if info.get("clip_id") else ""
-        session.log(prefix + text, "ok" if status == "ok" else "error")
-        ui.notify(prefix + text, type="positive" if status == "ok" else "negative",
-                  close_button=True, timeout=0 if status == "failed" else 5000)
+        msg = (f"[{info.get('clip_id')}] " if info.get("clip_id") else "") + text
+        level, kind, ms = (("error", "negative", 0) if status == "failed"
+                           else ("warn", "warning", 0) if css == "wb-warn" else ("ok", "positive", 5000))
+        session.log(msg, level)
+        ui.notify(msg, type=kind, close_button=True, timeout=ms)
     ui.timer(BG_POLL_SECONDS, on_check, once=True)
 
 def _bg_poll(block):
@@ -388,7 +389,6 @@ def _bg_dismiss(session, state: dict, info: dict, block):
         state["insert_bg"] = None
         block.refresh()
     return on_dismiss
-
 
 __all__ = [
     "BG_POLL_SECONDS", "INSERT_MODE_OPTIONS", "after_insert", "background_status_block",

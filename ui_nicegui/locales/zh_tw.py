@@ -739,7 +739,7 @@ MESSAGES: dict[str, str] = {
     "edit.bg.running": "背景下載中…（每 2 秒更新；完成後自動寫回片段）",
     "edit.bg.see_log": "見活動記錄",
     "edit.bg.write_failed": "下載完成，但回寫剪輯配置失敗：{error}",
-    "edit.bg.youtube_bot": "YouTube 要求完成人機驗證（Bot 驗證），已略過原始英文報錯；請稍後重試，或在設定填入瀏覽器 Cookie／改用可用代理與 JS 執行環境後再下載。",
+    "edit.bg.youtube_bot": "YouTube 觸發人機驗證（Bot 檢測），請稍後重試、更換候選影片，或在設定切換為 Bilibili 來源後再試。",
     "edit.danger.clear_body": "將刪除 {files} 個檔案、共 {size}：\n{path}\n只刪下載快取，不動任何存檔的成品影片；此操作不可撤銷。",
     "edit.danger.clear_done": "已刪 {deleted} 個檔案／釋放 {size}",
     "edit.danger.clear_downloads": "刪除所有已下載影片",

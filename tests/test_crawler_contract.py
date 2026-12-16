@@ -460,6 +460,35 @@ class YoutubeBotErrorTest(unittest.TestCase):
                         "dQw4w9WgXcQ", "clip", folder)
                 self._assert_localized(str(ctx.exception))
 
+    def test_yt_dlp_search_and_info_localize_bot_error(self):
+        for message in self.BOT_MESSAGES[:2]:
+            class _FailingExtractYDL:
+                def __init__(self, opts):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def extract_info(self, url, download=False):
+                    raise RuntimeError(message)
+
+            with self.subTest(message=message), \
+                 mock.patch("yt_dlp.YoutubeDL", _FailingExtractYDL):
+                dl = crawler.YtDlpDownloader(channel="@chunithm_humen")
+                with self.assertRaises(crawler.UserFacingDownloadError) as search_ctx, \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    dl.search_video("盟月 MASTER")
+                self._assert_localized(str(search_ctx.exception), video_id="盟月 MASTER")
+                self.assertIn("搜索失败", str(search_ctx.exception))
+
+                with self.assertRaises(crawler.UserFacingDownloadError) as info_ctx:
+                    dl.get_video_info("dQw4w9WgXcQ")
+                self._assert_localized(str(info_ctx.exception))
+                self.assertIn("获取信息失败", str(info_ctx.exception))
+
 
 class CrawlerBoundaryTest(unittest.TestCase):
     def test_crawler_imports_no_ui_or_legacy_modules(self):

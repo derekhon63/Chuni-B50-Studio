@@ -558,12 +558,12 @@ _YOUTUBE_BOT_RE = re.compile(
 )
 
 
-def _youtube_bot_error(video_id, exc) -> str | None:
-    """YouTube 人機驗證報錯 → 簡短中文人話（保留影片識別，外露原文整段不進介面）。"""
+def _youtube_bot_error(target, exc, action="下载") -> str | None:
+    """YouTube 人機驗證報錯 → 簡短中文人話（保留目標識別，外露原文整段不進介面）。"""
     if not _YOUTUBE_BOT_RE.search(str(exc or "")):
         return None
-    return (f"{video_id} 下载失败：YouTube 触发人机验证（Bot 检测），"
-            f"请登录 YouTube 或稍后重试，也可换一条候选视频")
+    return (f"{target} {action}失败：YouTube 触发人机验证（Bot 检测），"
+            f"请稍后重试，也可换一条候选视频或改用 B 站来源")
 
 def _detect_bili_streams(detecter, high_res):
     """获取最佳媒体流: 返回列表中0是视频流，1是音频流"""
@@ -1919,17 +1919,29 @@ class YtDlpDownloader(Downloader):
             else:
                 print("[yt-dlp] 频道内没搜到，改全站搜")
 
-        out = collect(f"ytsearch{want}:{keyword}")
+        try:
+            out = collect(f"ytsearch{want}:{keyword}")
+        except Exception as exc:
+            bot_message = _youtube_bot_error(keyword, exc, action="搜索")
+            if bot_message:
+                raise UserFacingDownloadError(bot_message) from exc
+            raise
         print(f"[yt-dlp] 「{keyword}」搜到 {len(out)} 条")
         return out
 
     def get_video_info(self, video_id) -> dict:
         import yt_dlp
 
-        with yt_dlp.YoutubeDL(self._opts(extract_flat=True, skip_download=True)) as ydl:
-            info = ydl.extract_info(video_id if str(video_id).startswith("http")
-                                    else f"https://www.youtube.com/watch?v={video_id}",
-                                    download=False)
+        url = (video_id if str(video_id).startswith("http")
+               else f"https://www.youtube.com/watch?v={video_id}")
+        try:
+            with yt_dlp.YoutubeDL(self._opts(extract_flat=True, skip_download=True)) as ydl:
+                info = ydl.extract_info(url, download=False)
+        except Exception as exc:
+            bot_message = _youtube_bot_error(video_id, exc, action="获取信息")
+            if bot_message:
+                raise UserFacingDownloadError(bot_message) from exc
+            raise
         return self._entry_to_video(info or {}) or {}
 
     def get_video_pages(self, video_id) -> list:

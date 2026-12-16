@@ -85,7 +85,20 @@ class YoutubeBotMessageTest(unittest.TestCase):
             "zh-TW")
         self.assertNotIn("其他錯誤", text)
         self.assertEqual(text, i18n.t("edit.bg.youtube_bot", "zh-TW"))
-        self.assertIn("Cookie", text)
+        self.assertNotIn("Cookie", text)
+
+    def test_crawler_simplified_bot_message_is_localized_for_zh_tw(self):
+        crawler_msg = (
+            "[YouTube] 错误: 下载【盟月】失败: h9_PDKEap-U 下载失败："
+            "YouTube 触发人机验证（Bot 检测），请稍后重试"
+        )
+        text, css, done = panel._bg_job_view(
+            _job(crawler_msg, f"背景下載失敗：{crawler_msg}"), "zh-TW")
+        self.assertTrue(done)
+        self.assertEqual(css, "wb-err")
+        self.assertEqual(text, i18n.t("edit.bg.youtube_bot", "zh-TW"))
+        self.assertNotIn("触发", text)
+        self.assertIn("觸發", text)
 
     def test_bot_locale_messages_exist_and_differ(self):
         self.assertIn("edit.bg.youtube_bot", zh_cn.MESSAGES)
@@ -127,12 +140,13 @@ class _FakeLabel:
 
 
 class BackgroundReloadNotifyTest(unittest.TestCase):
-    def _run_case(self, final_status, error=""):
+    def _run_case(self, final_status, error="", synced=True, log=None):
         session = _FakeSession()
         state = {"insert_bg": None}
         running = {"job_id": "save-1:c1", "clip_id": "c1", "status": "running",
                    "error": "", "log": [], "started_at": "t1", "synced": False}
-        final = dict(running, status=final_status, error=error, synced=True)
+        final = dict(running, status=final_status, error=error, synced=synced,
+                     log=list(log or []))
         jobs = [dict(running)]
         timers = []
         notified = []
@@ -194,6 +208,18 @@ class BackgroundReloadNotifyTest(unittest.TestCase):
         self.assertEqual(kwargs["timeout"], 5000)
         self.assertEqual(len(session.logs), 1)
         self.assertEqual(session.logs[0][0], "ok")
+
+    def test_reloaded_running_job_unsynced_warns_and_sticks(self):
+        session, notified, _timers = self._run_case(
+            "ok", synced=False, log=[{"message": "寫入權限不足"}])
+        self.assertEqual(len(notified), 1)
+        message, kwargs = notified[0]
+        self.assertIn("寫入權限不足", message)
+        self.assertEqual(kwargs["type"], "warning")
+        self.assertTrue(kwargs["close_button"])
+        self.assertEqual(kwargs["timeout"], 0)
+        self.assertEqual(len(session.logs), 1)
+        self.assertEqual(session.logs[0][0], "warn")
 
 
 if __name__ == "__main__":
