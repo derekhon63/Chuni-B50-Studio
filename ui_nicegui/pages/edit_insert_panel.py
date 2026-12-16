@@ -1,21 +1,13 @@
-"""③ 剪輯「素材庫」新增片段的編排層：類型派發、插入位置、插入收口與 T13 背景下載狀態。
+"""③ 剪輯「素材庫」新增片段的編排層：派發、插入位置、插入收口與 T13 背景下載狀態。
 
-為什麼拆兩支：存檔曲目／過渡影片／B30 模版卡／舊卡四套表單加起來超過 400 行守門線
-（`tests/test_ui_structure.py`），所以本檔只留「模式選擇後的派發」與共用小工具，表單本體
-在 `edit_insert_forms`。
-
-紅線：
-- 不碰檔案、不解析 JSON、不叫外部命令：插入一律
-  `core.timeline_commands.insert_main_clip`（失敗不拋、回人話），讀清單走
-  `core.timeline_ops`／`core.card_library`；
-- 慢操作（ffmpeg 轉碼、出圖、讀大 JSON）一律 `widgets.run_task`（run.io_bound）；
-- 事件回呼具名；成功後統一走 `after_insert`：清 `state["clips"]` → 選中新片段 →
-  同步 `session.section`／`session.idx` → `refresh()`。
+紅線：不碰檔案、不解析 JSON、不叫外部命令（一律走 core）；慢操作走 `widgets.run_task`；
+事件回呼具名；成功後統一走 `after_insert`。表單本體在 `edit_insert_forms`。
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 
 from nicegui import ui
 
@@ -93,7 +85,6 @@ def int_or(value, default: int) -> int:
         return int(float(value))
     except (TypeError, ValueError):
         return int(default)
-
 
 def float_or(value, default: float) -> float:
     try:
@@ -262,12 +253,7 @@ def insert_handler(session, state: dict, refresh, label: str, kind: str,
 
 # ---------------------------------------------------------------- T13 背景下載狀態列
 def background_status_block(session, state: dict, refresh) -> None:
-    """T13 背景下載狀態列：每 2 秒看一次任務表，ok／failed／任務消失就停（不再排下一輪）。
-
-    頁面重載後 `state["insert_bg"]` 是空的；這裡順手把本存檔仍在跑（pending/running）的
-    任務接回來，避免「下載完成但畫面永遠不更新」。只接在跑的任務：已失敗或被 dismiss 的
-    不復活（不然使用者永遠關不掉）。
-    """
+    """T13 背景下載狀態列：每 2 秒看一次任務表，ok／failed／任務消失就停；重載後接回在跑任務。"""
     if not state.get("insert_bg"):
         active = _active_bg_job(session)
         if active is not None:
@@ -319,6 +305,25 @@ def _last_log(job: dict) -> str:
     entries = job.get("log") or []
     return str((entries[-1] or {}).get("message") or "") if entries else ""
 
+_BOT_ERROR_RE = re.compile(r"sign\s+in\s+to\s+confirm\b[^\n]{0,120}\bbot\b", re.I)
+_FAILURE_PREFIXES = ("背景下載失敗", "后台下载失败", "下載失敗", "下载失败")
+
+def _strip_failure_prefix(text) -> str:
+    value = str(text or "").strip()
+    for prefix in _FAILURE_PREFIXES:
+        if value.startswith(prefix):
+            return value[len(prefix):].lstrip("：:").strip()
+    return value
+
+def _bg_failure_text(error, log, lang=None) -> str:
+    """失敗文案去重：主文與日誌末條相同／互相包含時只顯示一次；Bot 報錯轉中文提示。"""
+    main = _strip_failure_prefix(error) or i18n.t("common.unknown_error", lang)
+    tail = _strip_failure_prefix(log)
+    if _BOT_ERROR_RE.search(main) or _BOT_ERROR_RE.search(tail):
+        return i18n.t("edit.bg.youtube_bot", lang)
+    if tail and tail not in main and main not in tail:
+        return i18n.t("edit.bg.failed", lang, error=main, log=tail)
+    return i18n.t("edit.bg.failed_brief", lang, error=main)
 
 def _bg_job_view(job, lang=None):
     """任務快照 → (顯示文字, 顏色 class, 是否已結束)；結束＝ok／failed／查無任務。"""
@@ -332,9 +337,7 @@ def _bg_job_view(job, lang=None):
                        error=_last_log(job) or i18n.t("edit.bg.see_log", lang)),
                 "wb-warn", True)
     if status == "failed":
-        return (i18n.t("edit.bg.failed", lang,
-                       error=job.get('error') or i18n.t("common.unknown_error", lang),
-                       log=_last_log(job) or '—'), "wb-err", True)
+        return (_bg_failure_text(job.get("error"), _last_log(job), lang), "wb-err", True)
     return (i18n.t("edit.bg.running", lang), "wb-info", False)
 
 

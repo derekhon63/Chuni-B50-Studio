@@ -1746,6 +1746,41 @@ class BilibiliDownloader(Downloader):
         raise Exception(f"获取Bilibili列表失败: {'; '.join(errors)}")
 
 
+YTDLP_FORMAT_HIGH = "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
+YTDLP_FORMAT_LOW = "b[ext=mp4]/b"
+
+
+def _nodejs_wheel_node() -> str:
+    """`.venv` 内 `nodejs_wheel` 自带的 node 可执行文件；没有就回空串。"""
+    try:
+        import nodejs_wheel.executable as node_executable
+    except Exception:  # noqa: BLE001 - 没装 wheel 时静默退回系统 runtime
+        return ""
+    executable = "node.exe" if os.name == "nt" else "node"
+    path = os.path.join(node_executable.ROOT_DIR, executable)
+    return path if os.path.isfile(path) else ""
+
+
+def _detect_js_runtime() -> dict:
+    """探测 yt-dlp 可挂载的 JS runtime；优先 `.venv` 的 nodejs_wheel，再扫 PATH。"""
+    candidates = [("node", _nodejs_wheel_node())]
+    for name, command in (("node", "node"), ("deno", "deno"),
+                          ("bun", "bun"), ("quickjs", "qjs")):
+        candidates.append((name, shutil.which(command) or ""))
+    for name, path in candidates:
+        if path and os.path.isfile(path):
+            return {name: {"path": path}}
+    return {}
+
+
+def _detect_ffmpeg() -> str:
+    """项目统一解析的 ffmpeg 路径；没找到时回空串，不阻断 yt-dlp 初始化。"""
+    try:
+        return get_ffmpeg_binary()
+    except Exception:  # noqa: BLE001 - 环境没 ffmpeg 时交给 yt-dlp 原行为
+        return ""
+
+
 class YtDlpDownloader(Downloader):
     """用 yt-dlp 走的 YouTube 通路（取代 pytubefix）。
 
@@ -1775,6 +1810,12 @@ class YtDlpDownloader(Downloader):
             opts["proxy"] = self.proxy
         if self.cookies_from_browser:
             opts["cookiesfrombrowser"] = (self.cookies_from_browser,)
+        js_runtimes = _detect_js_runtime()
+        if js_runtimes:
+            opts["js_runtimes"] = js_runtimes
+        ffmpeg = _detect_ffmpeg()
+        if ffmpeg:
+            opts["ffmpeg_location"] = ffmpeg
         opts.update(extra)
         return opts
 
@@ -1869,8 +1910,7 @@ class YtDlpDownloader(Downloader):
         import yt_dlp
 
         os.makedirs(output_path, exist_ok=True)
-        fmt = ("bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
-               if high_res else "b[ext=mp4]/b[best]")
+        fmt = YTDLP_FORMAT_HIGH if high_res else YTDLP_FORMAT_LOW
         opts = self._opts(
             format=fmt,
             outtmpl=os.path.join(output_path, f"{output_name}.%(ext)s"),

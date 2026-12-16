@@ -272,6 +272,60 @@ class CreateDownloaderTest(unittest.TestCase):
             crawler.create_downloader({"downloader": "不存在的下載器"})
 
 
+class YtDlpOptionsTest(unittest.TestCase):
+    def test_detect_js_runtime_prefers_nodejs_wheel(self):
+        node = os.path.join("wheel", "node.exe")
+        with mock.patch.object(crawler, "_nodejs_wheel_node", return_value=node), \
+             mock.patch.object(crawler.shutil, "which", return_value=None), \
+             mock.patch.object(crawler.os.path, "isfile",
+                               side_effect=lambda path: path == node):
+            self.assertEqual(crawler._detect_js_runtime(),
+                             {"node": {"path": node}})
+
+    def test_detect_js_runtime_falls_back_to_path_runtime(self):
+        deno = os.path.join("path-bin", "deno.exe")
+
+        def fake_which(command):
+            return deno if command == "deno" else None
+
+        with mock.patch.object(crawler, "_nodejs_wheel_node", return_value=""), \
+             mock.patch.object(crawler.shutil, "which", side_effect=fake_which), \
+             mock.patch.object(crawler.os.path, "isfile",
+                               side_effect=lambda path: path == deno):
+            self.assertEqual(crawler._detect_js_runtime(),
+                             {"deno": {"path": deno}})
+
+    def test_opts_mounts_js_runtime_and_ffmpeg(self):
+        runtime = {"node": {"path": "C:/node.exe"}}
+        with mock.patch.object(crawler, "_detect_js_runtime", return_value=runtime), \
+             mock.patch.object(crawler, "get_ffmpeg_binary",
+                               return_value="C:/ffmpeg.exe"):
+            opts = crawler.YtDlpDownloader()._opts()
+        self.assertEqual(opts["js_runtimes"], runtime)
+        self.assertEqual(opts["ffmpeg_location"], "C:/ffmpeg.exe")
+
+    def test_missing_js_runtime_and_ffmpeg_fall_back_without_crashing(self):
+        with mock.patch.object(crawler, "_detect_js_runtime", return_value={}), \
+             mock.patch.object(crawler, "get_ffmpeg_binary",
+                               side_effect=FileNotFoundError("no ffmpeg")):
+            opts = crawler.YtDlpDownloader()._opts()
+        self.assertNotIn("js_runtimes", opts)
+        self.assertNotIn("ffmpeg_location", opts)
+
+    def test_high_and_low_format_strings_are_valid_yt_dlp_syntax(self):
+        from yt_dlp import YoutubeDL
+
+        ydl = YoutubeDL({"quiet": True})
+        for fmt in (crawler.YTDLP_FORMAT_HIGH, crawler.YTDLP_FORMAT_LOW):
+            with self.subTest(fmt=fmt):
+                ydl.build_format_selector(fmt)
+                self.assertIn("[ext=mp4]", fmt)
+
+    def test_low_format_has_no_invalid_best_token(self):
+        self.assertNotIn("b[best]", crawler.YTDLP_FORMAT_LOW)
+        self.assertTrue(crawler.YTDLP_FORMAT_LOW.endswith("/b"))
+
+
 class CrawlerBoundaryTest(unittest.TestCase):
     def test_crawler_imports_no_ui_or_legacy_modules(self):
         with open(CORE_FILE, "r", encoding="utf-8") as handle:
