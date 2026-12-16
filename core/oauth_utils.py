@@ -50,9 +50,7 @@ OAUTH_REDIRECT_URI = f"http://localhost:{OAUTH_CALLBACK_PORT}"
 OAUTH_WAIT_SECONDS = 300
 
 # ==================== 落雪 OAuth 配置（公开客户端，client_id 可公开） ====================
-# 2026-12-17：暫時關閉落雪（LXNS）OAuth 功能，原 client_id 已移除。
-# 後續若重新啟用，申請新 client_id 填入下方字串即可自動恢復介面與授權流程。
-LXNS_CLIENT_ID = ""
+LXNS_CLIENT_ID = "1cbbff57-87a5-4d5c-8cc9-584a6e05d9b3"
 LXNS_SCOPE = "read_player"
 LXNS_BASE_URL = "https://maimai.lxns.net"
 

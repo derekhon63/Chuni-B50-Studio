@@ -151,8 +151,8 @@ PR 风格的视觉预览缩略图网格，点选即写入 `video_configs.json` �
 ### ① 存档（`/save`）
 
 左侧管理本机存档：列表展示玩家、存档号、区服、查分器与创建时间，可切换当前存档、打开存档
-文件夹或删除。右侧按区服建档：国服走水鱼 OAuth 授权并抓取候选池（落雪 OAuth 目前暂停，见
-「注意事项」），国际服／日服上传 CHUNITHM-NET JSON，其他区服上传 CSV 或粘贴成绩文本。
+文件夹或删除。右侧按区服建档：国服支持水鱼／落雪 OAuth 授权并抓取候选池，国际服／日服上传
+CHUNITHM-NET JSON，其他区服上传 CSV 或粘贴成绩文本。
 建档完成后自动切换到新存档，供后续步骤使用。
 
 ### ② 准备（`/prepare`）
@@ -296,10 +296,9 @@ LICENSE                 MIT 授权
 
 ### 注意事项
 
-- **国服 OAuth 现况**：水鱼 OAuth 正常可用（scope `chunithm.records.read`）；落雪（lxns）
-  OAuth 目前**暂停启用**，客户端 ID 已在代码中留空，界面显示禁用项「落雪 lxns（TODO·待补
-  API）」。要恢复落雪支持，需先补齐其 OAuth／API 配置后再开放入口。令牌与凭证只保存在本机
-  `cred_datas/`，该目录不入版本库。
+- **国服 OAuth 现况**：国服同时支持水鱼（scope `chunithm.records.read`）与落雪（lxns，
+  scope `read_player`）PKCE 公开客户端 OAuth 授权，回调地址为 `http://localhost:8599`。
+  令牌与凭证只保存在本机 `cred_datas/`，该目录不入版本库。
 - **设置文件**：`global_config.yaml` 保存数据根、代理、下载器、渲染与响度参数，以及
 `ui.language`／`ui.theme_mode`。其中可能含本机代理地址等个人设置，公开分享或提交前请自行
   检查；`cred_datas/` 下的令牌与凭证请勿外传。
