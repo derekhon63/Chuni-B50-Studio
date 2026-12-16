@@ -37,4 +37,4 @@ YOUTUBE_API_KEY: ''
 YOUTUBE_CHANNEL: '@chunithm_humen'
 # 資料根：b30_datas/、videos/、music_datasets/、assets/BgClips/ 所在位置。
 # 留空 = 專案根。v2 過渡期指向凍結舊倉庫（只讀取用）；P2 起改由設定頁寫入。
-DATA_ROOT: ../chu-gen
+DATA_ROOT: ''
