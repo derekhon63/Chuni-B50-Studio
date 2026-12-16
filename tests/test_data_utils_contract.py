@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import inspect
 import io
 import json
@@ -31,13 +32,61 @@ from unittest import mock
 
 import core.data_utils as data_utils
 import core.music_meta as music_meta
+import core.page_utils as page_utils
 import core.paths as paths
 import core.video_cache as video_cache
+import core.sheet_constant_sync as sheet_constant_sync
 from core.contracts import CoreError
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_UTILS_FILE = os.path.join(ROOT, "core", "data_utils.py")
 FORBIDDEN = {"streamlit", "nicegui", "utils"}
+
+
+@contextlib.contextmanager
+def _workspace_temp_dir(prefix):
+    os.makedirs(os.path.join(ROOT, "_tmp"), exist_ok=True)
+    path = os.path.join(ROOT, "_tmp", f"{prefix}{os.getpid()}_{os.urandom(4).hex()}")
+    os.makedirs(path)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def _temp_data_root(prefix):
+    """把 cwd 切到工作區 _tmp 的獨立資料根，讓相對的 music_datasets/* 不碰真實資料。"""
+    with _workspace_temp_dir(prefix) as base:
+        os.makedirs(os.path.join(base, "music_datasets"), exist_ok=True)
+        old = os.getcwd()
+        os.chdir(base)
+        try:
+            yield base
+        finally:
+            os.chdir(old)
+
+
+class _FakeResponse:
+    def __init__(self, body, status=200):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        elif not isinstance(body, bytes):
+            body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self._body = body
+        self.status = status
+
+    def read(self):
+        return self._body
+
+    def getcode(self):
+        return self.status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
 
 
 def _write_json(file_path, payload):
@@ -556,6 +605,217 @@ class ReExportTest(unittest.TestCase):
         # `from core.data_utils import video_clip_name` 的舊呼叫路徑要維持可用
         self.assertEqual(data_utils.video_clip_name({"id": 7, "level_index": 3}), "7-MASTER")
         self.assertEqual(data_utils.video_clip_name({"id": 8, "level_index": 4}), "8-ULTIMA")
+
+
+class UnifiedIntlLibraryTest(unittest.TestCase):
+    """新制 meta + data（縮寫難度鍵）國際服：定數查詢、Best30 / New20 與向下相容。"""
+
+    MIRROR = "https://chuni-data-mirror.oss-cn-hongkong.aliyuncs.com/chunithm/"
+
+    @staticmethod
+    def _chart(const):
+        return {"level": const, "const": const, "maxcombo": 500, "is_const_unknown": 0}
+
+    def _write(self, base, name, payload):
+        with open(os.path.join(base, "music_datasets", name), "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+
+    def _setup_fixture(self, base):
+        self._write(base, "all_music_infos.json", [])
+        jp_songs = [
+            {"meta": {"id": "jpA", "idx": "101", "title": "Song A",
+                      "version": "TESTVER", "deleted": False},
+             "data": {"MAS": self._chart(14.0)}},
+            {"meta": {"id": "jpDel", "idx": "102", "title": "Deleted Song",
+                      "version": "TESTVER", "deleted": True},
+             "data": {"MAS": self._chart(13.3)}},
+            {"meta": {"id": "jpOld", "idx": "103", "title": "Old Song",
+                      "version": "OLDVER", "deleted": False},
+             "data": {"MAS": self._chart(12.0)}},
+        ]
+        intl_songs = [
+            {"meta": {"id": "intA", "idx": "101", "title": "Song A",
+                      "version": "TESTVER", "deleted": False},
+             "data": {"BAS": self._chart(4.0), "MAS": self._chart(14.0)}},
+            {"meta": {"id": "intDel", "idx": "102", "title": "Deleted Song",
+                      "version": "TESTVER", "deleted": True},
+             "data": {"MAS": self._chart(13.3)}},
+            {"meta": {"id": "intOld", "idx": "103", "title": "Old Song",
+                      "version": "OLDVER", "deleted": False},
+             "data": {"MAS": self._chart(12.0)}},
+            # 本機尚未更新的舊式 {title, difficulty} 也要能讀出來
+            {"id": "104", "title": "Legacy Flat", "artist": "Legacy Artist",
+             "difficulty": {"MASTER": "13.7"}, "version": "OLDVER"},
+            {"meta": {"id": "intUpper", "idx": "201", "title": "FLOWER",
+                      "version": "OLDVER", "deleted": False},
+             "data": {"MAS": self._chart(13.5)}},
+            {"meta": {"id": "intLower", "idx": "202", "title": "Flower",
+                      "version": "OLDVER", "deleted": False},
+             "data": {"MAS": self._chart(12.5)}},
+        ]
+        self._write(base, "jp_songs_info.json", jp_songs)
+        self._write(base, "intl_songs_info.json", intl_songs)
+        self._write(base, "sheet_sync_meta.json", {
+            "int_col_used": "TESTVER", "int_version": "TESTVER",
+            "jp_col_used": "TESTVER", "jp_version": "TESTVER",
+        })
+        return jp_songs, intl_songs
+
+    def test_new_format_const_lookup_best30_and_deleted_not_in_new20(self):
+        with _temp_data_root("datautils_intl_new_") as base:
+            jp_songs, intl_songs = self._setup_fixture(base)
+
+            records = [
+                {"title": "Song A", "difficulty": "MASTER", "score": 1009000},
+                {"title": "Deleted Song", "difficulty": "MASTER", "score": 1009500},
+                {"title": "Old Song", "difficulty": "MASTER", "score": 990000},
+                {"title": "Legacy Flat", "difficulty": "MASTER", "score": 980000},
+            ]
+            result = page_utils.records_to_best_new(records, region="INT")
+            self.assertEqual([r["title"] for r in result["new"]], ["Song A"])
+            best_titles = [r["title"] for r in result["best"]]
+            # 已刪曲仍以最後定數 13.3 算 rating，且排進 Best 30（最高分先）
+            self.assertEqual(best_titles[0], "Deleted Song")
+            self.assertIn("Old Song", best_titles)
+            self.assertIn("Legacy Flat", best_titles)
+            self.assertNotIn("Deleted Song", [r["title"] for r in result["new"]])
+            self.assertEqual(result["_missing_levels"], 0)
+
+            indexes = page_utils.build_song_indexes([], jp_songs, intl_songs)
+            _, deleted_levels = page_utils.lookup_song_fields(
+                "102", "Deleted Song", 3, indexes, cn_by_title=True)
+            self.assertAlmostEqual(deleted_levels["INT"], 13.3)
+            self.assertAlmostEqual(deleted_levels["JP"], 13.3)
+            _, legacy_levels = page_utils.lookup_song_fields(
+                "104", "Legacy Flat", 3, indexes, cn_by_title=True)
+            self.assertAlmostEqual(legacy_levels["INT"], 13.7)
+            # 同名不同大小寫各自命中，不互蓋
+            _, flower_upper = page_utils.lookup_song_fields(
+                None, "FLOWER", 3, indexes, cn_by_title=True)
+            _, flower_lower = page_utils.lookup_song_fields(
+                None, "Flower", 3, indexes, cn_by_title=True)
+            self.assertAlmostEqual(flower_upper["INT"], 13.5)
+            self.assertAlmostEqual(flower_lower["INT"], 12.5)
+
+            # Metadata 讀取（music_meta）也支援新制國際服與舊式扁平檔
+            with mock.patch.object(music_meta, "DATA_ROOT", base):
+                deleted_default = music_meta.lookup_song_manual_defaults(
+                    "Deleted Song", 3, region="INT")
+                self.assertAlmostEqual(deleted_default["level"], 13.3)
+                legacy_default = music_meta.lookup_song_manual_defaults(
+                    "Legacy Flat", 3, region="INT")
+                self.assertAlmostEqual(legacy_default["level"], 13.7)
+                self.assertAlmostEqual(
+                    music_meta.lookup_song_manual_defaults("FLOWER", 3, region="INT")["level"],
+                    13.5)
+                self.assertAlmostEqual(
+                    music_meta.lookup_song_manual_defaults("Flower", 3, region="INT")["level"],
+                    12.5)
+                self.assertIn("FLOWER", music_meta.list_song_titles())
+                self.assertIn("Flower", music_meta.list_song_titles())
+
+
+class MirrorStatusManifestTest(unittest.TestCase):
+    """狀態檢查以 OSS manifest.json（更新時間、版本、曲目數）為準，不再讀舊 meta。"""
+
+    MIRROR = "https://chuni-data-mirror.oss-cn-hongkong.aliyuncs.com/chunithm/"
+
+    @staticmethod
+    def _router(routes, requested):
+        def fake_urlopen(req, timeout=None):
+            url = getattr(req, "full_url", req)
+            requested.append(url)
+            if url not in routes:
+                raise AssertionError(f"未預期的 URL 請求: {url}")
+            value = routes[url]
+            if isinstance(value, BaseException):
+                raise value
+            if isinstance(value, _FakeResponse):
+                return value
+            return _FakeResponse(value, status=200)
+
+        return fake_urlopen
+
+    def test_fetch_manifest_status_and_display(self):
+        with _workspace_temp_dir("datautils_status_") as base:
+            music = os.path.join(base, "music_datasets")
+            os.makedirs(music, exist_ok=True)
+            jp_path = os.path.join(music, "jp_songs_info.json")
+            intl_path = os.path.join(music, "intl_songs_info.json")
+            status_dir = os.path.join(music, "status")
+            with open(jp_path, "w", encoding="utf-8") as f:
+                json.dump([
+                    {"meta": {"id": "a", "idx": "1", "title": "A", "deleted": False},
+                     "data": {"MAS": {"const": 13.0}}},
+                    {"meta": {"id": "b", "idx": "2", "title": "B", "deleted": True},
+                     "data": {"MAS": {"const": 12.0}}},
+                ], f, ensure_ascii=False)
+            with open(intl_path, "w", encoding="utf-8") as f:
+                json.dump([
+                    {"meta": {"id": "a", "idx": "1", "title": "A", "deleted": False},
+                     "data": {"MAS": {"const": 13.0}}},
+                ], f, ensure_ascii=False)
+            manifest = {
+                "updated_at": "2026-12-15T15:29:30Z",
+                "jp_version": "XVERSE PLUS",
+                "int_version": "XVERSE",
+                "same_version": False,
+                "jp_songs_count": 2,
+                "intl_songs_count": 1,
+                "jp_deleted_count": 1,
+                "intl_deleted_count": 0,
+            }
+            requested = []
+            routes = {self.MIRROR + "manifest.json": manifest}
+
+            patch_prefix = {
+                "status_local_path": os.path.join(status_dir, "local.json"),
+                "status_sources_path": os.path.join(status_dir, "sources.json"),
+                "status_versions_path": os.path.join(status_dir, "versions.json"),
+                "music_status_dir": status_dir,
+                "jp_music_info_path": jp_path,
+                "intl_music_info_path": intl_path,
+                "music_info_path": os.path.join(music, "all_music_infos.json"),
+                "fish_music_info_path": os.path.join(music, "fish_music_data.json"),
+                "LIBRARY_ROWS": (
+                    ("国际服", "国际服定数", intl_path, "国际服曲库", "intl"),
+                    ("日服", "日服定数与版本参照", jp_path, "日服曲库", "jp"),
+                ),
+            }
+            with mock.patch.multiple(data_utils, **patch_prefix), mock.patch.object(
+                data_utils, "music_data_gaps", return_value=([], [])
+            ), mock.patch.object(
+                sheet_constant_sync, "read_sheet_sync_meta", return_value={}
+            ), mock.patch("urllib.request.urlopen", self._router(routes, requested)):
+                state = data_utils.fetch_mirror_status()
+                self.assertEqual(requested, [self.MIRROR + "manifest.json"])
+                self.assertIsNotNone(state)
+                self.assertEqual(state["updated_at"], manifest["updated_at"])
+                self.assertEqual(state["jp_version"], "XVERSE PLUS")
+                self.assertEqual(state["jp_songs_count"], 2)
+                self.assertEqual(state["intl_songs_count"], 1)
+                self.assertFalse(any(url.endswith(".meta.json") for url in requested))
+
+                status = data_utils.music_library_status()
+
+            table = status["table"]
+            rows = status["rows"]
+            text = table + "\n" + "\n".join(" | ".join(r) for r in rows)
+            self.assertNotIn("定数表", text)
+            self.assertNotIn("(定数表)", text)
+            self.assertIn("香港 OSS 鏡像", text)
+            self.assertIn("chuni-data-mirror.oss-cn-hongkong.aliyuncs.com", text)
+            self.assertIn("XVERSE PLUS", text)
+            self.assertIn("XVERSE", text)
+            self.assertIn("2 首", text)
+            self.assertIn("1 首", text)
+            expected_time = data_utils._fmt_manifest_time(manifest["updated_at"])
+            self.assertIn(expected_time, text)
+            self.assertEqual(rows[0][0], "国际服")
+            self.assertEqual(rows[0][2], "1")
+            self.assertEqual(rows[1][0], "日服")
+            self.assertEqual(rows[1][2], "2")
+            self.assertIsInstance(status["table"], str)
 
 
 class DataUtilsBoundaryTest(unittest.TestCase):

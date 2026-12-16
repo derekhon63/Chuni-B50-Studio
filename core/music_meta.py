@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 
 from core.paths import DATA_ROOT, load_config
+from core.sheet_constant_sync import iter_song_consts, song_entry_artist, song_entry_title
 from core.variables import (
     LEVEL_LABELS,
     cn_song_meta_path,
@@ -112,11 +113,11 @@ def _load_song_catalog() -> dict:
     for song in _load_optional_json(intl_path) or []:
         if not isinstance(song, dict):
             continue
-        title = str(song.get("title") or "").strip()
+        title = song_entry_title(song)
         if not title:
             continue
-        entry = ensure_entry(title, str(song.get("artist") or "").strip())
-        for label, val in (song.get("difficulty") or {}).items():
+        entry = ensure_entry(title, song_entry_artist(song))
+        for label, val in iter_song_consts(song):
             idx = LEVEL_LABELS.get(str(label).upper())
             if idx is not None:
                 set_level(entry, idx, "INT", val)
@@ -124,17 +125,14 @@ def _load_song_catalog() -> dict:
     for song in _load_optional_json(jp_path) or []:
         if not isinstance(song, dict):
             continue
-        meta = song.get("meta")
-        if not isinstance(meta, dict):
-            continue
-        title = str(meta.get("title") or "").strip()
+        title = song_entry_title(song)
         if not title:
             continue
-        entry = ensure_entry(title, str(meta.get("artist") or "").strip())
-        for label, info in (song.get("data") or {}).items():
+        entry = ensure_entry(title, song_entry_artist(song))
+        for label, val in iter_song_consts(song):
             idx = LEVEL_LABELS.get(str(label).upper())
-            if idx is not None and isinstance(info, dict):
-                set_level(entry, idx, "JP", info.get("const"))
+            if idx is not None:
+                set_level(entry, idx, "JP", val)
 
     lower_map = {t.casefold(): t for t in by_title}
     titles = sorted(by_title.keys(), key=lambda s: s.casefold())

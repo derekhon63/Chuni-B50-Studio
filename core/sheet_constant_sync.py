@@ -30,6 +30,7 @@ MIRROR_URL_ENV = "CHUGEN_MIRROR_URL"
 DEFAULT_MIRROR_URL = "https://chuni-data-mirror.oss-cn-hongkong.aliyuncs.com/chunithm/"
 MIRROR_MANIFEST_NAME = "manifest.json"
 MIRROR_JP_SONGS_NAME = "jp_songs_info.json"
+MIRROR_INTL_SONGS_NAME = "intl_songs_info.json"
 MIRROR_SHEET_CONSTANTS_NAME = "sheet_constants.json"
 
 SHEET_META_PATH = os.path.join("music_datasets", "sheet_sync_meta.json")
@@ -82,7 +83,372 @@ DIFF_ABBR = {
     "EXP": "EXPERT",
     "MAS": "MASTER",
     "ULT": "ULTIMA",
+    "WE": "WORLD'S END",
 }
+
+# 曲庫落盤標準（meta + data）使用的難度縮寫鍵；WORLD'S END 以 WE 表示。
+_SONG_LABEL_BY_ABBR = {
+    "BAS": "BASIC",
+    "ADV": "ADVANCED",
+    "EXP": "EXPERT",
+    "MAS": "MASTER",
+    "ULT": "ULTIMA",
+    "WE": "WORLD'S END",
+}
+_SONG_ABBR_BY_LABEL = {
+    "BASIC": "BAS",
+    "ADVANCED": "ADV",
+    "EXPERT": "EXP",
+    "MASTER": "MAS",
+    "ULTIMA": "ULT",
+    "WORLD'S END": "WE",
+    "WE": "WE",
+}
+_SONG_LEGACY_TOP_FIELDS = {
+    "id", "idx", "title", "artist", "genre", "release", "bpm", "img",
+    "version", "deleted", "difficulty", "data", "meta",
+}
+
+
+def to_song_diff_abbr(key):
+    """把難度鍵（縮寫或全名，不分大小寫）正規化成曲庫標準縮寫；認不出回空字串。"""
+    text = str(key or "").strip().upper()
+    if not text:
+        return ""
+    if text in _SONG_LABEL_BY_ABBR:
+        return text
+    return _SONG_ABBR_BY_LABEL.get(text, "")
+
+
+def to_song_diff_label(key):
+    """把難度鍵（縮寫或全名）正規化成完整標籤（BASIC／MASTER／WORLD'S END）。"""
+    text = str(key or "").strip().upper()
+    if not text:
+        return ""
+    if text in _SONG_LABEL_BY_ABBR:
+        return _SONG_LABEL_BY_ABBR[text]
+    return text
+
+
+def _song_meta_view(song):
+    """讀曲目 meta；舊式扁平國際服 {title, difficulty} 沒有 meta，從頂層欄位組出。"""
+    if not isinstance(song, dict):
+        return {}
+    meta = song.get("meta")
+    if isinstance(meta, dict) and meta:
+        return meta
+    return {k: song[k] for k in (
+        "id", "idx", "title", "artist", "genre", "release", "bpm", "img",
+        "version", "deleted",
+    ) if k in song}
+
+
+def song_entry_title(song):
+    return str(_song_meta_view(song).get("title") or "").strip()
+
+
+def song_entry_artist(song):
+    return str(_song_meta_view(song).get("artist") or "").strip()
+
+
+def song_entry_version(song):
+    return str(_song_meta_view(song).get("version") or "").strip()
+
+
+def song_entry_idx(song):
+    """普通曲回官方 SONGID；WE 為 None。"""
+    idx = _song_meta_view(song).get("idx")
+    if idx is None or str(idx).strip() == "":
+        return None
+    return str(idx).strip()
+
+
+def song_entry_id(song):
+    sid = _song_meta_view(song).get("id")
+    if sid is None or str(sid).strip() == "":
+        return None
+    return str(sid).strip()
+
+
+def song_entry_deleted(song):
+    return bool(_song_meta_view(song).get("deleted", False))
+
+
+def song_entry_is_we(song):
+    """是否 WORLD'S END 曲目（無官方 SONGID、帶 WE 譜面或標題 genre 為 WORLD'S END）。"""
+    meta = _song_meta_view(song)
+    if meta.get("we") is True or str(meta.get("genre") or "").strip().upper() == "WORLD'S END":
+        return True
+    data = song.get("data") if isinstance(song, dict) else None
+    if isinstance(data, dict) and any(to_song_diff_abbr(k) == "WE" for k in data):
+        return True
+    difficulty = song.get("difficulty") if isinstance(song, dict) else None
+    if isinstance(difficulty, dict) and any(to_song_diff_abbr(k) == "WE" for k in difficulty):
+        return True
+    return False
+
+
+def _normalize_const(value):
+    """把 const 值轉成 float；無法解析回 None。保留 0.0，不把刪曲改成 0.0 是資料責任。"""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalize_diff_entry(value):
+    if isinstance(value, dict):
+        entry = dict(value)
+        for field in ("const", "level"):
+            if field in entry:
+                num = _normalize_const(entry[field])
+                if num is not None:
+                    entry[field] = num
+        return entry
+    const = _normalize_const(value)
+    if const is None:
+        return None
+    return {"level": 0.0, "const": const, "maxcombo": 0, "is_const_unknown": 0}
+
+
+def normalize_song_entry(song):
+    """把一筆曲目正規化成標準 `meta + data`（縮寫難度鍵）結構。
+
+    相容三種既有落盤形態：
+    - 新制 `{meta, data: {BAS/ADV/...}}`
+    - 舊日服 `{meta, data: {BASIC/ADVANCED/...}}`
+    - 舊國際服 `{id, title, difficulty: {BASIC: "4.0", ...}}`
+    """
+    if not isinstance(song, dict):
+        return None
+    meta_in = song.get("meta")
+    if isinstance(meta_in, dict) and meta_in:
+        meta = dict(meta_in)
+    else:
+        meta = {k: song[k] for k in (
+            "id", "idx", "title", "artist", "genre", "release", "bpm", "img",
+            "version", "deleted",
+        ) if k in song}
+        # 舊式扁平國際服的 id 就是官方 SONGID，等價於新制的 meta.idx。
+        if not meta.get("idx") and meta.get("id") not in (None, ""):
+            meta["idx"] = str(meta["id"])
+    if "idx" not in meta:
+        meta["idx"] = None
+    meta["deleted"] = bool(meta.get("deleted", False))
+
+    result = {k: v for k, v in song.items() if k not in _SONG_LEGACY_TOP_FIELDS}
+    result["meta"] = meta
+
+    data = {}
+    raw_data = song.get("data")
+    if isinstance(raw_data, dict):
+        for key, value in raw_data.items():
+            abbr = to_song_diff_abbr(key)
+            if not abbr:
+                continue
+            entry = _normalize_diff_entry(value)
+            if entry is not None:
+                data[abbr] = entry
+    raw_difficulty = song.get("difficulty")
+    if isinstance(raw_difficulty, dict):
+        # 標準 meta + data 優先，只在缺該難度時才用舊式 difficulty 補。
+        for key, value in raw_difficulty.items():
+            abbr = to_song_diff_abbr(key)
+            if not abbr or abbr in data:
+                continue
+            entry = _normalize_diff_entry(value)
+            if entry is not None:
+                data[abbr] = entry
+    result["data"] = data
+    return result
+
+
+def normalize_song_library(songs):
+    result = []
+    for song in songs or []:
+        entry = normalize_song_entry(song)
+        if entry is not None:
+            result.append(entry)
+    return result
+
+
+def _song_entry_key(song):
+    """合併對齊鍵：meta.idx 優先，次 meta.id，無 ID 才用區分大小寫的精確曲名＋是否 WE。"""
+    meta = _song_meta_view(song)
+    idx = meta.get("idx")
+    if idx is not None and str(idx).strip() != "":
+        return ("idx", str(idx).strip())
+    sid = meta.get("id")
+    if sid is not None and str(sid).strip() != "":
+        return ("id", str(sid).strip())
+    return ("title", str(meta.get("title") or ""), song_entry_is_we(song))
+
+
+def _merge_song_entry(local, upstream):
+    merged = dict(local)
+    merged.update({k: v for k, v in upstream.items() if k not in ("meta", "data")})
+    meta = dict(local.get("meta") or {})
+    meta.update(upstream.get("meta") or {})
+    # 上游明確標 deleted 的沿用；上游現役曲目（true 不存在／false）一律平成 false。
+    meta["deleted"] = bool((upstream.get("meta") or {}).get("deleted", False))
+    merged["meta"] = meta
+    # 上游資料是權威版本：整份 data 換成上游（含刪曲保留的最後定數）。
+    merged["data"] = dict(upstream.get("data") or {})
+    return merged
+
+
+def merge_song_library(existing_songs, upstream_songs):
+    """本機既有曲庫與上游同源曲庫增量合併（輸出標準 meta + data 縮寫鍵格式）。
+
+    - 上游存在的曲目更新並標 `meta.deleted = false`（上游本身標 true 的已刪曲保留 true）。
+    - 本機既有但上游消失的曲目整筆保留原定數，並標 `meta.deleted = true`。
+    - 對齊用 `meta.idx`／`meta.id`，沒有 ID 才退回精確曲名（區分大小寫）＋是否 WE，
+      避免 `FLOWER`／`Flower` 與多首 `RANDOM【分】` 互相覆蓋。
+    """
+    existing_norm = normalize_song_library(existing_songs)
+    upstream_norm = normalize_song_library(upstream_songs)
+
+    by_idx, by_id, by_title = {}, {}, {}
+    for pos, entry in enumerate(existing_norm):
+        meta = _song_meta_view(entry)
+        idx = meta.get("idx")
+        if idx is not None and str(idx).strip() != "":
+            by_idx.setdefault(str(idx).strip(), []).append(pos)
+        sid = meta.get("id")
+        if sid is not None and str(sid).strip() != "":
+            by_id.setdefault(str(sid).strip(), []).append(pos)
+        title_key = (str(meta.get("title") or ""), song_entry_is_we(entry))
+        by_title.setdefault(title_key, []).append(pos)
+
+    used = set()
+
+    def _take(bucket, key):
+        for pos in bucket.get(key, ()):
+            if pos not in used:
+                used.add(pos)
+                return existing_norm[pos]
+        return None
+
+    def _has_any_id(entry):
+        meta = _song_meta_view(entry)
+        return bool(
+            (meta.get("idx") is not None and str(meta.get("idx")).strip() != "")
+            or (meta.get("id") is not None and str(meta.get("id")).strip() != "")
+        )
+
+    def _take_title_bucket(title_key, upstream):
+        for pos in by_title.get(title_key, ()):
+            if pos in used:
+                continue
+            local = existing_norm[pos]
+            # 兩邊都有 ID 卻對不上時，同名只是巧合（例如不同曲的 FLOWER／Flower 系列），
+            # 只有至少一邊沒有 ID 才退回精確曲名＋是否 WE 對齊。
+            if _has_any_id(local) and _has_any_id(upstream):
+                continue
+            used.add(pos)
+            return local
+        return None
+
+    merged = []
+    for upstream in upstream_norm:
+        meta = _song_meta_view(upstream)
+        idx = meta.get("idx")
+        sid = meta.get("id")
+        title_key = (str(meta.get("title") or ""), song_entry_is_we(upstream))
+        local = None
+        if idx is not None and str(idx).strip() != "":
+            local = _take(by_idx, str(idx).strip())
+        if local is None and sid is not None and str(sid).strip() != "":
+            local = _take(by_id, str(sid).strip())
+        if local is None:
+            local = _take_title_bucket(title_key, upstream)
+        if local is not None:
+            merged.append(_merge_song_entry(local, upstream))
+        else:
+            merged.append(upstream)
+    for pos, local in enumerate(existing_norm):
+        if pos in used:
+            continue
+        kept = dict(local)
+        meta = dict(local.get("meta") or {})
+        meta["deleted"] = True
+        kept["meta"] = meta
+        merged.append(kept)
+    return normalize_song_library(merged)
+
+
+def song_const_for_diff(song, diff):
+    """讀取曲目某難度的定數：優先標準 meta + data，向下相容舊式 title/difficulty。
+
+    `diff` 可傳完整難度名（MASTER）、縮寫（MAS）或 0–4 難度索引。
+    """
+    if not isinstance(song, dict):
+        return None
+    if isinstance(diff, int) or (isinstance(diff, str) and diff.strip().isdigit()):
+        idx = int(diff)
+        label = {0: "BASIC", 1: "ADVANCED", 2: "EXPERT", 3: "MASTER", 4: "ULTIMA",
+                 5: "WORLD'S END"}.get(idx)
+        if not label:
+            return None
+    else:
+        label = to_song_diff_label(diff)
+    if not label:
+        return None
+    abbr = _SONG_ABBR_BY_LABEL.get(label)
+    data = song.get("data")
+    if isinstance(data, dict):
+        keys = [k for k in (abbr, label) if k]
+        # data 可能是舊制全名鍵或新制縮寫鍵；大小寫都試。
+        lowered = {str(k).strip().upper(): k for k in data}
+        for cand in keys:
+            actual = lowered.get(cand.upper())
+            if actual is not None:
+                value = data[actual]
+                if isinstance(value, dict):
+                    return _normalize_const(value.get("const"))
+                return _normalize_const(value)
+    difficulty = song.get("difficulty")
+    if isinstance(difficulty, dict):
+        lowered = {str(k).strip().upper(): k for k in difficulty}
+        for cand in (label, abbr):
+            if not cand:
+                continue
+            actual = lowered.get(cand.upper())
+            if actual is not None:
+                value = difficulty[actual]
+                if isinstance(value, dict):
+                    return _normalize_const(value.get("const"))
+                return _normalize_const(value)
+    return None
+
+
+def iter_song_consts(song):
+    """逐個難度回傳 (完整難度名, 定數)：優先標準 meta + data，缺才讀舊式 difficulty。"""
+    if not isinstance(song, dict):
+        return
+    seen = set()
+    data = song.get("data")
+    if isinstance(data, dict):
+        for key, value in data.items():
+            label = to_song_diff_label(key)
+            if not label:
+                continue
+            val = _normalize_const(value.get("const")) if isinstance(value, dict) else _normalize_const(value)
+            if val is None:
+                continue
+            seen.add(label)
+            yield label, val
+    difficulty = song.get("difficulty")
+    if isinstance(difficulty, dict):
+        for key, value in difficulty.items():
+            label = to_song_diff_label(key)
+            if not label or label in seen:
+                continue
+            val = _normalize_const(value.get("const")) if isinstance(value, dict) else _normalize_const(value)
+            if val is None:
+                continue
+            seen.add(label)
+            yield label, val
 
 _VERSION_ALIAS = {
     "XVRSX": "XVERSEX",
@@ -512,15 +878,15 @@ def fetch_kichi_changes(url=KICHI_CHANGES_URL, timeout=25):
 
 
 def _convert_chunirec_songs(songs, existing_jp_songs=None):
-    """把 ChuniSupport 格式曲库转成 chu-gen-v2 本地 jp_songs_info 结构。"""
+    """把 ChuniSupport 曲库转成 chu-gen-v2 本地标准 meta + data（缩写难度键）结构。"""
     version_by_id = {}
     version_by_title = {}
     aliases_by_id = {}
     aliases_by_title = {}
     for s in existing_jp_songs or []:
-        meta = s.get("meta") or {}
-        sid = str(meta.get("id") or "")
-        title = meta.get("title") or ""
+        meta = _song_meta_view(s)
+        sid = str(meta.get("id") or meta.get("idx") or "")
+        title = str(meta.get("title") or "")
         ver = meta.get("version")
         aliases = s.get("aliases")
         if ver:
@@ -536,24 +902,19 @@ def _convert_chunirec_songs(songs, existing_jp_songs=None):
 
     result = []
     for song in songs:
-        meta = dict(song.get("meta") or {})
-        sid = str(meta.get("id") or "")
-        title = meta.get("title") or ""
+        entry = normalize_song_entry(song)
+        if entry is None:
+            continue
+        meta = entry["meta"]
+        sid = str(meta.get("id") or meta.get("idx") or "")
+        title = str(meta.get("title") or "")
         if not meta.get("version"):
             preserved_ver = version_by_id.get(sid) or version_by_title.get(title)
             if preserved_ver:
                 meta["version"] = preserved_ver
-
-        raw_data = song.get("data") or {}
-        converted_data = {
-            DIFF_ABBR.get(k, k): v for k, v in raw_data.items()
-        }
         aliases = song.get("aliases") or aliases_by_id.get(sid) or aliases_by_title.get(title) or []
-        result.append({
-            "meta": meta,
-            "data": converted_data,
-            "aliases": aliases,
-        })
+        entry["aliases"] = aliases
+        result.append(entry)
     return result
 
 
@@ -573,7 +934,7 @@ def fetch_chunirec_jp_db(existing_jp_songs=None, timeout=25):
 
 
 def fetch_mirror_manifest(base_url=None, timeout=15):
-    """读取镜像 manifest.json，转成与 detect_official_versions 兼容的版本信息。"""
+    """读取 OSS manifest.json，回传版本、更新时间与曲目数（替代旧 Worker meta）。"""
     base = _normalize_mirror_base(base_url) if base_url is not None else _mirror_base_url()
     if not base:
         raise ValueError("未设置镜像根地址")
@@ -592,17 +953,30 @@ def fetch_mirror_manifest(base_url=None, timeout=15):
         same_version = same_raw
     else:
         same_version = _norm_ver(jp_version) == _norm_ver(int_version)
+    def _count(key):
+        try:
+            value = raw.get(key)
+            return int(value) if value is not None and str(value).strip() != "" else None
+        except (TypeError, ValueError):
+            return None
+
+    updated_at = str(raw.get("updated_at") or raw.get("updated") or "").strip() or None
     return {
         "jp_version": jp_version,
         "int_version": int_version,
         "int_launch_date": raw.get("int_launch_date"),
         "same_version": same_version,
+        "updated_at": updated_at,
+        "jp_songs_count": _count("jp_songs_count"),
+        "intl_songs_count": _count("intl_songs_count"),
+        "jp_deleted_count": _count("jp_deleted_count"),
+        "intl_deleted_count": _count("intl_deleted_count"),
         "errors": [],
     }
 
 
 def fetch_mirror_jp_songs(base_url=None, existing_jp_songs=None, timeout=25):
-    """从镜像 jp_songs_info.json 拉取日服曲库并转换成既有的本地结构。"""
+    """从镜像 jp_songs_info.json 拉取日服曲库（标准 meta + data，缩写难度键）。"""
     base = _normalize_mirror_base(base_url) if base_url is not None else _mirror_base_url()
     if not base:
         raise ValueError("未设置镜像根地址")
@@ -619,7 +993,28 @@ def fetch_mirror_jp_songs(base_url=None, existing_jp_songs=None, timeout=25):
         or not isinstance(raw[0].get("meta"), dict)
     ):
         raise ValueError("镜像日服曲库返回为空或格式异常")
-    return _convert_chunirec_songs(raw, existing_jp_songs)
+    return normalize_song_library(raw)
+
+
+def fetch_mirror_intl_songs(base_url=None, timeout=25):
+    """从镜像 intl_songs_info.json 拉取国际服曲库（标准 meta + data，缩写难度键）。"""
+    base = _normalize_mirror_base(base_url) if base_url is not None else _mirror_base_url()
+    if not base:
+        raise ValueError("未设置镜像根地址")
+    text = _http_get_text(
+        base + MIRROR_INTL_SONGS_NAME, timeout=timeout, encoding="utf-8-sig"
+    )
+    raw = json.loads(text)
+    if isinstance(raw, dict):
+        raw = raw.get("songs", [])
+    if (
+        not isinstance(raw, list)
+        or not raw
+        or not isinstance(raw[0], dict)
+        or not isinstance(raw[0].get("meta"), dict)
+    ):
+        raise ValueError("镜像国际服曲库返回为空或格式异常")
+    return normalize_song_library(raw)
 
 
 def _normalize_mirror_const_map(raw_map):
@@ -897,36 +1292,65 @@ def parse_const_history(
 
 
 def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
-    """检测官网版本、拉取 chunirec 日服曲库，并用定数表更新与补充新曲。"""
+    """同步日服／国际服曲库与定数表。
+
+    镜像可用时直接同源下载 manifest.json、jp_songs_info.json、intl_songs_info.json、
+    sheet_constants.json，并把两份曲库与本机现有文件做增量合并（落盘为 meta + data 缩写键）。
+    只有镜像读取失败才回退原站流程；回退分支保留「由日服曲库套用国际服定数」。
+    """
     intl_path = os.path.join(base_dir, INTL_MUSIC_PATH)
     jp_path = os.path.join(base_dir, JP_MUSIC_PATH)
     override_path = os.path.join(base_dir, LEVEL_OVERRIDE_PATH)
     meta_path = os.path.join(base_dir, SHEET_META_PATH)
 
-    existing_jp = []
-    if os.path.exists(jp_path):
+    def _load_song_list(path):
+        if not os.path.exists(path):
+            return []
         try:
-            with open(jp_path, encoding="utf-8") as f:
-                loaded_jp = json.load(f)
-                if isinstance(loaded_jp, list):
-                    existing_jp = loaded_jp
+            with open(path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            return loaded if isinstance(loaded, list) else []
         except Exception:
-            existing_jp = []
+            return []
+
+    existing_jp = _load_song_list(jp_path)
+    existing_intl = _load_song_list(intl_path)
 
     errors = []
     mirror_url = _mirror_base_url()
     mirror_used = False
     mirror_fallback_reason = ""
+    manifest = {}
+    parsed = None
+    const_source = ""
+    jp_songs = []
+    intl_songs = []
+    jp_charts_updated = 0
+    jp_new_songs_added = 0
+    intl_charts_updated = 0
+    intl_new_songs_added = 0
 
     if mirror_url:
         try:
             ver = fetch_mirror_manifest(base_url=mirror_url)
+            manifest = dict(ver)
             if refresh_jp_from_chunirec:
-                jp_songs = fetch_mirror_jp_songs(
-                    base_url=mirror_url, existing_jp_songs=existing_jp
+                upstream_jp = fetch_mirror_jp_songs(base_url=mirror_url)
+                existing_jp_norm = normalize_song_library(existing_jp)
+                existing_jp_keys = {_song_entry_key(s) for s in existing_jp_norm}
+                jp_new_songs_added = sum(
+                    1 for s in upstream_jp if _song_entry_key(s) not in existing_jp_keys
                 )
+                jp_songs = merge_song_library(existing_jp_norm, upstream_jp)
             else:
-                jp_songs = existing_jp
+                jp_songs = normalize_song_library(existing_jp)
+            upstream_intl = fetch_mirror_intl_songs(base_url=mirror_url)
+            existing_intl_norm = normalize_song_library(existing_intl)
+            existing_intl_keys = {_song_entry_key(s) for s in existing_intl_norm}
+            intl_new_songs_added = sum(
+                1 for s in upstream_intl if _song_entry_key(s) not in existing_intl_keys
+            )
+            intl_songs = merge_song_library(existing_intl_norm, upstream_intl)
             parsed = fetch_mirror_sheet_constants(base_url=mirror_url)
             const_source = "mirror"
             mirror_used = True
@@ -937,17 +1361,19 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
     if not mirror_used:
         ver = detect_official_versions()
         errors = list(ver["errors"]) + errors
+        manifest = {}
 
         jp_source = "local_cache"
+        existing_jp_norm = normalize_song_library(existing_jp)
         if refresh_jp_from_chunirec:
             try:
-                jp_songs = fetch_chunirec_jp_db(existing_jp_songs=existing_jp)
+                jp_songs = fetch_chunirec_jp_db(existing_jp_songs=existing_jp_norm)
                 jp_source = "chunisupport"
             except Exception as exc:
                 errors.append(f"ChuniSupport 日服曲库拉取失败，改用本地缓存: {exc}")
-                jp_songs = existing_jp
+                jp_songs = existing_jp_norm
         else:
-            jp_songs = existing_jp
+            jp_songs = existing_jp_norm
 
         try:
             parsed = fetch_kichi_changes()
@@ -979,169 +1405,202 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
     int_consts = curr_map if int_slot == "curr" else prev_map
     version_releases = parsed.get("version_releases") or []
 
-    # 1. 更新并补充日服曲库（先收集真实 chunirec 曲名并清理此前别名未对齐导致的重复 sheet_ 项）
-    jp_charts_updated = 0
-    jp_new_songs_added = 0
-    jp_norm_idx = _build_norm_index(jp_consts, alias_lookup=alias_lookup)
-    jp_existing_titles = set()
-    jp_existing_norm = set()
-    jp_existing_compact = set()
+    # 原站回退分支：仍用日服曲库元数据 + 定数表补国际服定数；镜像成功时直接用上游合并结果。
+    if not mirror_used:
+        # 1. 更新并补充日服曲库（先收集真实 chunirec 曲名并清理此前别名未对齐导致的重复 sheet_ 项）
+        jp_norm_idx = _build_norm_index(jp_consts, alias_lookup=alias_lookup)
+        jp_existing_titles = set()
+        jp_existing_norm = set()
+        jp_existing_compact = set()
 
-    real_jp_titles, real_jp_norm, real_jp_compact = set(), set(), set()
-    for song in jp_songs:
-        meta = song.get("meta") or {}
-        t = meta.get("title")
-        sid = str(meta.get("id") or "")
-        if t and not sid.startswith("sheet_"):
-            _register_title_keys(t, real_jp_titles, real_jp_norm, real_jp_compact)
+        jp_songs = normalize_song_library(jp_songs)
+        real_jp_titles, real_jp_norm, real_jp_compact = set(), set(), set()
+        for song in jp_songs:
+            meta = song.get("meta") or {}
+            t = meta.get("title")
+            sid = str(meta.get("id") or meta.get("idx") or "")
+            if t and not sid.startswith("sheet_"):
+                _register_title_keys(t, real_jp_titles, real_jp_norm, real_jp_compact)
 
-    dedup_jp = []
-    for song in jp_songs:
-        meta = song.get("meta") or {}
-        t = meta.get("title")
-        sid = str(meta.get("id") or "")
-        if sid.startswith("sheet_") and _title_in_set(t, real_jp_titles, real_jp_norm, real_jp_compact, alias_lookup):
-            continue
-        dedup_jp.append(song)
-    jp_songs = dedup_jp
+        dedup_jp = []
+        for song in jp_songs:
+            meta = song.get("meta") or {}
+            t = meta.get("title")
+            sid = str(meta.get("id") or meta.get("idx") or "")
+            if sid.startswith("sheet_") and _title_in_set(t, real_jp_titles, real_jp_norm, real_jp_compact, alias_lookup):
+                continue
+            dedup_jp.append(song)
+        jp_songs = dedup_jp
 
-    for song in jp_songs:
-        meta = song.setdefault("meta", {})
-        if not meta.get("version") and version_releases:
-            inferred_ver = _infer_version_from_release(meta.get("release"), version_releases)
-            if inferred_ver:
-                meta["version"] = inferred_ver
-        title = meta.get("title")
-        _register_title_keys(title, jp_existing_titles, jp_existing_norm, jp_existing_compact)
-        matched = _lookup_song_consts(title, jp_consts, jp_norm_idx, alias_lookup=alias_lookup)
-        if not matched:
-            continue
-        data = song.setdefault("data", {})
-        for diff, val in matched.items():
-            if diff in data and isinstance(data[diff], dict):
-                old_val = data[diff].get("const")
+        for song in jp_songs:
+            meta = song.setdefault("meta", {})
+            if not meta.get("version") and version_releases:
+                inferred_ver = _infer_version_from_release(meta.get("release"), version_releases)
+                if inferred_ver:
+                    meta["version"] = inferred_ver
+            title = meta.get("title")
+            _register_title_keys(title, jp_existing_titles, jp_existing_norm, jp_existing_compact)
+            matched = _lookup_song_consts(title, jp_consts, jp_norm_idx, alias_lookup=alias_lookup)
+            if not matched:
+                continue
+            data = song.setdefault("data", {})
+            for diff, val in matched.items():
+                abbr = to_song_diff_abbr(diff)
+                if not abbr:
+                    continue
+                if abbr in data and isinstance(data[abbr], dict):
+                    old_val = data[abbr].get("const")
+                    try:
+                        same = old_val is not None and abs(float(old_val) - val) < 1e-6
+                    except (TypeError, ValueError):
+                        same = False
+                    if not same:
+                        data[abbr]["const"] = val
+                        jp_charts_updated += 1
+                else:
+                    data[abbr] = {
+                        "level": val,
+                        "const": val,
+                        "maxcombo": 0,
+                        "is_const_unknown": 0,
+                    }
+                    jp_charts_updated += 1
+
+        for title, diffs in jp_consts.items():
+            if _title_in_set(title, jp_existing_titles, jp_existing_norm, jp_existing_compact, alias_lookup):
+                continue
+            data = {}
+            for diff, val in diffs.items():
+                abbr = to_song_diff_abbr(diff)
+                if abbr:
+                    data[abbr] = {
+                        "level": val,
+                        "const": val,
+                        "maxcombo": 0,
+                        "is_const_unknown": 0,
+                    }
+            jp_songs.append({
+                "meta": {
+                    "id": f"sheet_{abs(hash(title)) & 0xFFFFFFFF:08x}",
+                    "idx": None,
+                    "title": title,
+                    "genre": genre_map.get(title, ""),
+                    "artist": "",
+                    "release": "",
+                    "bpm": 0,
+                    "deleted": False,
+                },
+                "data": data,
+                "aliases": [],
+            })
+            _register_title_keys(title, jp_existing_titles, jp_existing_norm, jp_existing_compact)
+            jp_new_songs_added += 1
+        jp_songs = normalize_song_library(jp_songs)
+
+        # 2. 更新并补充国际服曲库（新曲元数据优先补自日服曲库）
+        jp_by_title = {}
+        jp_by_norm = {}
+        for song in jp_songs:
+            t = (song.get("meta") or {}).get("title")
+            if t:
+                jp_by_title.setdefault(t, song)
+                for k in (_norm_title(t), _compact_title(t)):
+                    if k:
+                        jp_by_norm.setdefault(k, song)
+
+        intl_songs = normalize_song_library(existing_intl)
+        real_intl_titles, real_intl_norm, real_intl_compact = set(), set(), set()
+        for song in intl_songs:
+            meta = song.get("meta") or {}
+            t = meta.get("title")
+            if t and (meta.get("id") or meta.get("idx")):
+                _register_title_keys(t, real_intl_titles, real_intl_norm, real_intl_compact)
+        intl_songs = [
+            s for s in intl_songs
+            if (s.get("meta") or {}).get("id") or (s.get("meta") or {}).get("idx")
+            or not _title_in_set((s.get("meta") or {}).get("title"), real_intl_titles,
+                                 real_intl_norm, real_intl_compact, alias_lookup)
+        ]
+
+        int_norm_idx = _build_norm_index(int_consts, alias_lookup=alias_lookup)
+        intl_existing_titles = set()
+        intl_existing_norm = set()
+        intl_existing_compact = set()
+
+        for song in intl_songs:
+            meta = song.setdefault("meta", {})
+            title = meta.get("title")
+            _register_title_keys(title, intl_existing_titles, intl_existing_norm, intl_existing_compact)
+            matched = _lookup_song_consts(title, int_consts, int_norm_idx, alias_lookup=alias_lookup)
+            if not matched:
+                continue
+            data = song.setdefault("data", {})
+            for diff, val in matched.items():
+                abbr = to_song_diff_abbr(diff)
+                if not abbr:
+                    continue
+                entry = data.get(abbr)
+                old_val = entry.get("const") if isinstance(entry, dict) else None
                 try:
                     same = old_val is not None and abs(float(old_val) - val) < 1e-6
                 except (TypeError, ValueError):
                     same = False
                 if not same:
-                    data[diff]["const"] = val
-                    jp_charts_updated += 1
-            else:
-                data[diff] = {
-                    "level": val,
-                    "const": val,
-                    "maxcombo": 0,
-                    "is_const_unknown": 0,
-                }
-                jp_charts_updated += 1
+                    if isinstance(entry, dict):
+                        entry["const"] = val
+                    else:
+                        data[abbr] = {
+                            "level": val,
+                            "const": val,
+                            "maxcombo": 0,
+                            "is_const_unknown": 0,
+                        }
+                    intl_charts_updated += 1
 
-    for title, diffs in jp_consts.items():
-        if _title_in_set(title, jp_existing_titles, jp_existing_norm, jp_existing_compact, alias_lookup):
-            continue
-        jp_songs.append({
-            "meta": {
-                "id": f"sheet_{abs(hash(title)) & 0xFFFFFFFF:08x}",
-                "title": title,
-                "genre": genre_map.get(title, ""),
-                "artist": "",
-                "release": "",
-                "bpm": 0,
-                "idx": "",
-            },
-            "data": {
-                diff: {
-                    "level": val,
-                    "const": val,
-                    "maxcombo": 0,
-                    "is_const_unknown": 0,
-                }
-                for diff, val in diffs.items()
-            },
-            "aliases": [],
-        })
-        _register_title_keys(title, jp_existing_titles, jp_existing_norm, jp_existing_compact)
-        jp_new_songs_added += 1
+        for title, diffs in int_consts.items():
+            if _title_in_set(title, intl_existing_titles, intl_existing_norm, intl_existing_compact, alias_lookup):
+                continue
+            jp_match = jp_by_title.get(title) or jp_by_norm.get(_norm_title(title)) or jp_by_norm.get(_compact_title(title))
+            if not jp_match:
+                for eq in (alias_lookup.get(title) or alias_lookup.get(_norm_title(title)) or []):
+                    jp_match = jp_by_title.get(eq) or jp_by_norm.get(_norm_title(eq)) or jp_by_norm.get(_compact_title(eq))
+                    if jp_match:
+                        break
+            jp_meta = (jp_match or {}).get("meta") or {}
+            data = {}
+            for diff, val in diffs.items():
+                abbr = to_song_diff_abbr(diff)
+                if abbr:
+                    data[abbr] = {
+                        "level": val,
+                        "const": val,
+                        "maxcombo": 0,
+                        "is_const_unknown": 0,
+                    }
+            new_entry = normalize_song_entry({
+                "meta": {
+                    "id": str(jp_meta.get("id") or jp_meta.get("idx") or ""),
+                    "idx": jp_meta.get("idx"),
+                    "title": jp_meta.get("title") or title,
+                    "artist": jp_meta.get("artist") or "",
+                    "genre": jp_meta.get("genre") or genre_map.get(title, ""),
+                    "version": jp_meta.get("version") or (ver["int_version"] or ""),
+                    "bpm": jp_meta.get("bpm") or 0,
+                    "deleted": False,
+                },
+                "data": data,
+                "note_designers": {},
+            })
+            if new_entry:
+                intl_songs.append(new_entry)
+            _register_title_keys(title, intl_existing_titles, intl_existing_norm, intl_existing_compact)
+            intl_new_songs_added += 1
+        intl_songs = normalize_song_library(intl_songs)
 
     if jp_songs:
-        _atomic_write_json(jp_path, jp_songs)
-
-    # 2. 更新并补充国际服曲库（新曲元数据优先补自日服曲库）
-    jp_by_title = {}
-    jp_by_norm = {}
-    for song in jp_songs:
-        t = (song.get("meta") or {}).get("title")
-        if t:
-            jp_by_title.setdefault(t, song)
-            for k in (_norm_title(t), _compact_title(t)):
-                if k:
-                    jp_by_norm.setdefault(k, song)
-
-    intl_songs = []
-    if os.path.exists(intl_path):
-        try:
-            with open(intl_path, encoding="utf-8") as f:
-                loaded_intl = json.load(f)
-                if isinstance(loaded_intl, list):
-                    intl_songs = loaded_intl
-        except Exception:
-            intl_songs = []
-
-    real_intl_titles, real_intl_norm, real_intl_compact = set(), set(), set()
-    for song in intl_songs:
-        t = song.get("title")
-        if t and song.get("id"):
-            _register_title_keys(t, real_intl_titles, real_intl_norm, real_intl_compact)
-    intl_songs = [
-        s for s in intl_songs
-        if s.get("id") or not _title_in_set(s.get("title"), real_intl_titles, real_intl_norm, real_intl_compact, alias_lookup)
-    ]
-
-    intl_charts_updated = 0
-    intl_new_songs_added = 0
-    int_norm_idx = _build_norm_index(int_consts, alias_lookup=alias_lookup)
-    intl_existing_titles = set()
-    intl_existing_norm = set()
-    intl_existing_compact = set()
-
-    for song in intl_songs:
-        title = song.get("title")
-        _register_title_keys(title, intl_existing_titles, intl_existing_norm, intl_existing_compact)
-        matched = _lookup_song_consts(title, int_consts, int_norm_idx, alias_lookup=alias_lookup)
-        if not matched:
-            continue
-        diffs = song.setdefault("difficulty", {})
-        for diff, val in matched.items():
-            val_str = f"{val:.1f}"
-            if diffs.get(diff) != val_str:
-                diffs[diff] = val_str
-                intl_charts_updated += 1
-
-    for title, diffs in int_consts.items():
-        if _title_in_set(title, intl_existing_titles, intl_existing_norm, intl_existing_compact, alias_lookup):
-            continue
-        jp_match = jp_by_title.get(title) or jp_by_norm.get(_norm_title(title)) or jp_by_norm.get(_compact_title(title))
-        if not jp_match:
-            for eq in (alias_lookup.get(title) or alias_lookup.get(_norm_title(title)) or []):
-                jp_match = jp_by_title.get(eq) or jp_by_norm.get(_norm_title(eq)) or jp_by_norm.get(_compact_title(eq))
-                if jp_match:
-                    break
-        jp_meta = (jp_match or {}).get("meta") or {}
-        intl_songs.append({
-            "id": str(jp_meta.get("idx") or ""),
-            "title": jp_meta.get("title") or title,
-            "artist": jp_meta.get("artist") or "",
-            "difficulty": {diff: f"{val:.1f}" for diff, val in diffs.items()},
-            "genre": jp_meta.get("genre") or genre_map.get(title, ""),
-            "version": jp_meta.get("version") or (ver["int_version"] or ""),
-            "bpm": str(jp_meta.get("bpm") or ""),
-            "note_designers": {},
-        })
-        _register_title_keys(title, intl_existing_titles, intl_existing_norm, intl_existing_compact)
-        intl_new_songs_added += 1
-
+        _atomic_write_json(jp_path, normalize_song_library(jp_songs))
     if intl_songs:
-        _atomic_write_json(intl_path, intl_songs)
+        _atomic_write_json(intl_path, normalize_song_library(intl_songs))
 
     # 3. 定数变动历史表（定数変動まとめ + 本轮 prev/curr 变化）
     history_path = os.path.join(base_dir, CONST_HISTORY_PATH)
@@ -1222,6 +1681,11 @@ def sync_constants_from_sheet(base_dir=".", refresh_jp_from_chunirec=True):
         "mirror_used": mirror_used,
         "mirror_url": mirror_url,
         "mirror_fallback_reason": mirror_fallback_reason,
+        "mirror_updated_at": manifest.get("updated_at") if mirror_used else None,
+        "mirror_jp_songs_count": manifest.get("jp_songs_count") if mirror_used else None,
+        "mirror_intl_songs_count": manifest.get("intl_songs_count") if mirror_used else None,
+        "mirror_jp_deleted_count": manifest.get("jp_deleted_count") if mirror_used else None,
+        "mirror_intl_deleted_count": manifest.get("intl_deleted_count") if mirror_used else None,
         "errors": errors,
     }
     _atomic_write_json(meta_path, meta)

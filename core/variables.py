@@ -23,20 +23,17 @@ level_font_path = f"{font_path}/NimbusSanL-Bol.otf"
 music_info_path = './music_datasets/all_music_infos.json'
 jp_music_info_path = './music_datasets/jp_songs_info.json'
 intl_music_info_path = './music_datasets/intl_songs_info.json'
-# --- 日服 / 国际服曲库的 R2 镜像（cloudflare/music-db 那个 Worker 定时写入）---
-# 两家不一样：国际服的源在 GitHub raw 上、还要清洗过才能用，多数人直连不到，
-# 对这个包来说更新能力就等于这个镜像的可用性 —— URL 为空时只能停在包里那份快照。
-# 日服就算没配 URL 也能直连 chunirec，但 Worker 那份是 chunirec × otoge join 过的：
-# meta 里多带 version（直连的原始导出没有），所以这里也默认走镜像，直连只剩兜底。
-# 产物键名固定在 chunithm/ 前缀下；要指到别处用环境变量 INTL_MUSIC_URL / JP_MUSIC_URL 覆盖。
-_R2_BASE = "https://hk-proxy.cm-tea.top/chunithm"
-# 记账不放进球库那一层（打包容易漏带，`.meta.json` 也容易被误认成又一份曲库）。
+# --- 日服 / 国际服曲库的自有香港 OSS 镜像 ---
+# 两岸共用同一份 meta + data 标准格式（难度键缩写 BAS/ADV/EXP/MAS/ULT/WE），
+# 状态检查以同目录 manifest.json 为准；要指到别处用环境变量 INTL_MUSIC_URL / JP_MUSIC_URL 覆盖。
+_OSS_MIRROR_BASE = "https://chuni-data-mirror.oss-cn-hongkong.aliyuncs.com/chunithm"
+# 记账不放进球库那一层（打包容易漏带，附加的记账档也容易被误认成又一份曲库）。
 # status 下只有两份，按"谁在写"切：sources.json 是各源的条件请求记账（取数时逐源写），
 # local.json 是本机这一轮的结果（云端状态 + 退避记录，轮次收尾时写）。
 # 合成一份就得让不同时刻的写者去读改写同一个文件，那是自己给自己造"覆盖别人刚写的那段"。
 music_status_dir = './music_datasets/status'
-jp_music_info_url = os.environ.get("JP_MUSIC_URL", f"{_R2_BASE}/jp_songs_info.json")
-intl_music_info_url = os.environ.get("INTL_MUSIC_URL", f"{_R2_BASE}/intl_songs_info.json")
+jp_music_info_url = os.environ.get("JP_MUSIC_URL", f"{_OSS_MIRROR_BASE}/jp_songs_info.json")
+intl_music_info_url = os.environ.get("INTL_MUSIC_URL", f"{_OSS_MIRROR_BASE}/intl_songs_info.json")
 # 取曲库时发的客户端标识：自报身份，便于在对端（镜像、落雪、水鱼）的日志里认出是谁在拉，
 # 也比默认的 python-requests/* 好归因。改它不牵涉任何放行规则 —— 实测三种 UA 都能取到，
 # 这条链路真正的问题是偶发连接重置/读超时，那由 DataUtils._get_with_retry 处理。

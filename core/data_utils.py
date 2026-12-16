@@ -127,7 +127,7 @@ def _process_b50_data(raw_data, source_type: str, b50_raw_file, b50_data_file, b
     # 1. 加载本地曲目数据库
     song_db = load_config(music_info_path, use_cache=True)  # 国服数据库
     jp_song_db = load_config(jp_music_info_path, use_cache=True)  # 日服数据库
-    # 国际服曲库要 Worker 清洗过才拿得到，没部署就是没文件 —— 缺了只是少一服定数，不该挡住建档
+    # 国际服曲库来自自有香港 OSS 镜像；本地还没副本时只是少一服定数，不该挡住建档
     intl_song_db = _load_optional_json(intl_music_info_path) or []  # 国际服数据库
 
     # 2. 根据数据源类型提取字段映射规则
@@ -2054,33 +2054,34 @@ def _fetch_json_etag(name, url, filepath, source=None, transformer=None, version
 
 def fetch_intl_music_data():
     """
-    国际服曲库：自己维护的 R2 产物（cloudflare/music-db 的 Worker 清洗后写入）。
-
-    上游是 wiki 风格的导出，必须清洗过才能用，所以这里没有"直连兜底"可言 ——
-    URL 没配就什么都不做，让国际服定数继续用本地那份副本，别发一次注定失败的请求。
+    国际服曲库：从自有香港 OSS 镜像拉取标准 meta + data，落盘前与本机旧档增量合并。
     """
     if not intl_music_info_url:
         print("[SKIP] 未配置 INTL_MUSIC_URL，跳过国际服曲库更新")
         return False
-    job = (read_upstream_status().get("jobs") or {}).get("intl") or {}
-    return _fetch_json_etag("国际服", intl_music_info_url, intl_music_info_path, "intl_songs_info",
-                            version_time=job.get("written_at"), expected_rows=job.get("kept"))
+    from core.sheet_constant_sync import merge_song_library
+    manifest = read_mirror_status() or {}
+
+    def intl_transformer(raw):
+        if isinstance(raw, dict):
+            raw = raw.get("songs", [])
+        existing = _load_optional_json(intl_music_info_path, use_cache=False) or []
+        return merge_song_library(existing, raw)
+
+    return _fetch_json_etag(
+        "国际服", intl_music_info_url, intl_music_info_path, "intl_songs_info",
+        transformer=intl_transformer,
+        version_time=manifest.get("updated_at"),
+        expected_rows=None,
+    )
 
 
-# --- Worker 侧同步状态 --------------------------------------------------------------
-# 桶里那两个 meta 对象就是 Worker 每轮写的"上次结果"（等价于 GET /status），读回本地缓存一份，
-# 首页就有得显示。它们与产物同源，所以不引入第二个域名；cron 有没有按时跑、有没有 aborted，
-# 从这台机器就能看见，不用开 Cloudflare 面板 —— 但"有没有按时跑"只能由 checked_at 说，
-# 白名单里少了它这句就是空话（下面的例外条目）。
-# 只缓存界面真要显示的字段。source_url / augment_url 是 Worker 那边的上游地址（在
-# wrangler.toml 里），两个 *_etag 是它做条件请求的记账 —— 抄回本地只会多一份没人读、
-# 又迟早过期的"第二真相"。
-# checked_at 是这一条的例外，也是界面最需要的一个：它是"这一轮 Worker 真的被调用过"的
-# 唯一证据。written_at 只在内容真变时才前进 —— 304 和"算出来逐字节相同"都不动它，所以
-# 只盯 written_at 的话，"跑了但上游没变"与"cron 压根没生效"在首页长得一模一样。
-# 2026-10 那次停摆就是这么全绿了 21 天的（最后几轮同步全靠人在面板里点出来）。
-UPSTREAM_FIELDS = ("source_rows", "kept", "joined", "augmented", "degraded",
-                   "last_error", "written_at", "checked_at")
+# --- OSS 镜像状态（manifest.json）-----------------------------------------------------
+MIRROR_STATUS_SECTION = "mirror"
+MIRROR_MANIFEST_FIELDS = (
+    "updated_at", "jp_version", "int_version", "same_version",
+    "jp_songs_count", "intl_songs_count", "jp_deleted_count", "intl_deleted_count",
+)
 
 
 def ensure_status_dir():
@@ -2088,65 +2089,44 @@ def ensure_status_dir():
     os.makedirs(music_status_dir, exist_ok=True)
 
 
-UPSTREAM_SECTION = "upstream"        # status/local.json 里的这一段：Worker 侧上次结果
-# 判的是"云端还在不在跑"，不是"数据新不新"（后者由 written_at 的 ⬇️ 有新版 与 mtime 那套管）。
-# cron 是每月 1 日 / 16 日两次，最大间隔 16 天；这里取 40 天 = 连续跳过两轮多才开口，
-# 免得镜像域名抽风几天没取到 meta（403 是常态）就把人吓一次。
-R2_CONTACT_STALE_DAYS = 40
+def read_mirror_status():
+    """status/local.json 里的 OSS manifest 快取（更新時間／版本／曲目數）。"""
+    return _read_status(status_local_path).get(MIRROR_STATUS_SECTION) or {}
 
 
 def read_upstream_status():
-    return _read_status(status_local_path).get(UPSTREAM_SECTION) or {}
+    """相容舊呼叫名：回傳 OSS 鏡像 manifest 快取，不再讀舊 Worker 的 meta 檔。"""
+    return read_mirror_status()
 
 
-def r2_meta_urls():
-    """产物键名固定是 <名>.json，meta 就在它旁边 —— 从 URL 推，避免再写一份常量对不上。"""
-    out = {}
-    for key, url in (("intl", intl_music_info_url), ("jp", jp_music_info_url)):
-        if url and url.endswith(".json"):
-            out[key] = url[:-len(".json")] + ".meta.json"
-    return out
-
-
-def fetch_r2_status():
-    """
-    读回 Worker 的 meta 并缓存。只在"真读到"时才更新缓存，且一个都没读到时原封不动 ——
-    这份是诊断信息，一次 403 不该把已知的同步历史刷成空白，也不该被算成曲库缺口。
-    """
-    urls = r2_meta_urls()
-    if not urls:
-        return None
-    fresh = {}
-    for key, url in urls.items():
-        try:
-            response = requests.get(url, headers={"User-Agent": MUSIC_DATA_USER_AGENT}, timeout=15)
-            if response.status_code == 200:
-                job = json.loads(safe_decode(response.content))
-                fresh[key] = {k: job.get(k) for k in UPSTREAM_FIELDS if k in job}
-            else:
-                print(f"[!] [{key}] API 返回 {response.status_code}")
-        except requests.exceptions.RequestException as e:
-            print(f"[!] [{key}] API 请求失败: {e.__class__.__name__}")
-        except ValueError as e:
-            print(f"[!] [{key}] 返回非合法 JSON: {e}")
-    if not fresh:
-        return None
-    cached = read_upstream_status()
-    # 缓存侧也要按同一份白名单过一遍：某个 job 这轮没读到时是把上次记录原样搬回去，
-    # 不过一遍的话早年存下的 source_url / etag 会一直赖在文件里。
-    jobs = {key: {f: value.get(f) for f in UPSTREAM_FIELDS if f in value}
-            for key, value in (cached.get("jobs") or {}).items() if isinstance(value, dict)}
-    jobs.update(fresh)
+def fetch_mirror_status(timeout=15):
+    """讀取 OSS 鏡像 manifest.json 並快取；失敗回 None，不動既有快取。"""
     try:
-        _patch_status(status_local_path, **{UPSTREAM_SECTION: {
-            "fetched_at": datetime.now().isoformat(), "jobs": jobs}})
-    except OSError as e:
-        print(f"[!] 同步状态缓存写失败: {e}")
-    return jobs
+        from core.sheet_constant_sync import (
+            MIRROR_MANIFEST_NAME, _mirror_base_url, fetch_mirror_manifest,
+        )
+        base = _mirror_base_url()
+        manifest = fetch_mirror_manifest(base_url=base, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - 狀態讀不到只影響顯示，不該讓頁面炸掉
+        print(f"[!] 鏡像 manifest.json 讀取失敗: {exc.__class__.__name__}: {exc}")
+        return None
+    cached = {key: manifest.get(key) for key in MIRROR_MANIFEST_FIELDS if key in manifest}
+    cached["source_url"] = f"{base}{MIRROR_MANIFEST_NAME}" if base else ""
+    cached["fetched_at"] = datetime.now().isoformat()
+    try:
+        _patch_status(status_local_path, **{MIRROR_STATUS_SECTION: cached})
+    except OSError as exc:
+        print(f"[!] 鏡像狀態快取寫入失敗: {exc}")
+    return cached
+
+
+def fetch_r2_status(timeout=15):
+    """相容舊入口名：改讀 OSS manifest.json（不再請求舊 Worker meta）。"""
+    return fetch_mirror_status(timeout=timeout)
 
 
 def _coerce_cloud_stamp(value):
-    """Worker meta 的 written_at（toISOString 生成的 UTC ISO，可能带毫秒和 Z）→ 统一成带时区的 ISO。
+    """云端更新时间（UTC ISO，可能带毫秒和 Z）→ 统一成带时区的 ISO。
 
     沿用云列显示的同一套解析（截前 19 位按 UTC 理解），保证同步状态下"本地数据版本"
     和"云端数据版本"两列渲染出同一个时刻 —— 两列要可比，就必须是同一口钟的时间。
@@ -2171,35 +2151,6 @@ def _parse_stamp(value):
         return None
 
 
-def _fmt_r2_stamp(stamp):
-    """meta 里的时间是 UTC ISO；显示成机器本地时间，否则"20:10"和北京时间差 8 小时没人看得出来。"""
-    parsed = _parse_stamp(_coerce_cloud_stamp(stamp))
-    return parsed.strftime("%m-%d %H:%M") if parsed else "?"
-
-
-def _r2_age_days(stamp):
-    try:
-        parsed = datetime.strptime(str(stamp)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-        return (datetime.now(timezone.utc) - parsed).days
-    except (TypeError, ValueError):
-        return None
-
-
-def _r2_last_contact(job):
-    """云端上次"被调用"距今多少天，以及这个判断用的是哪口钟：(age_days, basis)。
-
-    只有 checked_at 每轮都写（成功、aborted、304、内容没变都写），written_at 只在产物真的
-    换了版本时才前进。所以失联判定必须优先 checked_at；老缓存里的 job 还没这个键，退回
-    written_at 判 —— 那种情况下 basis 会把"我只能按上次写入算"说破，不让它冒充精确值。
-    """
-    for field in ("checked_at", "written_at"):
-        if job.get(field):
-            age = _r2_age_days(job[field])
-            if age is not None:
-                return age, field
-    return None, None
-
-
 def _library_count(path):
     """曲库规模。解析走 _load_optional_json 的 60 秒缓存，不会每次交互都重读几 MB。"""
     data = _load_optional_json(path)
@@ -2219,7 +2170,7 @@ def _local_stamp(path):
 def _record_data_version(filepath, version_time=None):
     """记下这份数据的版本时刻，给首页"本地数据版本"列用。
 
-    镜像源（日服/国际服）取数前会先读 Worker meta，把 written_at 一并记下 —— 这样
+    镜像源（日服/国际服）取数前会先读 manifest.json，把 updated_at 一并记下 —— 这样
     "本地这份是云端哪一版"和"云端现在是哪一版"才是同一口钟的时间，表里两列才可比；
     没有云端版本的源（国服/水鱼）退回内容到手时刻，它们的"云端数据版本"本来就是"—"。
     记账写失败只损失显示精度（该行退回文件时间），不该影响取数本身 —— 与 etag 记账同一种容忍度。
@@ -2289,6 +2240,30 @@ LIBRARY_ROWS = (
 )
 
 
+def _fmt_manifest_time(value):
+    parsed = _parse_stamp(value)
+    if parsed is None:
+        parsed = _parse_stamp(_coerce_cloud_stamp(value))
+    return parsed.strftime("%m-%d %H:%M") if parsed else "—"
+
+
+def _mirror_source_label(url):
+    """把鏡像根地址轉成狀態表可讀的來源名稱（含實際主機）。"""
+    text = str(url or "").strip()
+    if not text:
+        try:
+            from core.sheet_constant_sync import _mirror_base_url
+            text = _mirror_base_url()
+        except Exception:
+            text = ""
+    host = re.sub(r"^https?://", "", text).split("/")[0] if text else ""
+    if "chuni-data-mirror.oss-cn-hongkong.aliyuncs.com" in host:
+        return f"香港 OSS 鏡像 {host}"
+    if host:
+        return f"鏡像 {host}"
+    return "香港 OSS 鏡像"
+
+
 def music_library_status(local_note=None):
     """
     首页那行曲库状态 + 曲库详情表。返回 {"brief", "table", "summary", "problems", "rows"}。
@@ -2297,20 +2272,10 @@ def music_library_status(local_note=None):
     提示框呈现），表格是详情（收进"附加设置"折叠栏），problems 是"要不要在页顶告警"。
     新鲜度只认 music_data_gaps 那一套 mtime 口径，不在这里另算一份；本机这轮取数的结果
     也汇进来（local_note），免得页面自己拼一遍、这里拼一遍，最后两边说法不一致。
-    注意"本地数据版本"一列不走 mtime：镜像源记的是云端 written_at（本地这份是云端
-    哪一版），无云端版本的源（国服[落雪]/国服[水鱼]）记内容哈希短码 —— 上游不发布
-    版本时间，内容哈希就是版本身份（与更新日志 [md5] 同源），云端列同理记"上次取数
-    时对端返回的哈希"；mtime 只是新鲜度记账，304 和"内容没变"都会把它顶上去。
-    镜像源两列同用 written_at 这一口钟：本地落后于云端现役版本时，同步状态给
-    "有新版"（不是故障 —— 16 天窗口内下次启动检查会自动拉平，不进 problems）。
-    国服两行的"有新版"探测就是取数时的哈希比对本身（不同即当场下载），不存在
-    挂着的待取状态。
-    "⚠️ 云端失联"用的是 checked_at（每轮都写），"有新版"用的是 written_at（只在产物
-    真的换版时写）：前者问"云端还在跑吗"，后者问"本地这份落后了吗"。少了前者，
-    cron 没生效与上游这半月没动过数据在界面上完全同形。
+    日服／国际服的状态以自有香港 OSS 的 manifest.json（更新时间、版本、曲目数）为准；
+    不再读取旧 Worker 的 meta 档，也不再显示误导性的旧定数表标签。
     """
-    cached = read_upstream_status()
-    jobs = cached.get("jobs") or {}
+    mirror = read_upstream_status()
     missing, stale = music_data_gaps()
     problems = ([f"本机：{local_note}"] if local_note else [])
     for note in (_music_state.get("mismatch") or {}).values():
@@ -2321,71 +2286,63 @@ def music_library_status(local_note=None):
     problems += [f"{name} 超过 {MUSIC_DATA_STALENESS_HOURS // 24} 天未更新成功" for name in stale]
 
     from core.sheet_constant_sync import read_sheet_sync_meta
-    sheet_meta = read_sheet_sync_meta(base_dir=DATA_ROOT)
+    sheet_meta = read_sheet_sync_meta(base_dir=DATA_ROOT) or {}
+    manifest = dict(mirror) if mirror else {}
+    if not manifest and sheet_meta:
+        manifest = {
+            "updated_at": sheet_meta.get("mirror_updated_at") or sheet_meta.get("updated_at"),
+            "jp_version": sheet_meta.get("jp_version"),
+            "int_version": sheet_meta.get("int_version"),
+            "jp_songs_count": sheet_meta.get("mirror_jp_songs_count"),
+            "intl_songs_count": sheet_meta.get("mirror_intl_songs_count"),
+            "source_url": sheet_meta.get("mirror_url") or "",
+        }
 
     rows = []
     for server, source, path, gap_name, job_key in LIBRARY_ROWS:
         name = server        # 归属列自己已写明来源（国服[落雪]），problems 不再重复一遍
         count = _library_count(path)
-        if job_key in ("intl", "jp") and sheet_meta:
-            state = "⚠️ 偏旧" if gap_name in stale else "✅ 已是最新"
-            if count is None:
-                state = "⚠️ 缺失"
-                if os.path.exists(path) and os.path.getsize(path) > 0:
-                    problems.append(f"{name}：本地数据读取失败（文件可能损坏，可尝试强制更新重建）")
-            version_cell = (sheet_meta.get("updated_at") or "")[5:16] or _data_stamp(path)
-            col_key = "int_col_used" if job_key == "intl" else "jp_col_used"
-            col_name = sheet_meta.get(col_key) or "定数表"
-            upstream_cell = f"{col_name} (定数表)"
-            rows.append([server, source, str(count) if count is not None else "读取失败",
-                         version_cell, upstream_cell, state])
-            continue
-        job = (jobs.get(job_key) if job_key else None) or {}
-        upstream = _fmt_r2_stamp(job["written_at"]) if job.get("written_at") else "—"
-        age, contact_basis = _r2_last_contact(job)
         state = "⚠️ 偏旧" if gap_name in stale else "✅ 已是最新"
         if count is None:
             state = "⚠️ 缺失"
             if os.path.exists(path) and os.path.getsize(path) > 0:
-                # 文件在却解析不动：缺口名单按"文件是否存在"记账，不会报它 —— 不说就是又一个静默
                 problems.append(f"{name}：本地数据读取失败（文件可能损坏，可尝试强制更新重建）")
-        if job.get("last_error"):
-            # 中断那轮不会覆盖产物，meta 里的统计还是上一轮的 —— 不说破就是一组看着很绿的假数
-            state = "⚠️ 云端中断"
-            problems.append(f"{name}：云端上次中断（{job['last_error']}），统计数据未更新")
-        if job.get("degraded"):
-            state = "⚠️ 云端降级"
-            problems.append(f"{name}：云端降级出货（{job['degraded']}），版本/谱师列可能有缺")
-        if age is not None and age > R2_CONTACT_STALE_DAYS:
-            # 这句说的是"没人调用过 Worker"，与上面两句（跑过、但那轮出事）不是一回事，
-            # 也和"数据旧"不是一回事 —— 混成一句"镜像已 N 天未更新"就谁也定不了性。
-            state = "⚠️ 云端失联"
-            basis = ("上次被调用" if contact_basis == "checked_at"
-                     else "上次写入（这份缓存里还没有 checked_at，只能按写入时刻算）")
-            problems.append(f"{name}：云端已 {age} 天没跑过同步（按{basis}算），cron 可能没生效")
-        if state == "✅ 已是最新":
-            # 同一口钟的对比：本地这份的版本落后于云端现役版本 → 有新版可拉。
-            # 只在"正常"时覆盖 —— 缺失/偏旧/云端问题说的是更要紧的事。
-            # 两侧都截到整秒再比：meta 的 written_at 带毫秒（…T20:01:04.853Z），记账归一时
-            # 只存到秒，不截的话同一个版本会因这零点几秒被永远判成"有新版"。
-            local_dt = _parse_stamp(_read_data_version(path))
-            cloud_dt = _parse_stamp(job.get("written_at"))
-            if local_dt and cloud_dt and local_dt.replace(microsecond=0) < cloud_dt.replace(microsecond=0):
-                state = "有新版"
-        if job_key is None:
-            # 国服这类源上游不发布版本时间，内容哈希就是版本身份 —— 与更新日志
-            # [OK]［国服］谱面数据已是最新[md5] 的方括号同源；没有云端列可对比，
-            # "有新版"的探测就是取数时的哈希比对本身（不同即当场下载）。
-            # 云端列记"上次取数时对端返回的哈希"；尚未记账时用本地哈希兜底 ——
-            # 副本要么是远端原样落盘、要么被确认同版，两者本来就是同一个码。
-            local_code = _content_hash(path)
-            version_cell = local_code or _data_stamp(path)
-            upstream_cell = (_read_remote_hash(path) or "")[:8] or local_code or "—"
-        else:
-            version_cell = _data_stamp(path)
-            upstream_cell = upstream
-        rows.append([server, source, str(count) if count is not None else "读取失败",
-                     version_cell, upstream_cell, state])
+        count_cell = str(count) if count is not None else "读取失败"
+
+        if job_key in ("intl", "jp"):
+            col_key = "int_col_used" if job_key == "intl" else "jp_col_used"
+            ver_key = "int_version" if job_key == "intl" else "jp_version"
+            count_key = "intl_songs_count" if job_key == "intl" else "jp_songs_count"
+            manifest_ver = manifest.get(ver_key) or sheet_meta.get(col_key) or ""
+            manifest_updated = manifest.get("updated_at") or sheet_meta.get("mirror_updated_at")
+            updated_text = _fmt_manifest_time(manifest_updated)
+            if updated_text == "—":
+                updated_text = (sheet_meta.get("updated_at") or "")[5:16] or _data_stamp(path)
+            version_cell = updated_text
+            source_url = manifest.get("source_url") or sheet_meta.get("mirror_url") or ""
+            upstream_parts = [_mirror_source_label(source_url)]
+            if manifest_ver:
+                upstream_parts.append(f"（{manifest_ver}）")
+            remote_count = manifest.get(count_key)
+            if remote_count is not None:
+                try:
+                    upstream_parts.append(f" {int(remote_count)} 首")
+                except (TypeError, ValueError):
+                    pass
+            if updated_text and updated_text != "—":
+                upstream_parts.append(f" · {updated_text}")
+            upstream_cell = "".join(upstream_parts)
+            rows.append([server, source, count_cell, version_cell, upstream_cell, state])
+            continue
+        # 国服这类源上游不发布版本时间，内容哈希就是版本身份 —— 与更新日志
+        # [OK]［国服］谱面数据已是最新[md5] 的方括号同源；没有云端列可对比，
+        # "有新版"的探测就是取数时的哈希比对本身（不同即当场下载）。
+        # 云端列记"上次取数时对端返回的哈希"；尚未记账时用本地哈希兜底 ——
+        # 副本要么是远端原样落盘、要么被确认同版，两者本来就是同一个码。
+        local_code = _content_hash(path)
+        version_cell = local_code or _data_stamp(path)
+        upstream_cell = (_read_remote_hash(path) or "")[:8] or local_code or "—"
+        rows.append([server, source, count_cell, version_cell, upstream_cell, state])
 
     header = "| 归属 | 用途 | 曲目数 | 本地数据版本 | 云端数据版本 | 同步状态 |"
     rule = "|---|---|---|---|---|---|"
@@ -2487,7 +2444,7 @@ def fetch_music_data():
     # 4. 水鱼曲库与版本表（国服筛选要用的派生字段来源）
     fetch_fish_music_data()
 
-    # 5. 日服 / 国际服：直接拉取 chunirec 日服曲库 + 官网版本检测 + Google 定数表同步与新曲补充
+    # 5. 日服 / 国际服：优先从自有香港 OSS 镜像同源下载并增量合并；失败才回退原站
     try:
         from core.sheet_constant_sync import sync_constants_from_sheet
         sheet_res = sync_constants_from_sheet(base_dir=DATA_ROOT, refresh_jp_from_chunirec=True)

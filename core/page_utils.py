@@ -16,6 +16,18 @@ from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from concurrent.futures import ThreadPoolExecutor
 from core.paths import APP_ROOT, load_config, save_config
+from core.sheet_constant_sync import (
+    iter_song_consts,
+    song_const_for_diff,
+    song_entry_artist,
+    song_entry_deleted,
+    song_entry_id,
+    song_entry_idx,
+    song_entry_is_we,
+    song_entry_title,
+    song_entry_version,
+    to_song_diff_label,
+)
 from core.variables import CHUNI_CHAIN_TYPES, CHUNI_COMBO_TYPES, LEVEL_LABELS, REVERSE_LEVEL_LABELS
 
 # 三服定数持久化字段。旧存档只有 levels:{CN,JP,INT}，读取统一走 record_levels。
@@ -218,6 +230,52 @@ def _is_worlds_end_song(song) -> bool:
         return False
 
 
+def _compat_jp_view(song):
+    """索引內保留原始標準 data（縮寫鍵），另補完整難度名給仍讀全名的既有呼叫方。"""
+    if not isinstance(song, dict):
+        return song
+    data = song.get("data")
+    if not isinstance(data, dict):
+        return song
+    compat_data = dict(data)
+    for key, value in data.items():
+        label = to_song_diff_label(key)
+        if label and label not in compat_data:
+            compat_data[label] = value
+    view = dict(song)
+    view["data"] = compat_data
+    return view
+
+
+def _compat_intl_view(song):
+    """標準 meta + data 國際服曲目另補舊式扁平欄位（id/title/difficulty）給既有呼叫方。"""
+    if not isinstance(song, dict):
+        return song
+    meta = song.get("meta")
+    if not isinstance(meta, dict) or not meta:
+        return song
+    idx = song_entry_idx(song)
+    sid = song_entry_id(song)
+    view = dict(song)
+    view.setdefault("title", song_entry_title(song))
+    view.setdefault("artist", song_entry_artist(song))
+    view.setdefault("id", idx if idx is not None else sid)
+    view.setdefault("genre", meta.get("genre") or "")
+    view.setdefault("version", meta.get("version") or "")
+    view.setdefault("bpm", meta.get("bpm"))
+    if "difficulty" not in view:
+        view["difficulty"] = {label: val for label, val in iter_song_consts(song)}
+    return view
+
+
+def _entry_preference(song):
+    """同名曲索引優先序：現役一般曲 > 現役 WE > 已刪一般曲 > 已刪 WE。"""
+    return (
+        0 if not song_entry_deleted(song) else 1,
+        0 if not song_entry_is_we(song) else 1,
+    )
+
+
 def build_song_indexes(song_db, jp_song_db, intl_song_db):
     """三份曲库的查表索引。国服按 id 对齐（成绩里的 id 与曲库同源），日服与国际服只有曲名可对齐。
 
@@ -235,12 +293,44 @@ def build_song_indexes(song_db, jp_song_db, intl_song_db):
         # 同名 WORLD'S END（id>=8000 / difficulty=5）不得覆蓋本體曲的定數與曲師
         if title not in cn_title or not _is_worlds_end_song(s):
             cn_title[title] = s
+    jp_index = {}
+    jp_rank = {}
+    for song in jp_song_db or []:
+        if not isinstance(song, dict):
+            continue
+        title = song_entry_title(song)
+        if not title:
+            continue
+        rank = _entry_preference(song)
+        if title not in jp_index or rank > jp_rank[title]:
+            jp_index[title] = _compat_jp_view(song)
+            jp_rank[title] = rank
+
+    intl_index = {}
+    intl_rank = {}
+    intl_id = {}
+    for song in intl_songs:
+        if not isinstance(song, dict):
+            continue
+        title = song_entry_title(song)
+        view = _compat_intl_view(song) if title else song
+        if title:
+            rank = _entry_preference(song)
+            if title not in intl_index or rank > intl_rank[title]:
+                intl_index[title] = view
+                intl_rank[title] = rank
+        idx = song_entry_idx(song)
+        sid = song_entry_id(song)
+        for legacy_id in (idx, sid):
+            if legacy_id is not None and str(legacy_id).strip() != "":
+                intl_id[str(legacy_id)] = view
+
     return {
         "CN": {str(s.get("id")): s for s in cn_songs},
         "CN_TITLE": cn_title,
-        "JP": {s["meta"]["title"]: s for s in jp_song_db or [] if isinstance(s.get("meta"), dict)},
-        "INT": {s.get("title"): s for s in intl_songs},
-        "INT_ID": {str(s.get("id")): s for s in intl_songs if s.get("id") is not None},
+        "JP": jp_index,
+        "INT": intl_index,
+        "INT_ID": intl_id,
     }
 
 
@@ -387,17 +477,16 @@ def lookup_song_fields(song_id, song_name, level_index, indexes, *, cn_by_title=
         # 逐条打印会把控制台刷满；整条记录最终是否跳过由调用方统一报告。
         print(f"提示：未找到［{song_name}］的国服（曲师，难度）信息")
 
-    label = REVERSE_LEVEL_LABELS.get(level_index)
-    if label:
-        jp_song = indexes["JP"].get(song_name)
-        if jp_song and label in jp_song.get("data", {}):
-            levels["JP"] = jp_song["data"][label]["const"]
-        intl_song = indexes["INT"].get(song_name)
-        if intl_song and label in intl_song.get("difficulty", {}):
-            try:
-                levels["INT"] = float(intl_song["difficulty"][label])
-            except (ValueError, TypeError):
-                pass
+    jp_song = indexes["JP"].get(song_name)
+    if jp_song:
+        jp_const = song_const_for_diff(jp_song, level_index)
+        if jp_const is not None:
+            levels["JP"] = jp_const
+    intl_song = indexes["INT"].get(song_name)
+    if intl_song:
+        intl_const = song_const_for_diff(intl_song, level_index)
+        if intl_const is not None:
+            levels["INT"] = intl_const
 
     return artist, levels
 
@@ -505,20 +594,19 @@ def _process_intl_data(b50_data, fields, best_or_new, song_db, jp_song_db, intl_
             jp_song_info = indexes["JP"].get(processed_song["song_name"])
             if jp_song_info:
                 if not processed_song["artist"]:
-                    processed_song["artist"] = (jp_song_info.get("meta") or {}).get("artist")
-                if level_label and level_label in jp_song_info.get("data", {}):
-                    processed_song["levels"]["JP"] = jp_song_info["data"][level_label].get("const")
+                    processed_song["artist"] = song_entry_artist(jp_song_info)
+                jp_const = song_const_for_diff(jp_song_info, processed_song["level_index"])
+                if jp_const is not None:
+                    processed_song["levels"]["JP"] = jp_const
 
             # 3. 查找国际服数据库（补齐 level_int，缺失曲师时也补上）
             intl_song_info = indexes["INT"].get(processed_song["song_name"])
             if intl_song_info:
                 if not processed_song["artist"]:
-                    processed_song["artist"] = intl_song_info.get("artist")
-                if level_label and level_label in intl_song_info.get("difficulty", {}):
-                    try:
-                        processed_song["levels"]["INT"] = float(intl_song_info["difficulty"][level_label])
-                    except (ValueError, TypeError):
-                        pass
+                    processed_song["artist"] = song_entry_artist(intl_song_info)
+                intl_const = song_const_for_diff(intl_song_info, processed_song["level_index"])
+                if intl_const is not None:
+                    processed_song["levels"]["INT"] = intl_const
 
             # 4. 按区服优先级计算单曲 rating（JP 优先 JP，INT 优先 INT，CN 优先 CN）
             ref_level = next(
@@ -584,12 +672,9 @@ def records_to_best_new(records, best_n=30, new_n=20, region="CN"):
         if server_key == "INT":
             info_int = indexes["INT"].get(title)
             if info_int:
-                raw = (info_int.get("difficulty") or {}).get(name)
-                try:
-                    if raw not in (None, ""):
-                        return float(raw)
-                except (TypeError, ValueError):
-                    pass
+                val = song_const_for_diff(info_int, name or diff_index)
+                if val is not None:
+                    return val
         elif server_key == "CN":
             info = indexes["CN_TITLE"].get(title)
             if info:
@@ -601,11 +686,10 @@ def records_to_best_new(records, best_n=30, new_n=20, region="CN"):
                             pass
         elif server_key == "JP":
             jp = indexes["JP"].get(title)
-            if jp and name in jp.get("data", {}):
-                try:
-                    return float(jp["data"][name]["const"])
-                except (KeyError, TypeError, ValueError):
-                    pass
+            if jp:
+                val = song_const_for_diff(jp, name or diff_index)
+                if val is not None:
+                    return val
         return None
 
     _region_upper = str(region).upper()
@@ -667,6 +751,24 @@ def records_to_best_new(records, best_n=30, new_n=20, region="CN"):
     # - 国际服 / 日服优先读取从 Google 定数表「新曲のみ」同步来的当期新曲列表（如 Mate），
     #   避免拿国服滞后版本（如 X-VERSE）误判老曲为 New20；
     # - 国服或缺少表时走水鱼版本表逻辑。
+    def _deleted_only_titles(songs):
+        active, deleted = set(), set()
+        for song in songs or []:
+            if not isinstance(song, dict):
+                continue
+            title = song_entry_title(song)
+            if not title:
+                continue
+            if song_entry_deleted(song):
+                deleted.add(title)
+            else:
+                active.add(title)
+        return deleted - active
+
+    deleted_titles = (
+        _deleted_only_titles(jp_song_db) | _deleted_only_titles(intl_song_db)
+    )
+
     used_versions = []
     new_pool = None
     if _region_upper in ("INT", "JP"):
@@ -700,13 +802,14 @@ def records_to_best_new(records, best_n=30, new_n=20, region="CN"):
                 _new_titles = set()
                 if _region_upper == "INT":
                     for _s in intl_song_db or []:
-                        if _norm_ver(_s.get("version")) == _target_norm and _s.get("title"):
-                            _new_titles.add(_s["title"])
+                        if _norm_ver(song_entry_version(_s)) == _target_norm \
+                                and not song_entry_deleted(_s) and song_entry_title(_s):
+                            _new_titles.add(song_entry_title(_s))
                 else:
                     for _s in jp_song_db or []:
-                        _m = _s.get("meta") or {}
-                        if _norm_ver(_m.get("version")) == _target_norm and _m.get("title"):
-                            _new_titles.add(_m["title"])
+                        if _norm_ver(song_entry_version(_s)) == _target_norm \
+                                and not song_entry_deleted(_s) and song_entry_title(_s):
+                            _new_titles.add(song_entry_title(_s))
                 if _new_titles:
                     _new_norm_titles = {_norm_title(t) for t in _new_titles}
                     new_pool = [
@@ -746,6 +849,9 @@ def records_to_best_new(records, best_n=30, new_n=20, region="CN"):
         else:
             used_versions = versions[:2]
         new_pool = [r for r in scored if ver_of.get(r["title"], 0) in set(used_versions)]
+    if deleted_titles:
+        # 已刪曲（meta.deleted == true）仍可查定數、算進 Best 30，但不得誤入當期 New 20。
+        new_pool = [r for r in new_pool if r["title"] not in deleted_titles]
     new = new_pool[:new_n]
 
     # VERSE / X-VERSE 起 Best 30 為舊曲（排除當期新曲池），避免新曲重複佔用 Best 與 New
