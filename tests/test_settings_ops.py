@@ -344,12 +344,7 @@ class VersionTest(unittest.TestCase):
             self.paths, {"version_ref": "CN", "version_cmp1": "INT", "version_cmp2": ""})
         self.assertEqual(result["selected"], ["CN", "INT"])
         manifest_path = os.path.join(self.paths["image_dir"], "versions_manifest.json")
-        from core import image_utils
-
-        manifest = _read_json(manifest_path)
-        self.assertEqual(manifest.get("versions"), ["CN", "INT"])
-        self.assertEqual(manifest.get("layout"), image_utils.VERSION_COLUMN_LAYOUT_VERSION)
-        self.assertEqual(set((manifest.get("logos") or {}).keys()), {"CN", "INT"})
+        self.assertEqual(_read_json(manifest_path), {"versions": ["CN", "INT"], "layout": 1})
 
     def test_apply_versions_dedupes_and_requires_base(self):
         result = settings_ops.apply_versions(

@@ -87,7 +87,7 @@ DEFAULT_TEXT_MAX_WIDTH = 2000
 
 # 默认模板右下「定数变动」面板。原底图把 CN/Mate 两枚 logo 烘死在像素里，
 # 三服对比要用 content_base_versions.png（同尺寸，logo 区已清空）再按所选版本重画。
-VERSION_COLUMN_LAYOUT_VERSION = 2  # 面板布局／動態版本 Logo 改動時 +1，讓舊底圖失效
+VERSION_COLUMN_LAYOUT_VERSION = 1  # 面板布局改动时 +1，让旧底图失效
 VERSION_COLUMN_MANIFEST_NAME = "versions_manifest.json"
 VERSION_PANEL_IMAGE_NAME = "content_base_versions.png"
 VERSION_PANEL_LEFT = 1452
@@ -171,40 +171,8 @@ def positive_constant(value) -> Optional[float]:
     return parsed if parsed >= 1.0 else None
 
 
-def _resolve_version_logo(key: str) -> str:
-    """依目前同步到的區服版本號動態選對應 Logo（如 JP Mate Plus → 25500.png）；找不到退回靜態圖。"""
-    region = str(key or "").strip().upper()
-    meta_field = {"JP": "jp_version", "INT": "int_version"}.get(region)
-    if meta_field:
-        try:
-            from core import data_utils, sheet_constant_sync
-
-            meta = sheet_constant_sync.read_sheet_sync_meta() or {}
-            ver_name = str(meta.get(meta_field) or "").strip()
-            if ver_name:
-                info = data_utils.CHUNIREC_VERSION_TO_INFO.get(ver_name)
-                if info is None:
-                    norm = ver_name.lower()
-                    info = next(
-                        (v for k, v in data_utils.CHUNIREC_VERSION_TO_INFO.items()
-                         if k.lower() == norm),
-                        None,
-                    )
-                if info:
-                    candidate = f"{info[0]}.png"
-                    if is_artifact_valid(os.path.join(VERSION_LOGO_DIR, candidate)):
-                        return candidate
-        except Exception:
-            pass
-    return VERSION_LOGO_FILES.get(region) or ""
-
-
-def _current_version_logos(versions) -> dict:
-    return {str(v): _resolve_version_logo(str(v)) for v in (versions or []) if v}
-
-
 def version_selection_changed(image_dir: str, versions) -> bool:
-    """当前版本组合或對應版本 Logo 是否需要重画成绩板；没有清单时只在启用三服时强制。"""
+    """当前版本组合是否需要重画成绩板；没有清单时只在启用三服时强制。"""
     manifest_path = os.path.join(image_dir, VERSION_COLUMN_MANIFEST_NAME)
     current = [v for v in (versions or []) if v][:3]
     if not os.path.exists(manifest_path):
@@ -218,16 +186,13 @@ def version_selection_changed(image_dir: str, versions) -> bool:
     stored_versions = manifest.get('versions')
     last_versions = [str(v) for v in stored_versions] if isinstance(stored_versions, list) else []
     return (current != last_versions
-            or manifest.get('layout') != VERSION_COLUMN_LAYOUT_VERSION
-            or manifest.get('logos') != _current_version_logos(current))
+            or manifest.get('layout') != VERSION_COLUMN_LAYOUT_VERSION)
 
 
 def save_version_selection(image_dir: str, versions) -> None:
-    current = [v for v in (versions or []) if v][:3]
     save_config(os.path.join(image_dir, VERSION_COLUMN_MANIFEST_NAME), {
-        "versions": current,
+        "versions": [v for v in (versions or []) if v][:3],
         "layout": VERSION_COLUMN_LAYOUT_VERSION,
-        "logos": _current_version_logos(current),
     })
 
 
@@ -250,7 +215,7 @@ def draw_version_columns(image: Image.Image, versions: list, levels: dict,
     for index, key in enumerate(versions):
         center_x = centers[index]
         logo_drawn = False
-        logo_name = _resolve_version_logo(str(key))
+        logo_name = VERSION_LOGO_FILES.get(str(key))
         if logo_name:
             logo_path = os.path.join(VERSION_LOGO_DIR, logo_name)
             if is_artifact_valid(logo_path):
