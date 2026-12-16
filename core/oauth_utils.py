@@ -67,7 +67,7 @@ CRED_DIR = resolve_app_path("cred_datas")
 LXNS_TOKEN_FILE = os.path.join(CRED_DIR, "lxns_oauth.json")
 
 # ==================== 水鱼 OAuth 配置（公开客户端，client_id 可公开） ====================
-FISH_CLIENT_ID = "c1050dcfebca5ceb01dd22e7bbc9437d"
+FISH_CLIENT_ID = "fb8059557cf1ec6aeaaefc3181825f25"
 # 只申请只读成绩权限：openid 换来的 id_token 实测仅含 sub（即 Player.id），
 # 而 /query/player 顶层已返回 username / nickname，多申请一个 scope 没有收益
 FISH_SCOPE = "chunithm.records.read"
