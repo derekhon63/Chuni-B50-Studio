@@ -171,6 +171,19 @@ def positive_constant(value) -> Optional[float]:
     return parsed if parsed >= 1.0 else None
 
 
+def _next_version_tag() -> str:
+    """init 模板定數變動標籤：優先取 sheet_sync_meta 的日服版本縮寫（如 Mate+），缺則 NEXT。"""
+    try:
+        from core import sheet_constant_sync
+
+        ver = str((sheet_constant_sync.read_sheet_sync_meta() or {}).get("jp_version") or "").strip()
+        if ver:
+            return ver.replace(" PLUS", "+").replace(" Plus", "+").replace(" plus", "+")
+    except Exception:
+        pass
+    return "NEXT"
+
+
 def _resolve_version_logo(key: str) -> str:
     """依目前同步到的區服版本號動態選對應 Logo（如 JP Mate Plus → 25500.png）；找不到退回靜態圖。"""
     region = str(key or "").strip().upper()
@@ -1532,16 +1545,16 @@ def generate_single_image(record_detail: dict, style_config: dict, output_path,
                         h_align="center"
                     )
                 
-                # 绘制 clip_id 文本（原偏移 -1, -6）
+                # 绘制 clip_id 文本（原偏移 -1, -6）；OTHER 五字較寬，限寬置中避免超出 125px 角標框
                 TextDraw(
                     text_layer,
                     "OTHER" if is_other else clip_number,
-                    pos=(center_x - 1, center_y - 16 if is_other else center_y - 6),
+                    pos=(center_x - 1, center_y - 12 if is_other else center_y - 6),
                     font_path=fonts['number']['path'],
-                    font_size=max(16, int(fonts['number']['size'] * 0.65)) if is_other else fonts['number']['size'],
-                    # font_color=(255, 255, 255),
+                    font_size=26 if is_other else fonts['number']['size'],
                     font_color=color['number'],
-                    h_align="center"
+                    h_align="center",
+                    max_width=104 if is_other else DEFAULT_TEXT_MAX_WIDTH,
                 )
                 
                 return Image.alpha_composite(corner, text_layer)
@@ -1583,13 +1596,14 @@ def generate_single_image(record_detail: dict, style_config: dict, output_path,
                     )
                 old_const = level_value
                 new_const = level_next_value
-                
+                ver_tag = _next_version_tag()
+
                 if new_const > old_const:
-                    level_text = f"{difficulty_name}[{old_const:.1f} ↑ {new_const:.1f}(NEXT)]"
+                    level_text = f"{difficulty_name} [{old_const:.1f} ↑ {new_const:.1f} ({ver_tag})]"
                 elif new_const < old_const:
-                    level_text = f"{difficulty_name}[{old_const:.1f} ↓ {new_const:.1f}(NEXT)]"
+                    level_text = f"{difficulty_name} [{old_const:.1f} ↓ {new_const:.1f} ({ver_tag})]"
                 else:
-                    level_text = f"{difficulty_name}[{old_const:.1f}(NEXT)]"
+                    level_text = f"{difficulty_name} [{old_const:.1f}]"
                 
                 TextDraw(
                     level_layer,
@@ -1641,9 +1655,9 @@ def generate_single_image(record_detail: dict, style_config: dict, output_path,
                 base_rating = f"{record_detail['rating']:.2f}"
                 new_rating = calculate_rating(record_detail['score'], new_const)
                 if new_const != old_const:
-                    rating_text = f'{base_rating} → {new_rating:.2f}(NEXT)'
+                    rating_text = f'{base_rating} → {new_rating:.2f} ({ver_tag})'
                 else:
-                    rating_text = f'{base_rating}(NEXT)'
+                    rating_text = base_rating
                 
                 TextDraw(
                     rating_layer,
