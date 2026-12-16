@@ -243,7 +243,7 @@ def inserted_management_block(session, state: dict, refresh) -> None:
             paths, save_id=str(session.save_id or ""))
         dialog = _dialog_for(state)
         _render_inserted_rows(session, state, rows, block, refresh, dialog)
-        if rows:
+        if any(str(r.get("status") or "") == "downloading" for r in rows):
             ui.timer(BG_POLL_SECONDS, _inserted_poll(block), once=True)
     block()
 
