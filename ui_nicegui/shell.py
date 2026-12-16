@@ -282,7 +282,7 @@ def _header(title: str, session, open_settings, drawer) -> None:
     with ui.header().classes("wb-header items-center gap-3 px-4 py-2"):
         ui.button(icon="menu", on_click=on_menu, color=None).props(
             "dense flat round").classes("md:hidden").tooltip(i18n.t("shell.menu", lang))
-        ui.label("CHU-GEN").classes("text-[10px] tracking-widest wb-muted")
+        ui.label("CHUNI B50 STUDIO").classes("text-[10px] tracking-widest wb-muted")
         ui.label(title).classes("text-base font-bold")
         ui.space()
         if session is not None:

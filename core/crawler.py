@@ -28,7 +28,7 @@ except ImportError as exc:
     raise ImportError(
         "缺少 httpx，B 站请求与视频分片下载无法工作。请执行：\n"
         "    pip install \"httpx>=0.24\"\n"
-        "从源码运行请先 conda activate chu-gen-videob30；用 Release 包则联系作者补入依赖。"
+        "从源码运行请先激活 Chuni B50 Studio 虚拟环境；用 Release 包则联系作者补入依赖。"
     ) from exc
 
 # B 站请求改走 httpx 传输层，不依赖便携包里 aiohttp 那一串三方版本耦合：

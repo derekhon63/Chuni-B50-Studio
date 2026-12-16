@@ -36,7 +36,7 @@ def frame(title: str, *, session=None, active: str = ""):
     """頁面外殼：頁首（標題＋目前存檔）、左側五步導覽、內容區（yield 給頁面填）。"""
     ui.add_head_html(f"<style>{STYLE}</style>")
     with ui.header().classes("items-center gap-3 px-4 py-2").style("background:#161a22"):
-        ui.label("chu-gen-v2").classes("text-xs chugen-muted")
+        ui.label("Chuni B50 Studio").classes("text-xs chugen-muted")
         ui.label(title).classes("text-base font-bold")
         ui.space()
         if session is not None:

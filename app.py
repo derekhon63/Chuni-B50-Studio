@@ -81,7 +81,7 @@ def home():
 
 if __name__ in {"__main__", "__mp_main__"}:
     ui.run(
-        title="chu-gen-v2 工作台",
+        title="Chuni B50 Studio",
         host=os.environ.get("CHUGEN_HOST", "127.0.0.1"),
         port=int(os.environ.get("CHUGEN_PORT", "8080")),
         show=os.environ.get("CHUGEN_SHOW", "0") == "1",

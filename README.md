@@ -1,4 +1,4 @@
-# chu-gen-v2
+# Chuni B50 Studio
 
 把 CHUNITHM 的 Best 30 / New 20 成績做成展示影片的工具。原本是 `chu-gen-videob30`（上游
 `mai-gen-videob50` 的 fork），現在正把外殼從 Streamlit 換成 NiceGUI，並把功能抽成可獨立執行的 CLI。

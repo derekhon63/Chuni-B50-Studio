@@ -550,7 +550,7 @@ FFmpeg 命令:
             f.write(log_content)
         
         print("FFmpeg 生成失败！详细错误报告已保存为文件；")
-        print("请将此文件发送给 chu-gen 开发者，而不是这个画面的截图。")
+        print("请将此文件发送给 Chuni B50 Studio 开发者，而不是这个画面的截图。")
         print(f"路径：{os.path.abspath(log_path)}")
         print("============================ 这里是分隔符 ============================")
 

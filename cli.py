@@ -596,7 +596,7 @@ def cmd_settings_regen(args) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="cli.py",
-        description="chu-gen-v2 功能入口（不依賴任何 UI 框架）",
+        description="Chuni B50 Studio 功能入口（不依賴任何 UI 框架）",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

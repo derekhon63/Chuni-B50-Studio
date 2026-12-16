@@ -363,7 +363,7 @@ def _login(session, panel) -> None:
 def _about(session, panel) -> None:
     lang = session.language
     with widgets.card():
-        ui.label(f"chu-gen {i18n.t('settings.about.version', lang)}").classes(
+        ui.label(f"Chuni B50 Studio {i18n.t('settings.about.version', lang)}").classes(
             "text-sm font-bold")
         ui.label(i18n.t("settings.about.tagline", lang)).classes("text-xs")
         ui.label(i18n.t("settings.about.data_root", lang, root=DATA_ROOT)).classes(
