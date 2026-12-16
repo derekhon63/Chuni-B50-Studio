@@ -209,17 +209,45 @@ def plan(save_paths: dict, *, force: bool = False, limit: Optional[int] = None) 
     }
 
 
+def _other_card_songs(save_paths: dict, existing_keys: set[str]) -> list:
+    """從 video_configs.json 撈出主軌上的自訂小卡（Other_*），一併納入卡片重畫。"""
+    vc_path = str((save_paths or {}).get("video_config") or "")
+    if not vc_path or not os.path.isfile(vc_path):
+        return []
+    try:
+        vc = data_utils.load_config(vc_path)
+    except Exception:
+        return []
+    extras = []
+    for item in (vc.get("main") if isinstance(vc, dict) else []) or []:
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("clip_id") or "").strip()
+        if not cid or cid in existing_keys:
+            continue
+        if not (cid.lower().startswith("other") or item.get("is_other_card")):
+            continue
+        if not item.get("song_name") or item.get("level_index") is None:
+            continue
+        extras.append(item)
+        existing_keys.add(cid)
+    return extras
+
+
 def run_cards(save_paths: dict, *, force: bool = False, limit: Optional[int] = None,
               keys: Optional[Sequence[str]] = None,
               on_progress: Optional[ProgressCb] = None) -> dict:
     """生成成績板卡片；中斷後重跑只補缺的（`card_jobs` 自己判快取）。
 
     `keys`：只跑這幾首（`save_state.song_key` 口徑＝`clip_id`／`id-level_index`）。
-    - `None`（預設）：行為與舊版完全相同（全部曲目，仍受 `limit` 裁切）。
+    - `None`（預設）：全部曲目（含時間軸上的自訂小卡 Other_*，仍受 `limit` 裁切）。
     - `[]` 或全部對不上：直接回 `total=0` 的空摘要，**不會**退回跑全量。
     """
-    songs = load_songs(save_paths)
-    targets, empty = _select_targets(songs, kind="cards", keys=keys, limit=limit)
+    songs = list(load_songs(save_paths))
+    existing_keys = {save_state.song_key(s, i) for i, s in enumerate(songs)}
+    other_songs = _other_card_songs(save_paths, existing_keys)
+    all_songs = songs + other_songs if limit is None else songs
+    targets, empty = _select_targets(all_songs, kind="cards", keys=keys, limit=limit)
     if empty is not None:
         return empty
     save_state.begin_run(save_paths, "cards", total=len(targets))

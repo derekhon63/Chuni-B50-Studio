@@ -204,8 +204,9 @@ def _current_version_logos(versions) -> dict:
 
 
 def _draw_version_logo(image: Image.Image, key: str, center_x: int,
-                       logo_height: int, max_logo_width: int, current_color) -> None:
-    """在指定欄中心畫單枚版本 Logo；缺圖或讀失敗時退回文字縮寫。"""
+                       logo_height: int, max_logo_width: int, current_color,
+                       box_top: int = VERSION_PANEL_LOGO_TOP) -> None:
+    """在指定欄中心畫單枚版本 Logo（於 box_top..box_top+logo_height 內垂直置中）；缺圖退回文字縮寫。"""
     logo_drawn = False
     logo_name = _resolve_version_logo(str(key))
     if logo_name:
@@ -219,12 +220,13 @@ def _draw_version_logo(image: Image.Image, key: str, center_x: int,
                     (max(1, round(logo.width * scale)), max(1, round(logo.height * scale))),
                     Resampling.LANCZOS,
                 )
-                image.alpha_composite(logo, (center_x - logo.width // 2, VERSION_PANEL_LOGO_TOP))
+                y = box_top + max(0, (logo_height - logo.height) // 2)
+                image.alpha_composite(logo, (center_x - logo.width // 2, y))
                 logo_drawn = True
             except Exception:
                 logo_drawn = False
     if not logo_drawn:
-        TextDraw(image, str(key), (center_x, VERSION_PANEL_LOGO_TOP + logo_height // 2),
+        TextDraw(image, str(key), (center_x, box_top + logo_height // 2),
                  font_path=title_font_path, font_size=24,
                  font_color=current_color, h_align="center")
 
@@ -269,13 +271,18 @@ def draw_version_columns(image: Image.Image, versions: list, levels: dict,
         return image
     centers, column_width = _version_column_layout(len(versions))
     base_level = positive_constant(levels.get(versions[0]))
-    logo_height = 52 if len(versions) >= 3 else 62
-    max_logo_width = max(1, int(column_width - 18))
+    if len(versions) >= 3:
+        logo_box_top, logo_height = 896, 76
+        max_logo_width = max(1, int(column_width - 10))
+    else:
+        logo_box_top, logo_height = 888, 98
+        max_logo_width = max(1, int(column_width - 12))
     value_size = {1: 45, 2: 42, 3: 36}.get(len(versions), 34)
 
     for index, key in enumerate(versions):
         center_x = centers[index]
-        _draw_version_logo(image, str(key), center_x, logo_height, max_logo_width, current_color)
+        _draw_version_logo(image, str(key), center_x, logo_height, max_logo_width,
+                           current_color, box_top=logo_box_top)
 
         level_value = positive_constant(levels.get(key))
         if level_value is None:
@@ -1350,9 +1357,11 @@ def generate_single_image(record_detail: dict, style_config: dict, output_path,
                     next_color = color['level']['next']
                     if use_dynamic_default_logos:
                         centers, col_w = _version_column_layout(2)
-                        max_w = max(1, int(col_w - 18))
-                        _draw_version_logo(temp_img, "CN", centers[0], 62, max_w, cur_color)
-                        _draw_version_logo(temp_img, "JP", centers[1], 62, max_w, cur_color)
+                        max_w = max(1, int(col_w - 12))
+                        _draw_version_logo(temp_img, "CN", centers[0], 98, max_w,
+                                           cur_color, box_top=888)
+                        _draw_version_logo(temp_img, "JP", centers[1], 98, max_w,
+                                           cur_color, box_top=888)
                     cur_next_size = size['level']
                     cur_next_align = align['level']
 
