@@ -33,8 +33,10 @@ import ast
 import base64
 import json
 import os
+import shutil
 import tempfile
 import unittest
+import uuid
 from unittest import mock
 
 from core import crawler, paths, prepare_ops, settings_ops, theme_jobs, variables, version_picker
@@ -454,6 +456,100 @@ class VideosTest(unittest.TestCase):
         cache = _read_json(self.cache_file)
         self.assertNotIn("1-MASTER", cache)
         self.assertIn("2-EXPERT", cache, "不該清掉別首的快取標記")
+
+
+class TimelineExtrasInPrepareTest(unittest.TestCase):
+    """時間軸額外插入片段併入準備頁清單、換源回寫與刪除同步（不碰真實存檔）。"""
+
+    def setUp(self):
+        self.tmp = os.path.join(ROOT, "_tmp", f"test_timeline_extras_{uuid.uuid4().hex}")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.paths = paths.get_data_paths("player", "20250101_120000", root=self.tmp)
+        self.downloads = os.path.join(self.tmp, "videos", "downloads")
+        for folder in (os.path.dirname(self.paths["video_config"]),
+                       os.path.join(self.paths["image_dir"], "background"),
+                       self.downloads):
+            os.makedirs(folder, exist_ok=True)
+        _write_json(self.paths["data_file"], [
+            {"clip_id": "Best_1", "id": 1, "song_name": "曲一", "level_index": 3},
+        ])
+        card = os.path.join(self.paths["image_dir"], "background", "Other_1.png")
+        with open(card, "wb") as handle:
+            handle.write(b"\x89PNG\r\n\x1a\n")
+        videos = [
+            {"clip_id": "Best_1", "id": 1, "song_name": "曲一", "level_index": 3,
+             "main_image": "", "video": "", "duration": 10, "start": 0, "end": 10},
+            {"clip_id": "Other_1", "id": 2, "song_name": "加曲", "level_index": 3,
+             "main_image": card, "video": "", "duration": 10, "start": 0, "end": 10,
+             "is_other_card": True, "score": 1009000, "artist": "A"},
+            {"clip_id": "Trans_1", "song_name": "過渡", "duration": 3,
+             "start": 0, "end": 3, "is_transition": True, "video": ""},
+        ]
+        from core import timeline_ops
+        timeline_ops.save_video_config(
+            self.paths["video_config"],
+            {"intro": [], "main": videos, "ending": []})
+        self.cache_file = os.path.join(self.tmp, "cache", "video_cache_index.json")
+        for patcher in (
+            mock.patch("core.prepare_jobs.downloader_name", return_value="yt-dlp"),
+            mock.patch.object(settings_ops, "_video_cache_index_file",
+                              side_effect=lambda: self.cache_file),
+            mock.patch.object(settings_ops, "DOWNLOADS_DIR", self.downloads),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_list_videos_merges_timeline_extras_with_card_and_source_mark(self):
+        videos = settings_ops.list_videos(self.paths)
+        ids = [item["clip_id"] for item in videos]
+        self.assertEqual(ids, ["Best_1", "Other_1"])
+        extra = videos[1]
+        self.assertTrue(extra["from_timeline"])
+        self.assertEqual(extra["origin"], "timeline")
+        self.assertTrue(extra["card_ok"])
+        self.assertTrue(extra["card_path"].endswith("Other_1.png"))
+        self.assertNotIn("Trans_1", ids)
+        self.assertFalse(videos[0]["from_timeline"])
+
+    def test_prepare_load_rows_keeps_timeline_card_status(self):
+        from ui_nicegui.pages import prepare_sources
+
+        loaded = prepare_sources._load_rows(dict(self.paths))
+        extra = next(row for row in loaded["rows"] if row["clip_id"] == "Other_1")
+        self.assertTrue(extra["card_ok"])
+        self.assertIn("Other_1.png", extra["card_path"])
+
+    def test_set_video_source_writes_back_timeline_video_and_does_not_touch_b30(self):
+        video = os.path.join(self.downloads, "2-MASTER.mp4")
+        with open(video, "wb") as handle:
+            handle.write(b"fake-video-bytes")
+        info = {"id": "2", "title": "新來源", "source": "youtube",
+                "url": "https://example.invalid/2"}
+        updated = settings_ops.set_video_source(self.paths, "Other_1", info)
+        self.assertTrue(updated["from_timeline"])
+        self.assertEqual(updated["video_info_match"], info)
+        self.assertTrue(updated["video"].endswith("2-MASTER.mp4"))
+        from core import timeline_ops
+        config = timeline_ops.load_video_config(self.paths["video_config"])
+        clip = next(c for c in config["main"] if c["clip_id"] == "Other_1")
+        self.assertEqual(clip["video_info_match"], info)
+        self.assertEqual(clip["video_info_list"], [info])
+        self.assertTrue(clip["video"].endswith("2-MASTER.mp4"))
+        self.assertEqual(_read_json(self.paths["data_file"])[0]["clip_id"], "Best_1")
+        records = _read_json(self.paths["config_yt"])
+        self.assertNotIn("Other_1", [item.get("clip_id") for item in records])
+        again = {row["clip_id"]: row for row in settings_ops.list_videos(self.paths)}
+        self.assertEqual(again["Other_1"]["video_info_match"], info)
+        self.assertEqual(again["Other_1"]["cache_status"], "cached")
+
+    def test_deleted_timeline_extra_disappears_without_garbage(self):
+        from core import timeline_commands
+        timeline_commands.delete_clip_by_id(self.paths, "Other_1")
+        ids = [row["clip_id"] for row in settings_ops.list_videos(self.paths)]
+        self.assertNotIn("Other_1", ids)
+        self.assertIn("Best_1", ids)
+        records = _read_json(self.paths["config_yt"])
+        self.assertNotIn("Other_1", [item.get("clip_id") for item in records])
 
 
 # --------------------------------------------------------------------- 卡片重生成

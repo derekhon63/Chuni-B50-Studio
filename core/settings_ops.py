@@ -78,8 +78,8 @@ from core import paths, save_state, schema, theme_jobs, version_picker, video_ca
 from core.contracts import CoreError
 from core.fetch_settings import (SETTING_KEYS, apply_fetch_settings, credential_state,
                                  settings_from_config)
-from core.paths import (DOWNLOADS_DIR, load_config, read_global_config, resolve_app_path,
-                        resolve_data_path, save_config, write_global_config)
+from core.paths import (DOWNLOADS_DIR, is_artifact_valid, load_config, read_global_config,
+                        resolve_app_path, resolve_data_path, save_config, write_global_config)
 from core.variables import (ENCODER_BY_CODEC, HW_ENCODERS, REVERSE_LEVEL_LABELS,
                             SOFTWARE_ENCODERS, font_path, ui_font_path)
 
@@ -911,7 +911,109 @@ def _video_item(song: dict, key: str, source: dict) -> dict:
         "clip_file": source.get("clip_file", ""),
         "cache_status": source.get("cache_status", ""),
         "cache_status_label": source.get("cache_status_label", ""),
+        "origin": "b30",
+        "from_timeline": False,
+        "is_extra": False,
+        "timeline": False,
     }
+
+
+def _timeline_main_clips(save_paths) -> list:
+    config_path = str((save_paths or {}).get("video_config") or "").strip()
+    if not config_path or not os.path.isfile(config_path):
+        return []
+    try:
+        from core import timeline_ops
+        config = timeline_ops.load_video_config(config_path)
+    except Exception:  # noqa: BLE001 - 時間軸壞掉不該讓準備頁清單整個打不開
+        return []
+    return [clip for clip in (config.get("main") or []) if isinstance(clip, dict)]
+
+
+def _timeline_song(clip: dict) -> dict:
+    """時間軸片段 → `video_cache.describe_video_source` 可吃的曲目形狀。"""
+    cid = str(clip.get("clip_id") or clip.get("id") or "").strip()
+    song_id = clip.get("id")
+    if song_id in (None, ""):
+        song_id = cid
+    try:
+        level_index = int(clip.get("level_index", 3))
+    except (TypeError, ValueError):
+        level_index = 3
+    if level_index not in REVERSE_LEVEL_LABELS:
+        level_index = 3
+    info = clip.get("video_info_match")
+    candidates = clip.get("video_info_list")
+    return {
+        "id": song_id,
+        "level_index": level_index,
+        "clip_id": cid,
+        "video_info_match": _plain(info) if isinstance(info, dict) else {},
+        "video_info_list": _plain(candidates) if isinstance(candidates, list) else [],
+    }
+
+
+def _timeline_card_path(clip: dict, save_paths) -> str:
+    raw = str(clip.get("main_image") or "").strip()
+    candidates = [resolve_data_path(raw)] if raw else []
+    cid = str(clip.get("clip_id") or clip.get("id") or "").strip()
+    image_dir = str((save_paths or {}).get("image_dir") or "").strip()
+    if cid and image_dir:
+        candidates.append(resolve_data_path(os.path.join(image_dir, "background", f"{cid}.png")))
+    for path in candidates:
+        if path and is_artifact_valid(path):
+            return path
+    return ""
+
+
+def _timeline_extra_item(clip: dict, index: int, downloads_dir: str, cache_index,
+                         save_paths) -> dict:
+    from core import timeline_ops
+
+    cid = str(clip.get("clip_id") or clip.get("id") or "").strip()
+    song = _timeline_song(clip)
+    source = video_cache.describe_video_source(song, downloads_dir, cache_index)
+    item = _video_item(song, cid, source)
+    item["clip_id"] = cid
+    item["song_name"] = str(clip.get("song_name") or clip.get("title") or cid)
+    item["level_index"] = song["level_index"]
+    item["level_label"] = REVERSE_LEVEL_LABELS.get(song["level_index"], "")
+    video = str(clip.get("video") or "")
+    exists = bool(video) and is_artifact_valid(resolve_data_path(video))
+    if exists:
+        # 時間軸片段可直接帶本機影片（換源／指定本機檔／背景下載回寫），
+        # 不以「有沒有 video_info_match」誤判成未指定來源。
+        item["cache_status"] = "cached"
+        item["cache_status_label"] = "✅ 本機影片已就緒"
+    card_path = _timeline_card_path(clip, save_paths)
+    kind = timeline_ops.timeline_clip_kind(clip)
+    item.update({
+        "origin": "timeline",
+        "from_timeline": True,
+        "is_extra": True,
+        "timeline": True,
+        "timeline_index": index,
+        "timeline_kind": kind,
+        "is_transition": kind == "transition",
+        "is_other_card": bool(clip.get("is_other_card")),
+        "video": video,
+        "video_exists": exists,
+        "card_ok": bool(card_path),
+        "card_path": card_path,
+    })
+    return item
+
+
+def _is_extra_for_prepare(clip: dict, record_ids: set) -> bool:
+    if not isinstance(clip, dict):
+        return False
+    cid = str(clip.get("clip_id") or clip.get("id") or "").strip()
+    if not cid:
+        return False
+    if clip.get("is_transition") or cid.startswith("Trans_"):
+        return False
+    base = re.sub(r"_p\d+$", "", cid)
+    return cid not in record_ids and base not in record_ids
 
 
 def list_videos(save_paths) -> list[dict]:
@@ -937,6 +1039,14 @@ def list_videos(save_paths) -> list[dict]:
         key = save_state.song_key(song, index)
         source = video_cache.describe_video_source(song, downloads_dir, cache_index)
         items.append(_video_item(song, key, source))
+    record_ids = {str(song.get("clip_id") or "").strip()
+                  for song in records if isinstance(song, dict)
+                  and str(song.get("clip_id") or "").strip()}
+    for index, clip in enumerate(_timeline_main_clips(save_paths)):
+        if not _is_extra_for_prepare(clip, record_ids):
+            continue
+        items.append(_timeline_extra_item(
+            clip, index, downloads_dir, cache_index, save_paths))
     return items
 
 
@@ -987,6 +1097,9 @@ def set_video_source(save_paths, clip_id, video_info: dict) -> dict:
             target_index = index
             break
     if target_index is None:
+        extra = _set_extra_video_source(save_paths, clip, video_info)
+        if extra is not None:
+            return extra
         raise CoreError("clip_not_found", f"這份存檔的抓片索引找不到 clip_id【{clip}】")
 
     song = records[target_index]
@@ -1006,6 +1119,59 @@ def set_video_source(save_paths, clip_id, video_info: dict) -> dict:
     cache_index = video_cache.load_video_cache_index(_video_cache_index_file())
     item = _video_item(song, save_state.song_key(song, target_index),
                        video_cache.describe_video_source(song, downloads_dir, cache_index))
+    item["cache_cleared"] = cleared
+    if warnings:
+        item["warnings"] = warnings
+    return item
+
+
+def _set_extra_video_source(save_paths, clip_id: str, video_info: dict):
+    """時間軸額外插入片段的換源：寫回 video_config.json 該片段（不污染抓片索引）。"""
+    from core import timeline_ops
+
+    config_path = str((save_paths or {}).get("video_config") or "").strip()
+    if not config_path or not os.path.isfile(config_path):
+        return None
+    try:
+        video_config = timeline_ops.load_video_config(config_path)
+    except Exception:  # noqa: BLE001 - 當作不是可換源的時間軸片段，回原本的 clip_not_found
+        return None
+    clips = video_config.get("main") or []
+    target_index = next(
+        (i for i, item in enumerate(clips) if isinstance(item, dict)
+         and str(item.get("clip_id") or "") == clip_id), None)
+    if target_index is None:
+        return None
+    clip = clips[target_index]
+    info = _plain(dict(video_info))
+    clip["video_info_match"] = info
+    clip["video_info_list"] = [info]
+    song = _timeline_song(dict(clip, video_info_match=info, video_info_list=[info]))
+    downloads_dir = resolve_data_path(DOWNLOADS_DIR)
+    cache_index = video_cache.load_video_cache_index(_video_cache_index_file())
+    source = video_cache.describe_video_source(song, downloads_dir, cache_index)
+    candidate = ""
+    for key in ("path", "local_path", "video_path", "file_path"):
+        raw = str(info.get(key) or "").strip()
+        if raw and is_artifact_valid(resolve_data_path(raw)):
+            candidate = raw
+            break
+    if not candidate:
+        expected = os.path.join(downloads_dir, source.get("clip_file") or "")
+        if source.get("clip_file") and is_artifact_valid(expected):
+            candidate = expected
+    if candidate:
+        clip["video"] = candidate
+    timeline_ops.save_video_config(config_path, video_config)
+
+    warnings = []
+    cleared = False
+    try:
+        cleared = _clear_video_cache(song)
+    except Exception as exc:  # noqa: BLE001 - 清快取標記失敗不該讓「已換源」回滾
+        warnings.append(f"清除影片快取標記失敗（下次下載仍會重下，不影響配源）：{exc}")
+    item = _timeline_extra_item(
+        clip, target_index, downloads_dir, cache_index, save_paths)
     item["cache_cleared"] = cleared
     if warnings:
         item["warnings"] = warnings

@@ -32,7 +32,9 @@ from core.timeline_ops import (
     create_b30_template_clip,
     delete_main_clip,
     delete_oped_page,
+    find_clip_index,
     import_transition_video,
+    list_inserted_clips,
     load_video_config,
     move_main_clip,
     move_oped_page,
@@ -43,6 +45,7 @@ from core.timeline_ops import (
     sort_main_clips_countdown,
     split_timeline_clip,
     start_background_clip_download,
+    restart_inserted_clip_download,
 )
 
 MUTATING_EVENTS = (
@@ -588,6 +591,8 @@ def insert_main_clip(save_paths, kind, payload, *, section="main", current_idx=0
             )
 
         _store_relative_assets(new_clip)
+        new_clip["inserted"] = True
+        new_clip["insert_kind"] = kind
         index = add_main_clip(video_config, new_clip, insert_at=insert_at)
         save_video_config(config_path, video_config)
 
@@ -632,6 +637,35 @@ def insert_main_clip(save_paths, kind, payload, *, section="main", current_idx=0
     return result
 
 
+def delete_clip_by_id(save_paths, clip_id, *, section="main") -> dict:
+    """依 clip_id 刪除一段並寫回；實際刪除走既有 `apply_event({"type": "delete"})`。
+
+    回傳 `{"clip_id", "section", "index", "deleted_index", "remaining"}`：
+    `index` 是刪除後 core 建議的選取索引。
+    """
+    config_path = str((save_paths or {}).get("video_config") or "").strip()
+    if not config_path:
+        raise CoreError("video_config_missing", "存檔路徑組缺少 video_config，無法刪除片段")
+    name = str(section or "main").strip() or "main"
+    video_config = load_video_config(config_path)
+    deleted_index = find_clip_index(video_config, name, clip_id)
+    result = apply_event(
+        video_config, EditSelection(name, deleted_index, 0), {"type": "delete"})
+    save_video_config(config_path, video_config)
+    remaining = len(video_config.get(name) or [])
+    return {
+        "clip_id": str(clip_id or ""),
+        "section": name,
+        "index": int(result.selection.idx),
+        "deleted_index": deleted_index,
+        "remaining": remaining,
+    }
+
+
+# 與 timeline_ops 的別名對齊，避免兩個入口各寫一套。
+delete_clip = delete_clip_by_id
+
+
 __all__ = [
     "INSERT_KINDS",
     "MUTATING_EVENTS",
@@ -639,7 +673,11 @@ __all__ = [
     "EditSelection",
     "EditResult",
     "apply_event",
+    "delete_clip",
+    "delete_clip_by_id",
     "insert_main_clip",
+    "list_inserted_clips",
+    "restart_inserted_clip_download",
     "select_event",
     "set_trim_event",
 ]

@@ -5,15 +5,27 @@
 """
 from __future__ import annotations
 
-import json
 import os
-import re
 
 from nicegui import ui
 
 from core import timeline_commands, timeline_ops
 from core.variables import REVERSE_LEVEL_LABELS
 from ui_nicegui import i18n, widgets
+from ui_nicegui.pages.edit_inserted_panel import (
+    BG_POLL_SECONDS,
+    _active_bg_job,
+    _bg_dismiss,
+    _bg_failure_text,
+    _bg_job_view,
+    _bg_poll,
+    _bg_reload,
+    _find_bg_job,
+    _last_log,
+    _strip_failure_prefix,
+    _watch_bg_notify,
+    background_status_block,
+)
 
 # 插入位置三選：UI 文案 key → `timeline_ops.resolve_insert_index` 的 mode。
 INSERT_MODE_OPTIONS = {
@@ -21,10 +33,6 @@ INSERT_MODE_OPTIONS = {
     "n1_b30_boundary": "edit.insert.mode_n1_b30",
     "end": "edit.insert.mode_end",
 }
-
-# T13 背景下載的輪詢週期（秒）：任務表是記憶體快照，每 2 秒讀一次很便宜。
-BG_POLL_SECONDS = 2.0
-
 
 # ---------------------------------------------------------------- 派發
 def insert_form(kind: str, session, state: dict, refresh) -> None:
@@ -251,144 +259,6 @@ def insert_handler(session, state: dict, refresh, label: str, kind: str,
         await after_insert(session, state, refresh, data)
     return on_insert
 
-
-# ---------------------------------------------------------------- T13 背景下載狀態列
-def background_status_block(session, state: dict, refresh) -> None:
-    """T13 背景下載狀態列：每 2 秒看一次任務表，ok／failed／任務消失就停；重載後接回在跑任務並補上通知監聽。"""
-    if not state.get("insert_bg"):
-        active = _active_bg_job(session)
-        if active is not None:
-            state["insert_bg"] = {"save_id": str(session.save_id or ""),
-                                  "clip_id": str(active.get("clip_id") or ""),
-                                  "job_id": str(active.get("job_id") or "")}
-    if not state.get("insert_bg"):
-        return
-    _watch_bg_notify(session, state, state["insert_bg"])
-
-    @ui.refreshable
-    def block() -> None:
-        info = dict(state.get("insert_bg") or {})
-        if not info:
-            return
-        job = _find_bg_job(session, info)
-        text, css, done = _bg_job_view(job, session.language)
-        prefix = f"[{info.get('clip_id')}] " if info.get("clip_id") else ""
-        ui.label(prefix + text).classes(f"text-xs break-all {css}")
-        if done:
-            with ui.row().classes("gap-1 flex-wrap"):
-                ui.button(i18n.t("edit.bg.dismiss", session.language),
-                          on_click=_bg_dismiss(session, state, info, block)).props(
-                    "dense flat no-caps")
-                if str((job or {}).get("status") or "") == "ok":
-                    ui.button(i18n.t("edit.bg.reload", session.language),
-                              on_click=_bg_reload(state, refresh)).props(
-                        "dense flat no-caps")
-        else:
-            ui.timer(BG_POLL_SECONDS, _bg_poll(block), once=True)
-
-    block()
-
-
-def _active_bg_job(session):
-    """本存檔仍在跑（pending/running）的背景下載任務；沒有就回 None。"""
-    jobs = timeline_ops.get_background_download_jobs(str(session.save_id or ""))
-    return next((dict(j) for j in jobs if str(j.get("status") or "") in ("pending", "running")), None)
-
-
-def _find_bg_job(session, info: dict):
-    jobs = timeline_ops.get_background_download_jobs(str(session.save_id or ""))
-    return next((dict(j) for j in jobs if str(j.get("job_id") or "") == str(info.get("job_id") or "")), None)
-
-
-def _last_log(job: dict) -> str:
-    entries = job.get("log") or []
-    return str((entries[-1] or {}).get("message") or "") if entries else ""
-
-_BOT_ERROR_RE = re.compile(r"sign\s+in\s+to\s+confirm\b[^\n]{0,120}\bbot\b|detected\s+as\s+a\s+bot|bot\s*detection|人[机機][验驗][证證]|bot\s*[检檢][测測]", re.I)
-_FAILURE_PREFIXES = ("背景下載失敗", "后台下载失败", "下載失敗", "下载失败")
-
-def _strip_failure_prefix(text) -> str:
-    value = str(text or "").strip()
-    prefix = next((p for p in _FAILURE_PREFIXES if value.startswith(p)), "")
-    return value[len(prefix):].lstrip("：:").strip() if prefix else value
-
-def _bg_failure_text(error, log, lang=None) -> str:
-    """失敗文案去重：主文與日誌末條相同／互相包含時只顯示一次；Bot 報錯轉中文提示。"""
-    main = _strip_failure_prefix(error) or i18n.t("common.unknown_error", lang)
-    tail = _strip_failure_prefix(log)
-    if _BOT_ERROR_RE.search(main) or _BOT_ERROR_RE.search(tail):
-        return i18n.t("edit.bg.youtube_bot", lang)
-    if tail and tail not in main and main not in tail:
-        return i18n.t("edit.bg.failed", lang, error=main, log=tail)
-    return i18n.t("edit.bg.failed_brief", lang, error=main)
-
-def _bg_job_view(job, lang=None):
-    """任務快照 → (顯示文字, 顏色 class, 是否已結束)；結束＝ok／failed／查無任務。"""
-    if job is None:
-        return (i18n.t("edit.bg.closed", lang), "wb-muted", True)
-    status = str(job.get("status") or "")
-    if status == "ok":
-        if not job.get("synced", True):
-            return (i18n.t("edit.bg.write_failed", lang,
-                           error=_last_log(job) or i18n.t("edit.bg.see_log", lang)), "wb-warn", True)
-        return (i18n.t("edit.bg.done", lang), "wb-ok", True)
-    if status == "failed":
-        return (_bg_failure_text(job.get("error"), _last_log(job), lang), "wb-err", True)
-    return (i18n.t("edit.bg.running", lang), "wb-info", False)
-
-def _watch_bg_notify(session, state: dict, info: dict) -> None:
-    """背景下載結束時全域彈窗＋活動記錄，切離素材庫分頁也不漏報；同任務只裝一次監聽。"""
-    job_id = str(info.get("job_id") or "")
-    watched = state.setdefault("insert_bg_watched", set())
-    if job_id in watched:
-        return
-    watched.add(job_id)
-
-    def on_check() -> None:
-        if not widgets.ui_alive():
-            return
-        job = _find_bg_job(session, info)
-        text, css, done = _bg_job_view(job, session.language)
-        if not done:
-            ui.timer(BG_POLL_SECONDS, on_check, once=True)
-            return
-        status = str((job or {}).get("status") or "")
-        key = (job_id, str((job or {}).get("started_at") or ""), status, bool((job or {}).get("synced", True)))
-        seen = state.setdefault("insert_bg_notified", set())
-        if status not in ("ok", "failed") or key in seen:
-            return
-        seen.add(key)
-        msg = (f"[{info.get('clip_id')}] " if info.get("clip_id") else "") + text
-        level, kind, ms = (("error", "negative", 0) if status == "failed"
-                           else ("warn", "warning", 0) if css == "wb-warn" else ("ok", "positive", 5000))
-        session.log(msg, level)
-        ui.notify(msg, type=kind, close_button=True, timeout=ms)
-    ui.timer(BG_POLL_SECONDS, on_check, once=True)
-
-def _bg_poll(block):
-    async def on_tick() -> None:
-        if widgets.ui_alive():
-            block.refresh()
-    return on_tick
-
-def _bg_reload(state: dict, refresh):
-    """下載完成後清片段快取並重載畫面與播放器，讓剛寫回的 video 欄立刻生效。"""
-    async def on_reload() -> None:
-        state["clips"] = []
-        await refresh()
-        if widgets.ui_alive():
-            ui.run_javascript(
-                "window.chugenLoadPlayer && window.chugenLoadPlayer(%s, %d);"
-                % (json.dumps(state.get("section") or "main"), int(state.get("idx") or 0)))
-    return on_reload
-
-def _bg_dismiss(session, state: dict, info: dict, block):
-    def on_dismiss() -> None:
-        timeline_ops.dismiss_background_download_job(
-            str(session.save_id or ""), str(info.get("clip_id") or ""))
-        state["insert_bg"] = None
-        block.refresh()
-    return on_dismiss
 
 __all__ = [
     "BG_POLL_SECONDS", "INSERT_MODE_OPTIONS", "after_insert", "background_status_block",

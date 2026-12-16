@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
+import uuid
 from unittest import mock
 
 APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -509,6 +510,128 @@ class BackgroundDownloadJobTest(SaveFixture):
         self.assertTrue(job["synced"])
         self.assertTrue(job["video_path"].endswith("4321-MASTER.mp4"))
         self.assertTrue(self._main()[0]["video"].endswith("4321-MASTER.mp4"))
+
+
+class InsertedClipsStatusTest(unittest.TestCase):
+    """已插入素材狀態清單與依片段識別重新啟動背景下載（工作區 _tmp，不碰真實存檔）。"""
+
+    def setUp(self):
+        self.tmp = os.path.join(APP_ROOT, "_tmp", f"test_inserted_{uuid.uuid4().hex}")
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.save_dir = os.path.join(self.tmp, "b30_datas", "player", "20260101_120000")
+        self.image_dir = os.path.join(self.save_dir, "images")
+        self.downloads_dir = os.path.join(self.tmp, "videos", "downloads")
+        for folder in (self.image_dir, os.path.join(self.image_dir, "background"),
+                       self.downloads_dir):
+            os.makedirs(folder, exist_ok=True)
+        self.save_id = os.path.basename(self.save_dir)
+        self.paths = {
+            "raw_file": os.path.join(self.save_dir, "b30_raw.json"),
+            "data_file": os.path.join(self.save_dir, "b30_config.json"),
+            "meta_file": os.path.join(self.save_dir, "save_meta.json"),
+            "config_yt": os.path.join(self.save_dir, "b30_config_youtube.json"),
+            "config_bi": os.path.join(self.save_dir, "b30_config_bilibili.json"),
+            "custom_style": os.path.join(self.save_dir, "customization.json"),
+            "video_config": os.path.join(self.save_dir, "video_configs.json"),
+            "old_video_config": os.path.join(self.save_dir, "old_video_configs.json"),
+            "exported_b30_search_config": os.path.join(self.save_dir, "exported.json"),
+            "image_dir": self.image_dir,
+            "output_video_dir": os.path.join(self.save_dir, "videos"),
+        }
+        paths.save_config(self.paths["data_file"], [
+            {"clip_id": "Best_1", "id": 1, "song_name": "原本曲", "level_index": 3},
+        ])
+        self.video_file = os.path.join(self.downloads_dir, "manual-ready.mp4")
+        with open(self.video_file, "wb") as handle:
+            handle.write(b"fake-video-bytes")
+        old_card = {**make_main_clip("Other_2"), "is_other_card": True}
+        for key in ("score", "rating", "artist"):
+            old_card.pop(key, None)
+        main = [
+            make_main_clip("Best_1"),
+            make_main_clip("Other_1"),
+            old_card,
+            {**make_main_clip("Custom_1"), "clip_id": "Custom_1", "score": 1009000,
+             "artist": "自訂", "video": self.video_file},
+            {"clip_id": "Trans_1", "song_name": "過渡", "is_transition": True,
+             "duration": 3, "start": 0, "end": 3, "video": ""},
+            {**make_main_clip("Best_9"), "inserted": True, "insert_kind": "b30_song"},
+        ]
+        main[1].update({"is_other_card": True, "score": 1009000, "artist": "A"})
+        TLO.save_video_config(self.paths["video_config"],
+                              {"intro": [], "main": main, "ending": []})
+        self.addCleanup(self._cleanup_jobs)
+
+    def _cleanup_jobs(self):
+        TLO._join_background_download_threads(timeout=5.0)
+        for job in TLO.get_background_download_jobs(self.save_id):
+            TLO.dismiss_background_download_job(job.get("save_id"), job.get("clip_id"))
+
+    def test_lists_all_extra_kinds_with_status_fields(self):
+        rows = TLO.list_inserted_clips(self.paths, save_id=self.save_id)
+        ids = [row["clip_id"] for row in rows]
+        self.assertNotIn("Best_1", ids)
+        self.assertEqual(ids, ["Other_1", "Other_2", "Custom_1", "Trans_1", "Best_9"])
+        by_id = {row["clip_id"]: row for row in rows}
+        self.assertEqual(by_id["Other_1"]["kind"], "template")
+        self.assertEqual(by_id["Other_2"]["kind"], "old_card")
+        self.assertEqual(by_id["Custom_1"]["kind"], "custom")
+        self.assertEqual(by_id["Trans_1"]["kind"], "transition")
+        self.assertEqual(by_id["Best_9"]["kind"], "song")
+        for key in ("index", "clip_id", "kind", "song_name", "level_label",
+                    "video_exists", "status", "download_status", "error_summary"):
+            self.assertIn(key, by_id["Other_1"])
+        self.assertEqual(by_id["Custom_1"]["status"], "ready")
+        self.assertTrue(by_id["Custom_1"]["video_exists"])
+        self.assertEqual(by_id["Trans_1"]["status"], "missing")
+        self.assertFalse(by_id["Trans_1"]["can_redownload"])
+        self.assertTrue(by_id["Other_1"]["can_redownload"])
+        self.assertEqual(rows[1]["index"], 2)
+
+    def test_restart_uses_latest_clip_and_global_config(self):
+        captured = {}
+
+        def fake_start(save_id, clip_id, record, config_path, videos_dir, g_config):
+            captured.update(save_id=save_id, clip_id=clip_id, record=dict(record),
+                            config_path=config_path, videos_dir=videos_dir,
+                            g_config=dict(g_config))
+            return {"job_id": f"{save_id}:{clip_id}", "clip_id": clip_id,
+                    "status": "pending", "error": "", "log": [], "synced": False}
+
+        with mock.patch.object(TLO, "start_background_clip_download",
+                               side_effect=fake_start), \
+             mock.patch.object(TLO, "read_global_config",
+                               return_value={"DOWNLOADER": "bilibili",
+                                             "PROXY_ADDRESS": "127.0.0.1:7890"}):
+            snapshot = TLO.restart_inserted_clip_download(self.paths, "Other_1")
+        self.assertEqual(snapshot["job_id"], f"{self.save_id}:Other_1")
+        self.assertEqual(captured["save_id"], self.save_id)
+        self.assertEqual(captured["clip_id"], "Other_1")
+        self.assertEqual(captured["g_config"]["DOWNLOADER"], "bilibili")
+        self.assertEqual(captured["record"]["song_name"], "曲 Other_1")
+
+    def test_restart_accepts_save_id_first_and_reports_failed_job(self):
+        patcher = mock.patch("core.fetch_settings.init_downloader",
+                             return_value=_RaisingDownloader())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with mock.patch.object(TLO, "DOWNLOADS_DIR", self.downloads_dir), \
+             mock.patch.object(TLO, "read_global_config", return_value={}):
+            job = TLO.restart_inserted_clip_download(
+                self.save_id, "Other_1", self.paths, self.downloads_dir)
+        self.assertTrue(job["job_id"])
+        deadline = time.monotonic() + 8.0
+        final = None
+        while time.monotonic() < deadline:
+            rows = TLO.list_inserted_clips(self.paths, self.save_id)
+            row = next(item for item in rows if item["clip_id"] == "Other_1")
+            if row["status"] == "failed":
+                final = row
+                break
+            time.sleep(0.02)
+        self.assertIsNotNone(final, "背景下載失敗後狀態清單要回報 failed")
+        self.assertIn("crawler 模擬失敗", final["error_summary"])
+        self.assertEqual(final["download_status"], "failed")
 
 
 if __name__ == "__main__":

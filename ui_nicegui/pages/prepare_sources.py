@@ -155,9 +155,13 @@ def _load_rows(paths: dict) -> dict:
         cards[str(song.get("clip_id") or "")] = save_state.card_status(
             song, paths, sources, key)
     for row in rows:
-        card = cards.get(str(row.get("clip_id") or ""), {})
-        row["card_ok"] = card.get("status") == "ok"
-        row["card_path"] = str(card.get("path") or "")
+        if row.get("from_timeline"):
+            row["card_ok"] = bool(row.get("card_ok"))
+            row["card_path"] = str(row.get("card_path") or "")
+        else:
+            card = cards.get(str(row.get("clip_id") or ""), {})
+            row["card_ok"] = card.get("status") == "ok"
+            row["card_path"] = str(card.get("path") or "")
         row["candidates"] = [
             {"id": item.get("id") or item.get("aid") or "",
              "label": f"{item.get('id') or item.get('aid')}｜{str(item.get('title') or '')[:48]}"}
@@ -175,14 +179,15 @@ def _filtered(state: dict) -> list:
         if query and query not in name:
             return False
         cached = str(row.get("cache_status") or "")
+        has_video = cached in ("cached", "local_ok")
         if state["filter"] == "missing_card":
             return not row.get("card_ok")
         if state["filter"] == "missing_video":
-            return cached != "cached"
+            return not has_video
         if state["filter"] == "no_source":
             return not row.get("current_url")
         if state["filter"] == "ready":
-            return bool(row.get("card_ok")) and cached == "cached"
+            return bool(row.get("card_ok")) and has_video
         return True
 
     return [row for row in state["rows"] if keep(row)]
@@ -253,7 +258,9 @@ def _clip_row(state: dict, row: dict, refresher, lang: str) -> None:
                         else "prepare.sources.card_missing", lang)
     with ui.row().classes("w-full items-center gap-2 py-1 px-1 cursor-pointer" +
                           (" wb-row-on" if active else "")).on("click", on_pick):
-        ui.label(str(row.get("clip_id") or "")).classes("text-[11px] wb-muted w-16")
+        if row.get("from_timeline"):
+            ui.label(i18n.t("prepare.sources.from_timeline", lang)).classes("text-[10px] wb-warn")
+        ui.label(str(row.get("clip_id") or "")).classes("text-[11px] wb-muted w-20")
         ui.label(str(row.get("song_name") or "")).classes("text-sm flex-1 truncate")
         ui.label(str(row.get("level_label") or "")).classes("text-[11px] wb-muted w-20")
         ui.label(card_label).classes(

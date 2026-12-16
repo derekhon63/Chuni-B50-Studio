@@ -20,7 +20,7 @@ from nicegui import ui
 
 from core import clip_edit_ops, paths
 from ui_nicegui import i18n, widgets
-from ui_nicegui.pages import edit_insert_panel
+from ui_nicegui.pages import edit_insert_panel, edit_inserted_panel
 from ui_nicegui.pages.edit_inspector import (
     _as_float,
     _file_name,
@@ -52,6 +52,7 @@ def media_tab(session, state: dict, clip_id: str, refresh) -> None:
     簽名裡給既有呼叫端相容，這裡不再使用。
     """
     edit_insert_panel.sync_insert_state(session, state)
+    edit_inserted_panel.inserted_management_block(session, state, refresh)
     edit_insert_panel.background_status_block(session, state, refresh)
     insert_area(session, state, refresh)
 

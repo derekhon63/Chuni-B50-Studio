@@ -31,6 +31,7 @@ from core.paths import (
     get_video_duration,
     is_artifact_valid,
     load_config,
+    read_global_config,
     resolve_data_path,
     save_config,
 )
@@ -1441,6 +1442,232 @@ def dismiss_background_download_job(save_id: str, clip_id: str) -> None:
     """關閉（移除）某筆背景下載任務；執行緒若還在跑，結果自然被丟棄。"""
     with _BG_DL_LOCK:
         _BG_DL_JOBS.pop(_bg_job_key(str(save_id or ""), str(clip_id or "")), None)
+
+
+# ============================================================================
+# 已插入片段查詢（主軌額外插入的曲目／模版卡／自訂／過渡／舊卡）
+# ============================================================================
+
+
+def timeline_clip_kind(clip: dict) -> str:
+    """判斷主軌片段類型：song／template／custom／transition／old_card。"""
+    clip = clip if isinstance(clip, dict) else {}
+    cid = str(clip.get("clip_id") or "").strip()
+    if clip.get("is_transition") or cid.startswith("Trans_"):
+        return "transition"
+    if clip.get("is_other_card") or cid.lower().startswith("other"):
+        # 舊卡由 card_to_clip 組出，只有基本欄位；模版卡帶完整成績欄位。
+        if "score" not in clip and "artist" not in clip:
+            return "old_card"
+        return "template"
+    if cid.startswith("Custom_"):
+        return "custom"
+    return "song"
+
+
+def _base_clip_id(clip_id: str) -> str:
+    return re.sub(r"_p\d+$", "", str(clip_id or "").strip())
+
+
+def _record_clip_ids(save_paths: dict) -> set:
+    data_file = str((save_paths or {}).get("data_file") or "").strip()
+    if not data_file or not os.path.isfile(data_file):
+        return set()
+    try:
+        records = load_config(data_file, use_cache=False)
+    except (OSError, ValueError):
+        return set()
+    if not isinstance(records, list):
+        return set()
+    return {str(item.get("clip_id") or "").strip()
+            for item in records if isinstance(item, dict)
+            and str(item.get("clip_id") or "").strip()}
+
+
+def _is_extra_inserted_clip(clip: dict, record_ids: set) -> bool:
+    if not isinstance(clip, dict):
+        return False
+    if clip.get("inserted") is True or clip.get("insert_kind"):
+        return True
+    cid = str(clip.get("clip_id") or clip.get("id") or "").strip()
+    if not cid:
+        return False
+    if clip.get("is_transition") or cid.startswith(("Trans_", "Custom_", "Other_")):
+        return True
+    if clip.get("is_other_card"):
+        return True
+    if cid in record_ids or _base_clip_id(cid) in record_ids:
+        return False
+    return True
+
+
+def _save_id_of(save_paths: dict) -> str:
+    config_path = str((save_paths or {}).get("video_config") or "").strip()
+    if not config_path:
+        return ""
+    return os.path.basename(os.path.dirname(os.path.abspath(config_path)))
+
+
+def _last_job_error(job: dict) -> str:
+    error = str((job or {}).get("error") or "").strip()
+    if error:
+        return error
+    entries = (job or {}).get("log") or []
+    if entries:
+        return str((entries[-1] or {}).get("message") or "").strip()
+    return ""
+
+
+def _video_valid_of(clip: dict) -> bool:
+    raw = str((clip or {}).get("video") or "").strip()
+    if not raw:
+        return False
+    try:
+        return bool(is_artifact_valid(resolve_data_path(raw)))
+    except Exception:  # noqa: BLE001 - 壞路徑只當作無效影片
+        return False
+
+
+def list_inserted_clips(save_paths, save_id=None, *, section: str = "main") -> list[dict]:
+    """列出時間軸主軌上所有額外插入片段與其影片／背景下載狀態。
+
+    相容兩種呼叫順序：`(save_paths, save_id)` 或 `(save_id, save_paths)`；`save_id`
+    未給時由 `video_config` 的父目錄名稱推得。回傳每筆含位置索引、片段識別、類型、
+    曲名／難度、本地影片是否有效，以及背景下載即時狀態與錯誤摘要。
+    """
+    if isinstance(save_paths, str) and isinstance(save_id, dict):
+        save_paths, save_id = save_id, save_paths
+    paths = save_paths if isinstance(save_paths, dict) else {}
+    section = str(section or "main").strip() or "main"
+    config_path = str(paths.get("video_config") or "").strip()
+    if not config_path or not os.path.isfile(config_path):
+        return []
+    try:
+        video_config = load_video_config(config_path)
+    except (CoreError, OSError, ValueError):
+        return []
+    record_ids = _record_clip_ids(paths)
+    sid = str(save_id or "").strip() or _save_id_of(paths)
+    jobs = {}
+    if sid:
+        for job in get_background_download_jobs(sid):
+            cid = str(job.get("clip_id") or "")
+            if cid:
+                jobs[cid] = job
+    items = []
+    for index, clip in enumerate(video_config.get(section) or []):
+        if not _is_extra_inserted_clip(clip, record_ids):
+            continue
+        clip_id = str(clip.get("clip_id") or clip.get("id") or "").strip()
+        kind = timeline_clip_kind(clip)
+        level_index = _level_index_of(clip)
+        diff_label = REVERSE_LEVEL_LABELS.get(level_index, "MASTER")
+        video = str(clip.get("video") or "")
+        video_exists = _video_valid_of(clip)
+        job = jobs.get(clip_id) or {}
+        bg_status = str(job.get("status") or "")
+        if video_exists:
+            status = "ready"
+        elif bg_status in ("pending", "running"):
+            status = "downloading"
+        elif bg_status == "failed":
+            status = "failed"
+        else:
+            status = "missing"
+        error = _last_job_error(job) if bg_status == "failed" else ""
+        name = str(clip.get("song_name") or clip.get("title") or clip_id or "")
+        item = {
+            "index": index,
+            "idx": index,
+            "position": index,
+            "clip_id": clip_id,
+            "id": clip.get("id"),
+            "kind": kind,
+            "type": kind,
+            "song_name": name,
+            "level_index": level_index,
+            "level_label": diff_label,
+            "difficulty": diff_label,
+            "start": clip.get("start"),
+            "end": clip.get("end"),
+            "duration": clip.get("duration"),
+            "video": video,
+            "video_path": video,
+            "video_exists": video_exists,
+            "has_video": video_exists,
+            "status": status,
+            "download_status": bg_status or "idle",
+            "bg_status": bg_status,
+            "synced": bool(job.get("synced", False)) if job else False,
+            "error": error,
+            "error_summary": error,
+            "can_redownload": kind != "transition",
+            "is_transition": kind == "transition",
+            "is_other_card": bool(clip.get("is_other_card")),
+        }
+        if job:
+            item["job_id"] = str(job.get("job_id") or "")
+            item["started_at"] = str(job.get("started_at") or "")
+            item["updated_at"] = str(job.get("updated_at") or "")
+        items.append(item)
+    return items
+
+
+def restart_inserted_clip_download(save_paths, clip_id, save_id=None, videos_dir=None,
+                                   g_config=None) -> dict:
+    """依時間軸現有片段與最新全域設定重新啟動背景下載。
+
+    直接重讀 `video_configs.json` 與 `global_config.yaml`，所以原提示列關閉或頁面重整後
+    仍可重試，且設定頁剛改的來源／代理立即生效。相容 `(save_paths, clip_id)` 與
+    `(save_id, clip_id, save_paths)` 兩種呼叫順序。
+    """
+    if isinstance(save_paths, str) and isinstance(save_id, dict):
+        save_paths, save_id = save_id, save_paths
+    paths = save_paths if isinstance(save_paths, dict) else {}
+    wanted = str(clip_id or "").strip()
+    if not wanted:
+        raise CoreError("clip_id_invalid", "缺少 clip_id，無法重新啟動背景下載")
+    config_path = str(paths.get("video_config") or "").strip()
+    if not config_path or not os.path.isfile(config_path):
+        raise CoreError("video_config_missing", f"找不到剪輯配置檔：{config_path or '（未給路徑）'}")
+    video_config = load_video_config(config_path)
+    clip = next((item for item in (video_config.get("main") or [])
+                 if isinstance(item, dict)
+                 and str(item.get("clip_id") or "") == wanted), None)
+    if clip is None:
+        raise CoreError("clip_not_found", f"主軌找不到 clip_id【{wanted}】")
+    sid = str(save_id or "").strip() or _save_id_of(paths)
+    if g_config is None:
+        try:
+            g_config = read_global_config() or {}
+        except Exception:  # noqa: BLE001 - 全域配置缺失時交由 worker 回報人話
+            g_config = {}
+    return start_background_clip_download(
+        sid, wanted, dict(clip), config_path,
+        str(videos_dir or DOWNLOADS_DIR), dict(g_config or {}),
+    )
+
+
+# 舊／新呼叫端可能使用的別名（同一入口，不重寫第二套）。
+list_timeline_inserted_clips = list_inserted_clips
+list_extra_inserted_clips = list_inserted_clips
+list_inserted_materials = list_inserted_clips
+get_inserted_clips = list_inserted_clips
+retry_inserted_clip_download = restart_inserted_clip_download
+retry_background_clip_download = restart_inserted_clip_download
+restart_background_clip_download = restart_inserted_clip_download
+restart_background_download = restart_inserted_clip_download
+retry_clip_download = restart_inserted_clip_download
+
+
+def delete_inserted_clip(save_paths, clip_id, section: str = "main") -> dict:
+    """刪除主軌指定片段（轉呼叫 timeline_commands 的既有刪段流程）。"""
+    from core import timeline_commands
+
+    return timeline_commands.delete_clip_by_id(save_paths, clip_id, section=section)
+
+
+delete_clip_by_id = delete_inserted_clip
 
 
 def calc_timeline_summary(video_config: dict) -> dict:
