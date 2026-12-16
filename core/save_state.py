@@ -36,6 +36,7 @@ if __package__ in (None, ""):
 from core.paths import (
     DEFAULT_SAVE_ROOT,
     DOWNLOADS_DIR,
+    resolve_data_path,
     get_data_paths,
     get_user_base_dir,
     get_user_versions,
@@ -283,7 +284,8 @@ def video_status(song, downloads_dir=None, cache_index=None):
     """
     if cache_index is None:
         cache_index = load_video_cache_index()
-    info = describe_video_source(song, downloads_dir or DOWNLOADS_DIR, cache_index)
+    base_dir = downloads_dir or resolve_data_path(DOWNLOADS_DIR)
+    info = describe_video_source(song, base_dir, cache_index)
     state = info.get("cache_status")
     status = {
         "cached": "ok",
@@ -397,7 +399,8 @@ def derive(save_paths, username=None, downloads_dir=None, cache_index=None,
         videos[key] = video_status(match_songs.get(key, song), downloads_dir, cache_index)
         videos[key]["song_name"] = song.get("song_name") or key
         videos[key]["mtime"] = _mtime(
-            os.path.join(downloads_dir or DOWNLOADS_DIR, videos[key].get("clip_file") or ""))
+            os.path.join(downloads_dir or resolve_data_path(DOWNLOADS_DIR),
+                         videos[key].get("clip_file") or ""))
 
     manifest = load_manifest(save_paths)
     run = manifest.get("run") or {}

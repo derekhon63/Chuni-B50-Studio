@@ -32,7 +32,7 @@ from core.data_utils import (
     search_one_video,
     video_clip_name,
 )
-from core.paths import DOWNLOADS_DIR, load_config, read_global_config, save_config
+from core.paths import DOWNLOADS_DIR, load_config, read_global_config, resolve_data_path, save_config
 from core.video_cache import is_artifact_valid
 
 # 下載器名稱 → 抓片索引檔在 save_paths 裡的鍵（與 3_Confirm_Videos 的 if/elif 同一口徑）
@@ -208,7 +208,7 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
     index = load_config(config_file)
     if not isinstance(index, list):
         index = []
-    downloads_dir = downloads_dir or DOWNLOADS_DIR
+    downloads_dir = downloads_dir or resolve_data_path(DOWNLOADS_DIR)
     os.makedirs(downloads_dir, exist_ok=True)
     cache_index = load_video_cache_index()
 
