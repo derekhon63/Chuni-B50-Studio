@@ -336,104 +336,162 @@ def load_credential(credential_path):
 #                 f.write(chunk)
 #         print("完成。\n")
 
-async def download_url_from_bili(url: str, out: str, info: str, max_retries=3, proxy=None):
+_BILI_FALLBACK_STATUSES = {403, 404, 410, 429, 500, 502, 503, 504}
+
+
+def _is_akamai_bili_mirror(url: str) -> bool:
+    text = str(url or "").lower()
+    return "mirrorakam" in text or "akamaized.net" in text
+
+
+def _stream_candidate_urls(stream) -> list[str]:
+    """整理單條 B 站媒體流的候選下載 URL（主連結 + backup_url 去重，Akamai 鏡像降權放後）。"""
+    raw = []
+    primary = getattr(stream, "url", None)
+    if primary:
+        raw.append(str(primary).strip())
+    backups = getattr(stream, "backup_url", None) or []
+    if isinstance(backups, str):
+        backups = [backups]
+    for item in backups:
+        text = str(item or "").strip()
+        if text:
+            raw.append(text)
+    deduped = list(dict.fromkeys(u for u in raw if u))
+    non_akam = [u for u in deduped if not _is_akamai_bili_mirror(u)]
+    akam = [u for u in deduped if _is_akamai_bili_mirror(u)]
+    return non_akam + akam
+
+
+def _normalize_bili_urls(url, backup_urls=None) -> list[str]:
+    raw = list(url) if isinstance(url, (list, tuple)) else [url]
+    if backup_urls:
+        raw.extend(list(backup_urls) if isinstance(backup_urls, (list, tuple)) else [backup_urls])
+    return list(dict.fromkeys(str(u).strip() for u in raw if u and str(u).strip()))
+
+
+async def download_url_from_bili(url, out: str, info: str, max_retries=3, proxy=None,
+                                 backup_urls=None):
     """
-    从B站下载流文件，支持断点续传和自动重试
+    从B站下载流文件，支持断点续传、自动重试与备用 CDN 镜像切换（如 403 Forbidden）
     
     Args:
-        url: 下载URL
+        url: 主下载 URL（或候选 URL 列表）
         out: 输出文件路径
         info: 文件类型信息（用于显示）
-        max_retries: 最大重试次数
+        max_retries: 单个节点最大重试次数
+        proxy: 可选代理地址
+        backup_urls: 备用 CDN URL 列表
     """
-    # 配置超时时间（单位：秒）
+    candidates = _normalize_bili_urls(url, backup_urls)
+    if not candidates:
+        raise ValueError(f"{info} 缺少有效的下载 URL")
+
     timeout = httpx.Timeout(
         connect=30.0,    # 连接超时
         read=60.0,       # 读取超时（大文件需要较长读取时间）
         write=30.0,      
         pool=None
     )
-    
-    # 记录已下载的大小
-    downloaded_size = 0
-    retry_count = 0
-    
-    while retry_count < max_retries:
-        try:
-            # 检查是否已有部分下载的文件，实现断点续传
-            headers = HEADERS.copy()
-            if os.path.exists(out) and downloaded_size > 0:
-                # 设置Range头，从已下载的位置继续
-                headers['Range'] = f'bytes={downloaded_size}-'
-                print(f"\n      -- [尝试续传，从 {downloaded_size} 字节处继续]")
-            
-            async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True,
-                                         proxy=proxy) as sess:
-                resp = await sess.get(url)
-                
-                # 检查响应状态
-                if resp.status_code == 416:  # Range Not Satisfiable
-                    # 文件可能已经下载完成
-                    if os.path.exists(out) and os.path.getsize(out) >= int(resp.headers.get('content-length', 0)):
-                        print(f"      -- [{info} 已经下载完成]")
+
+    last_error = None
+    for idx, current_url in enumerate(candidates):
+        has_next = idx + 1 < len(candidates)
+        downloaded_size = 0
+        retry_count = 0
+
+        while retry_count < max_retries:
+            try:
+                headers = HEADERS.copy()
+                if os.path.exists(out) and downloaded_size > 0:
+                    headers['Range'] = f'bytes={downloaded_size}-'
+                    print(f"\n      -- [尝试续传，从 {downloaded_size} 字节处继续]")
+
+                async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True,
+                                             proxy=proxy) as sess:
+                    resp = await sess.get(current_url)
+
+                    if resp.status_code == 416:  # Range Not Satisfiable
+                        if os.path.exists(out) and os.path.getsize(out) >= int(resp.headers.get('content-length', 0)):
+                            print(f"      -- [{info} 已经下载完成]")
+                            return
+
+                    resp.raise_for_status()
+
+                    total_length = resp.headers.get('content-length')
+                    if total_length:
+                        total_length = int(total_length)
+                        if 'Range' in headers:
+                            total_length += downloaded_size
+
+                    mode = 'ab' if downloaded_size > 0 else 'wb'
+                    with open(out, mode) as f:
+                        process = downloaded_size
+
+                        async for chunk in resp.aiter_bytes(1024 * 1024):  # 1MB chunks
+                            if not chunk:
+                                break
+
+                            f.write(chunk)
+                            process += len(chunk)
+
+                            if total_length:
+                                percentage = (process / total_length) * 100
+                                print(f'      -- [正在从bilibili下载流: {info} {percentage:.2f}%]', end='\r')
+                            else:
+                                print(f'      -- [正在从bilibili下载流: {info} 已下载 {process/1024/1024:.2f}MB]', end='\r')
+
+                        downloaded_size = process
+
+                        if total_length and downloaded_size < total_length:
+                            raise Exception(f"下载不完整: {downloaded_size}/{total_length}")
+
+                        print(f"\n      -- [{info} 下载完成，共 {downloaded_size/1024/1024:.2f}MB]")
                         return
-                
-                resp.raise_for_status()
-                
-                # 获取总大小
-                total_length = resp.headers.get('content-length')
-                if total_length:
-                    total_length = int(total_length)
-                    # 如果是续传，调整总大小
-                    if 'Range' in headers:
-                        total_length += downloaded_size
-                
-                # 以追加模式打开文件
-                mode = 'ab' if downloaded_size > 0 else 'wb'
-                with open(out, mode) as f:
-                    process = downloaded_size
-                    
-                    async for chunk in resp.aiter_bytes(1024 * 1024):  # 1MB chunks
-                        if not chunk:
-                            break
-                        
-                        f.write(chunk)
-                        process += len(chunk)
-                        
-                        if total_length:
-                            percentage = (process / total_length) * 100
-                            print(f'      -- [正在从bilibili下载流: {info} {percentage:.2f}%]', end='\r')
-                        else:
-                            print(f'      -- [正在从bilibili下载流: {info} 已下载 {process/1024/1024:.2f}MB]', end='\r')
-                    
-                    downloaded_size = process
-                    
-                    # 检查是否下载完整
-                    if total_length and downloaded_size < total_length:
-                        raise Exception(f"下载不完整: {downloaded_size}/{total_length}")
-                    
-                    print(f"\n      -- [{info} 下载完成，共 {downloaded_size/1024/1024:.2f}MB]")
-                    return
-                    
-        except (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.ReadError, 
-                httpx.RemoteProtocolError, httpx.NetworkError) as e:
-            retry_count += 1
-            if retry_count < max_retries:
-                wait_time = 2 ** retry_count  # 指数退避：2,4,8秒
-                print(f"\n      -- [下载中断: {str(e)[:50]}...]")
-                print(f"      -- [等待 {wait_time} 秒后重试 ({retry_count}/{max_retries})...]")
-                
-                # 记录已下载的文件大小
-                if os.path.exists(out):
-                    downloaded_size = os.path.getsize(out)
-                
-                await asyncio.sleep(wait_time)
-            else:
-                print(f"\n      -- [下载失败，已重试 {max_retries} 次]")
+
+            except httpx.HTTPStatusError as e:
+                last_error = e
+                status = e.response.status_code if e.response is not None else None
+                if status in _BILI_FALLBACK_STATUSES and has_next:
+                    print(f"\n      -- [{info} 节点返回 HTTP {status}，切换备用镜像 ({idx + 2}/{len(candidates)})]")
+                    if os.path.exists(out):
+                        try:
+                            os.remove(out)
+                        except OSError:
+                            pass
+                    break
+                print(f"\n      -- [下载出错: {str(e)}]")
                 raise
-        except Exception as e:
-            print(f"\n      -- [下载出错: {str(e)}]")
-            raise
+            except (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.ReadError, 
+                    httpx.RemoteProtocolError, httpx.NetworkError) as e:
+                last_error = e
+                retry_count += 1
+                if retry_count < max_retries:
+                    wait_time = 2 ** retry_count  # 指数退避：2,4,8秒
+                    print(f"\n      -- [下载中断: {str(e)[:50]}...]")
+                    print(f"      -- [等待 {wait_time} 秒后重试 ({retry_count}/{max_retries})...]")
+
+                    if os.path.exists(out):
+                        downloaded_size = os.path.getsize(out)
+
+                    await asyncio.sleep(wait_time)
+                elif has_next:
+                    print(f"\n      -- [{info} 当前节点重试用尽，切换备用镜像 ({idx + 2}/{len(candidates)})]")
+                    if os.path.exists(out):
+                        try:
+                            os.remove(out)
+                        except OSError:
+                            pass
+                    break
+                else:
+                    print(f"\n      -- [下载失败，已重试 {max_retries} 次]")
+                    raise
+            except Exception as e:
+                print(f"\n      -- [下载出错: {str(e)}]")
+                raise
+
+    if last_error is not None:
+        raise last_error
 
 
 def _pick_bili_streams_compat(detecter, high_res):
@@ -609,8 +667,10 @@ async def bilibili_download(bvid, credential, output_name, output_path, high_res
     flv_temp, video_temp, audio_temp = _bili_temp_paths(output_name, output_path)
 
     if is_flv_mp4:
-        # FLV 流下载（增加重试次数）
-        await download_url_from_bili(video_stream.url, flv_temp, "FLV 音视频", max_retries=5, proxy=proxy)
+        # FLV 流下载（增加重试次数与备用镜像切换）
+        flv_urls = _stream_candidate_urls(video_stream)
+        flv_extra = {"backup_urls": flv_urls[1:]} if len(flv_urls) > 1 else {}
+        await download_url_from_bili(flv_urls[0], flv_temp, "FLV 音视频", max_retries=5, proxy=proxy, **flv_extra)
         error = merge_streams([flv_temp], output_file)
         if error:
             kept = stash_failed_streams([flv_temp], output_name)
@@ -619,14 +679,18 @@ async def bilibili_download(bvid, credential, output_name, output_path, high_res
             os.remove(flv_temp)
         print(f"下载完成，存储为: {output_name}.mp4")
     else:
-        # MP4 流下载（增加重试次数）
+        # MP4 流下载（增加重试次数与备用镜像切换）
         # 这句判空在使用点重复一遍：上面那句是 `not is_flv_mp4 and audio_stream is None`
         # 的合成式，"判过非空"这个结论在静态检查里带不进这个分支（运行时真到不了——
         # 上面已经拦过了）。放在下载之前，万一将来有人挪动守卫，也不会先落一半临时文件。
         if audio_stream is None:
             raise UserFacingDownloadError(no_stream)
-        await download_url_from_bili(video_stream.url, video_temp, "视频流", max_retries=5, proxy=proxy)
-        await download_url_from_bili(audio_stream.url, audio_temp, "音频流", max_retries=5, proxy=proxy)
+        v_urls = _stream_candidate_urls(video_stream)
+        a_urls = _stream_candidate_urls(audio_stream)
+        v_extra = {"backup_urls": v_urls[1:]} if len(v_urls) > 1 else {}
+        a_extra = {"backup_urls": a_urls[1:]} if len(a_urls) > 1 else {}
+        await download_url_from_bili(v_urls[0], video_temp, "视频流", max_retries=5, proxy=proxy, **v_extra)
+        await download_url_from_bili(a_urls[0], audio_temp, "音频流", max_retries=5, proxy=proxy, **a_extra)
 
         print(f"下载完成，正在合并视频和音频")
         error = merge_streams([video_temp, audio_temp], output_file)

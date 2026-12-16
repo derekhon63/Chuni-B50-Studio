@@ -490,6 +490,126 @@ class YoutubeBotErrorTest(unittest.TestCase):
                 self.assertIn("获取信息失败", str(info_ctx.exception))
 
 
+class BilibiliBackupUrlFallbackTest(unittest.TestCase):
+    def test_candidate_urls_dedupe_and_deprioritize_akamai(self):
+        import types
+
+        stream = types.SimpleNamespace(
+            url="https://upos-hz-mirrorakam.akamaized.net/a.m4s",
+            backup_url=[
+                "https://upos-sz-mirrorcos.bilivideo.com/a.m4s",
+                "https://upos-hz-mirrorakam.akamaized.net/a.m4s",
+                "https://upos-sz-mirrorali.bilivideo.com/a.m4s",
+            ],
+        )
+        self.assertEqual(
+            crawler._stream_candidate_urls(stream),
+            [
+                "https://upos-sz-mirrorcos.bilivideo.com/a.m4s",
+                "https://upos-sz-mirrorali.bilivideo.com/a.m4s",
+                "https://upos-hz-mirrorakam.akamaized.net/a.m4s",
+            ],
+        )
+
+    def test_download_url_from_bili_falls_back_on_403(self):
+        import asyncio
+        import httpx
+
+        requested = []
+
+        class _FakeResponse:
+            def __init__(self, url, status_code, payload=b""):
+                self.status_code = status_code
+                self._payload = payload
+                self.headers = {"content-length": str(len(payload))} if payload else {}
+                self._req = httpx.Request("GET", url)
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise httpx.HTTPStatusError(
+                        f"Client error '{self.status_code}' for url '{self._req.url}'",
+                        request=self._req,
+                        response=httpx.Response(self.status_code, request=self._req),
+                    )
+
+            async def aiter_bytes(self, _chunk_size):
+                yield self._payload
+
+        class _FakeClient:
+            def __init__(self, **_kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def get(self, url):
+                requested.append(url)
+                if "mirrorakam" in url:
+                    return _FakeResponse(url, 403)
+                return _FakeResponse(url, 200, b"video-bytes")
+
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch.object(crawler.httpx, "AsyncClient", _FakeClient), \
+             contextlib.redirect_stdout(io.StringIO()):
+            out_file = os.path.join(folder, "stream.m4s")
+            asyncio.run(crawler.download_url_from_bili(
+                "https://upos-hz-mirrorakam.akamaized.net/v.m4s",
+                out_file,
+                "视频流",
+                max_retries=2,
+                backup_urls=["https://upos-sz-mirrorcos.bilivideo.com/v.m4s"],
+            ))
+            with open(out_file, "rb") as handle:
+                self.assertEqual(handle.read(), b"video-bytes")
+        self.assertEqual(requested, [
+            "https://upos-hz-mirrorakam.akamaized.net/v.m4s",
+            "https://upos-sz-mirrorcos.bilivideo.com/v.m4s",
+        ])
+
+    def test_download_url_from_bili_raises_when_all_mirrors_403(self):
+        import asyncio
+        import httpx
+
+        class _Always403Client:
+            def __init__(self, **_kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def get(self, url):
+                req = httpx.Request("GET", url)
+                resp = httpx.Response(403, request=req)
+
+                class _Resp:
+                    status_code = 403
+                    headers = {}
+
+                    def raise_for_status(self):
+                        raise httpx.HTTPStatusError("403", request=req, response=resp)
+
+                return _Resp()
+
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch.object(crawler.httpx, "AsyncClient", _Always403Client), \
+             contextlib.redirect_stdout(io.StringIO()):
+            out_file = os.path.join(folder, "stream.m4s")
+            with self.assertRaises(httpx.HTTPStatusError):
+                asyncio.run(crawler.download_url_from_bili(
+                    "https://m1.example/v.m4s",
+                    out_file,
+                    "视频流",
+                    max_retries=1,
+                    backup_urls=["https://m2.example/v.m4s"],
+                ))
+
+
 class CrawlerBoundaryTest(unittest.TestCase):
     def test_crawler_imports_no_ui_or_legacy_modules(self):
         with open(CORE_FILE, "r", encoding="utf-8") as handle:
