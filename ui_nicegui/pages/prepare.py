@@ -119,8 +119,10 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
             if chosen["name"]:
                 caps = next((t.get("capabilities") for t in options
                              if t["name"] == chosen["name"]), {}) or {}
-                draws = "、".join(caps.get("draw") or [])[:120]
-                edits = "、".join(caps.get("edit") or [])[:120]
+                draws = "、".join(i18n.theme_capability_label(x, lang)
+                                  for x in (caps.get("draw") or []))[:120]
+                edits = "、".join(i18n.theme_capability_label(x, lang)
+                                  for x in (caps.get("edit") or []))[:120]
                 ui.label(i18n.t("prepare.template.draws", lang, list=draws)).classes(
                     "text-[11px] wb-muted")
                 ui.label(i18n.t("prepare.template.edits", lang, list=edits)).classes(
@@ -194,7 +196,8 @@ def _produce_card(session, state: dict, body) -> None:
                 ui.label(i18n.t("prepare.produce.plan_failed", lang, note=note)).classes(
                     "text-xs wb-warn")
                 return
-            stage = plan["stage_label"] or plan["stage"] or "—"
+            stage = i18n.stage_label(plan.get("stage"), lang,
+                                     fallback=plan.get("stage_label") or "—")
             widgets.stat_row([
                 (i18n.t("prepare.produce.stat.songs", lang), plan["total"]),
                 (i18n.t("prepare.produce.stat.stage", lang), stage),
@@ -205,7 +208,7 @@ def _produce_card(session, state: dict, body) -> None:
                 (i18n.t("prepare.produce.stat.no_source", lang),
                  plan["videos_no_source"]),
             ])
-            for line in (plan.get("details") or [])[:4]:
+            for line in i18n.save_details(plan, lang)[:4]:
                 ui.label(f"· {line}").classes("text-[11px] wb-muted")
 
         plan_block()

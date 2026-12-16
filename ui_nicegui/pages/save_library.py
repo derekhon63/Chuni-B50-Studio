@@ -39,7 +39,8 @@ def library_card(session) -> None:
             ui.label(i18n.t("save.library.not_ready", lang, note=note)).classes(
                 "text-xs wb-warn")
         else:
-            ui.label(str(info.get("brief") or i18n.t("save.library.ready", lang))
+            ui.label(i18n.library_brief(info, lang,
+                                        fallback=i18n.t("save.library.ready", lang))
                      ).classes("text-xs")
         for problem in (info.get("problems") or [])[:3]:
             ui.label(i18n.t("save.library.problem", lang, problem=problem)).classes(

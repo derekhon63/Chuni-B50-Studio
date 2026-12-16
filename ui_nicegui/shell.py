@@ -93,7 +93,8 @@ body.body--dark .wb-logo-dark { display:inline-block; }
 .wb-header { background:var(--wb-header); border-bottom:1px solid var(--wb-border-soft);
              color:var(--wb-text) !important; }
 .wb-rail { background:var(--wb-rail); border-right:1px solid var(--wb-border-soft); }
-.wb-footer { background:var(--wb-footer); border-top:1px solid var(--wb-border-soft); }
+.wb-footer { background:var(--wb-footer); border-top:1px solid var(--wb-border-soft);
+             color:var(--wb-text) !important; }
 .wb-card { background:transparent; border:none; border-bottom:1px solid var(--wb-border-soft);
            border-radius:0; box-shadow:none !important; min-width:0; }
 .wb-card:last-child { border-bottom:none; }
@@ -237,8 +238,9 @@ def _activity_bar(session) -> None:
             snap = widgets.run_snapshot(paths)
             with ui.row().classes("w-full items-center gap-3"):
                 if snap["running"]:
-                    ui.label(f"{snap['stage_label'] or snap['kind'] or i18n.t('shell.job', lang)}"
-                             f"｜{snap['done']}/{snap['total']}"
+                    stage_text = (i18n.run_stage_label(snap["stage"], lang, snap["stage_label"])
+                                  or snap["kind"] or i18n.t("shell.job", lang))
+                    ui.label(f"{stage_text}｜{snap['done']}/{snap['total']}"
                              ).classes("text-xs wb-info")
                 elif session.activity:
                     ui.label(i18n.t("shell.running", lang,

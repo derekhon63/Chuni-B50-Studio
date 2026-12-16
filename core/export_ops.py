@@ -439,6 +439,7 @@ def plan(save_paths: dict, *, force: bool = False) -> dict:
         "stage": state.get("stage"),
         "stage_label": state.get("stage_label"),
         "details": list(state.get("details") or []),
+        "detail_items": list(state.get("detail_items") or []),
         "items": [
             {"name": item["name"], "section": item["section"],
              "duration": item["duration"],

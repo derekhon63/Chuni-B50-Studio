@@ -161,7 +161,8 @@ def _plan_card(plan: dict, lang: str, on_export_all) -> None:
         ])
         resolution = "×".join(str(x) for x in (plan.get("resolution") or [])) or "—"
         ui.label(i18n.t("export.stage_line", lang,
-                        stage=plan.get("stage_label") or plan.get("stage") or "—",
+                        stage=i18n.stage_label(plan.get("stage"), lang,
+                                               fallback=plan.get("stage_label") or "—"),
                         mode=plan.get("mode") or "", encoder=plan.get("encoder") or "",
                         resolution=resolution,
                         bitrate=plan.get("bitrate") or "")).classes("text-xs wb-muted")
@@ -173,7 +174,7 @@ def _plan_card(plan: dict, lang: str, on_export_all) -> None:
         ui.label(i18n.t("export.output_line", lang,
                         output=plan.get("output")
                         or i18n.t("export.no_output", lang))).classes("text-[11px] wb-muted")
-        for line in (plan.get("details") or [])[:4]:
+        for line in i18n.save_details(plan, lang)[:4]:
             ui.label(f"· {line}").classes("text-[11px] wb-muted")
 
 

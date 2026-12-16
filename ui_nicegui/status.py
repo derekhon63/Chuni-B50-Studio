@@ -60,6 +60,7 @@ def _prepare_plan(session) -> dict:
         "videos_missing": int(videos.get("missing") or 0),
         "videos_no_source": int(videos.get("no_source") or 0),
         "details": list(plan.get("details") or []),
+        "detail_items": list(plan.get("detail_items") or []),
         "versions": list(cards.get("versions") or []),
     }
 

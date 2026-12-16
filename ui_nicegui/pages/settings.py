@@ -78,7 +78,7 @@ def _library(session, panel) -> None:
         else:
             ready = i18n.t("common.ready" if state.get("core_ready")
                            else "common.not_ready", lang)
-            ui.label(str(info.get("brief") or ready)).classes("text-xs")
+            ui.label(i18n.library_brief(info, lang, fallback=ready)).classes("text-xs")
         for problem in (info.get("problems") or [])[:4]:
             ui.label(f"· {problem}").classes("text-[11px] wb-warn")
         rows = info.get("rows") or []

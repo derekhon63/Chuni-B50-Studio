@@ -455,24 +455,34 @@ def derive(save_paths, username=None, downloads_dir=None, cache_index=None,
     # 還缺什麼：按階段給一句話，再把具體缺口補在後面（導航與頁首共用）
     hints = [STAGE_HINTS.get(stage, "")]
     details = []
+    detail_items = []
     if not data_exists:
         details.append("缺少 b30_config.json（還沒生成成績配置）")
+        detail_items.append({"code": "missing_config", "params": {}})
     if config_outdated:
         details.append("原始成績比配置新：要重新生成配置，否則分數對不上")
+        detail_items.append({"code": "config_outdated", "params": {}})
     if versions_changed:
         details.append("三服版本組合換了：卡片要按新版本重畫")
+        detail_items.append({"code": "versions_changed", "params": {}})
     if total and cards_missing:
         details.append(f"卡片缺 {len(cards_missing)} 首")
+        detail_items.append({"code": "cards_missing", "params": {"count": len(cards_missing)}})
     if cards_stale:
         details.append(f"卡片過期 {len(cards_stale)} 首（改了分數或模板）")
+        detail_items.append({"code": "cards_stale", "params": {"count": len(cards_stale)}})
     if total and videos_missing:
         details.append(f"素材缺 {len(videos_missing)} 首")
+        detail_items.append({"code": "videos_missing", "params": {"count": len(videos_missing)}})
     if no_source:
         details.append(f"{len(no_source)} 首沒有指定影片來源")
+        detail_items.append({"code": "no_source", "params": {"count": len(no_source)}})
     if edit["status"] == "stale":
         details.append("剪輯配置比素材舊（要重播/重排）")
+        detail_items.append({"code": "edit_stale", "params": {}})
     if export["status"] == "stale":
         details.append("成片比剪輯配置舊（要重新匯出）")
+        detail_items.append({"code": "export_stale", "params": {}})
 
     return {
         "schema": SCHEMA,
@@ -482,6 +492,7 @@ def derive(save_paths, username=None, downloads_dir=None, cache_index=None,
         "stage_label": STAGE_LABELS.get(stage, stage),
         "hint": hints[0],
         "details": details,
+        "detail_items": detail_items,
         "flags": flags,
         "total": total,
         "cards": cards,

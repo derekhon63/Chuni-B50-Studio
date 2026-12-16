@@ -185,6 +185,7 @@ def plan(save_paths: dict, *, force: bool = False, limit: Optional[int] = None) 
         "stage": state.get("stage"),
         "stage_label": state.get("stage_label"),
         "details": list(state.get("details") or []),
+        "detail_items": list(state.get("detail_items") or []),
         "cards": {
             "to_generate": len(cards.get("to_generate") or []),
             "existing": len(cards.get("existing") or []),

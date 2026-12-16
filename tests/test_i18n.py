@@ -90,6 +90,47 @@ class MessageCatalogTest(unittest.TestCase):
         self.assertTrue(js)
         self.assertTrue(all(key.startswith("js.") for key in js))
 
+    def test_structured_status_and_capability_helpers(self):
+        self.assertEqual(i18n.stage_label("cards_ready", "zh-CN"), "卡片已就绪")
+        self.assertEqual(i18n.stage_label("cards_ready", "zh-TW"), "卡片已就緒")
+        plan = {
+            "detail_items": [
+                {"code": "no_source", "params": {"count": 3}},
+                {"code": "edit_stale", "params": {}},
+            ],
+            "details": ["fallback"],
+        }
+        self.assertEqual(
+            i18n.save_details(plan, "zh-CN"),
+            ["3 首没有指定视频来源", "剪辑配置比素材旧（要重播/重排）"],
+        )
+        self.assertEqual(
+            i18n.save_details(plan, "zh-TW"),
+            ["3 首沒有指定影片來源", "剪輯設定比素材舊（要重播/重排）"],
+        )
+        info = {
+            "problems": [],
+            "rows": [
+                ["国服[落雪]", "x", "1466", "", "", "ok"],
+                ["国服[水鱼]", "x", "1621", "", "", "ok"],
+                ["国际服", "x", "1713", "", "", "ok"],
+                ["日服", "x", "1787", "", "", "ok"],
+            ],
+        }
+        self.assertEqual(
+            i18n.library_brief(info, "zh-CN"),
+            "曲库就绪：国服（落雪 1466 · 水鱼 1621）· 国际服 1713 · 日服 1787",
+        )
+        self.assertEqual(
+            i18n.library_brief(info, "zh-TW"),
+            "曲庫就緒：國服（落雪 1466 · 水魚 1621）· 國際服 1713 · 日服 1787",
+        )
+        self.assertEqual(i18n.theme_capability_label("谱面确认框架", "zh-TW"), "譜面確認框架")
+        self.assertEqual(i18n.theme_capability_label("谱面确认框架", "zh-CN"), "谱面确认框架")
+        self.assertEqual(i18n.theme_capability_label("自定义项", "zh-TW"), "自定义项")
+        self.assertEqual(i18n.run_stage_label("download", "zh-CN"), "下载视频")
+        self.assertEqual(i18n.run_stage_label("download", "zh-TW"), "下載影片")
+
 
 class UiPrefsTest(unittest.TestCase):
     def setUp(self):
