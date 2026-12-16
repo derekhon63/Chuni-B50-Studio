@@ -184,6 +184,7 @@ def template_finish(session, state: dict):
         job_id = str(data.get("download_job_id") or "")
         if not job_id:
             return i18n.t("edit.insert.matched", session.language)
+        state.get("insert_bg_watched", set()).discard(job_id)
         state["insert_bg"] = {"save_id": str(session.save_id or ""),
                               "clip_id": str(data.get("clip_id") or ""),
                               "job_id": job_id}
@@ -253,7 +254,7 @@ def insert_handler(session, state: dict, refresh, label: str, kind: str,
 
 # ---------------------------------------------------------------- T13 背景下載狀態列
 def background_status_block(session, state: dict, refresh) -> None:
-    """T13 背景下載狀態列：每 2 秒看一次任務表，ok／failed／任務消失就停；重載後接回在跑任務。"""
+    """T13 背景下載狀態列：每 2 秒看一次任務表，ok／failed／任務消失就停；重載後接回在跑任務並補上通知監聽。"""
     if not state.get("insert_bg"):
         active = _active_bg_job(session)
         if active is not None:
@@ -262,6 +263,7 @@ def background_status_block(session, state: dict, refresh) -> None:
                                   "job_id": str(active.get("job_id") or "")}
     if not state.get("insert_bg"):
         return
+    _watch_bg_notify(session, state, state["insert_bg"])
 
     @ui.refreshable
     def block() -> None:
@@ -289,16 +291,13 @@ def background_status_block(session, state: dict, refresh) -> None:
 
 def _active_bg_job(session):
     """本存檔仍在跑（pending/running）的背景下載任務；沒有就回 None。"""
-    for job in timeline_ops.get_background_download_jobs(str(session.save_id or "")):
-        if str(job.get("status") or "") in ("pending", "running"):
-            return dict(job)
-    return None
+    jobs = timeline_ops.get_background_download_jobs(str(session.save_id or ""))
+    return next((dict(j) for j in jobs if str(j.get("status") or "") in ("pending", "running")), None)
 
 
 def _find_bg_job(session, info: dict):
     jobs = timeline_ops.get_background_download_jobs(str(session.save_id or ""))
-    return next((dict(job) for job in jobs
-                 if str(job.get("job_id") or "") == str(info.get("job_id") or "")), None)
+    return next((dict(j) for j in jobs if str(j.get("job_id") or "") == str(info.get("job_id") or "")), None)
 
 
 def _last_log(job: dict) -> str:
@@ -310,10 +309,8 @@ _FAILURE_PREFIXES = ("背景下載失敗", "后台下载失败", "下載失敗",
 
 def _strip_failure_prefix(text) -> str:
     value = str(text or "").strip()
-    for prefix in _FAILURE_PREFIXES:
-        if value.startswith(prefix):
-            return value[len(prefix):].lstrip("：:").strip()
-    return value
+    prefix = next((p for p in _FAILURE_PREFIXES if value.startswith(p)), "")
+    return value[len(prefix):].lstrip("：:").strip() if prefix else value
 
 def _bg_failure_text(error, log, lang=None) -> str:
     """失敗文案去重：主文與日誌末條相同／互相包含時只顯示一次；Bot 報錯轉中文提示。"""
@@ -331,18 +328,22 @@ def _bg_job_view(job, lang=None):
         return (i18n.t("edit.bg.closed", lang), "wb-muted", True)
     status = str(job.get("status") or "")
     if status == "ok":
-        if job.get("synced", True):
-            return (i18n.t("edit.bg.done", lang), "wb-ok", True)
-        return (i18n.t("edit.bg.write_failed", lang,
-                       error=_last_log(job) or i18n.t("edit.bg.see_log", lang)),
-                "wb-warn", True)
+        if not job.get("synced", True):
+            return (i18n.t("edit.bg.write_failed", lang,
+                           error=_last_log(job) or i18n.t("edit.bg.see_log", lang)), "wb-warn", True)
+        return (i18n.t("edit.bg.done", lang), "wb-ok", True)
     if status == "failed":
         return (_bg_failure_text(job.get("error"), _last_log(job), lang), "wb-err", True)
     return (i18n.t("edit.bg.running", lang), "wb-info", False)
 
-
 def _watch_bg_notify(session, state: dict, info: dict) -> None:
-    """背景下載結束（成功／失敗）時全域彈窗通知，切離素材庫分頁也不會漏掉報錯。"""
+    """背景下載結束時全域彈窗＋活動記錄，切離素材庫分頁也不漏報；同任務只裝一次監聽。"""
+    job_id = str(info.get("job_id") or "")
+    watched = state.setdefault("insert_bg_watched", set())
+    if job_id in watched:
+        return
+    watched.add(job_id)
+
     def on_check() -> None:
         if not widgets.ui_alive():
             return
@@ -352,23 +353,22 @@ def _watch_bg_notify(session, state: dict, info: dict) -> None:
             ui.timer(BG_POLL_SECONDS, on_check, once=True)
             return
         status = str((job or {}).get("status") or "")
-        key = (str(info.get("job_id") or ""), status)
+        key = (job_id, str((job or {}).get("started_at") or ""), status)
         seen = state.setdefault("insert_bg_notified", set())
         if status not in ("ok", "failed") or key in seen:
             return
         seen.add(key)
         prefix = f"[{info.get('clip_id')}] " if info.get("clip_id") else ""
+        session.log(prefix + text, "ok" if status == "ok" else "error")
         ui.notify(prefix + text, type="positive" if status == "ok" else "negative",
                   close_button=True, timeout=0 if status == "failed" else 5000)
     ui.timer(BG_POLL_SECONDS, on_check, once=True)
-
 
 def _bg_poll(block):
     async def on_tick() -> None:
         if widgets.ui_alive():
             block.refresh()
     return on_tick
-
 
 def _bg_reload(state: dict, refresh):
     """下載完成後清片段快取並重載畫面與播放器，讓剛寫回的 video 欄立刻生效。"""
@@ -380,7 +380,6 @@ def _bg_reload(state: dict, refresh):
                 "window.chugenLoadPlayer && window.chugenLoadPlayer(%s, %d);"
                 % (json.dumps(state.get("section") or "main"), int(state.get("idx") or 0)))
     return on_reload
-
 
 def _bg_dismiss(session, state: dict, info: dict, block):
     def on_dismiss() -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import os
 import unittest
+from unittest import mock
 
 from ui_nicegui import i18n
 from ui_nicegui.pages import edit_insert_panel as panel
@@ -107,6 +108,92 @@ class YoutubeBotMessageTest(unittest.TestCase):
             source = handle.read()
         self.assertLessEqual(len(source.splitlines()), 400)
         ast.parse(source)
+
+
+class _FakeSession:
+    save_id = "save-1"
+    language = "zh-CN"
+
+    def __init__(self):
+        self.logs = []
+
+    def log(self, text, level="info"):
+        self.logs.append((level, text))
+
+
+class _FakeLabel:
+    def classes(self, *_args, **_kwargs):
+        return self
+
+
+class BackgroundReloadNotifyTest(unittest.TestCase):
+    def _run_case(self, final_status, error=""):
+        session = _FakeSession()
+        state = {"insert_bg": None}
+        running = {"job_id": "save-1:c1", "clip_id": "c1", "status": "running",
+                   "error": "", "log": [], "started_at": "t1", "synced": False}
+        final = dict(running, status=final_status, error=error, synced=True)
+        jobs = [dict(running)]
+        timers = []
+        notified = []
+
+        def fake_timer(interval, callback, once=False):
+            timers.append(callback)
+
+        def fake_notify(message, **kwargs):
+            notified.append((message, kwargs))
+
+        def fake_refreshable(fn):
+            fn.refresh = lambda: fn()
+            return fn
+
+        with mock.patch.object(
+                panel.timeline_ops, "get_background_download_jobs",
+                side_effect=lambda _sid: [dict(job) for job in jobs]), \
+             mock.patch.object(panel.widgets, "ui_alive", return_value=True), \
+             mock.patch.object(panel.ui, "timer", side_effect=fake_timer), \
+             mock.patch.object(panel.ui, "notify", side_effect=fake_notify), \
+             mock.patch.object(panel.ui, "refreshable", side_effect=fake_refreshable), \
+             mock.patch.object(panel.ui, "label", side_effect=lambda *a, **k: _FakeLabel()):
+            panel.background_status_block(session, state, lambda: None)
+            watchers = [cb for cb in timers
+                        if getattr(cb, "__name__", "") == "on_check"]
+            self.assertEqual(len(watchers), 1, "重載接回在跑任務要裝上通知監聽")
+            panel.background_status_block(session, state, lambda: None)
+            panel._watch_bg_notify(session, state, dict(state["insert_bg"]))
+            watchers = [cb for cb in timers
+                        if getattr(cb, "__name__", "") == "on_check"]
+            self.assertEqual(len(watchers), 1, "同一任務不可重複開監聽")
+            jobs[:] = [dict(final)]
+            watchers[0]()
+            watchers[0]()
+        return session, notified, timers
+
+    def test_reloaded_running_job_failure_notifies_and_logs_once(self):
+        session, notified, timers = self._run_case("failed", "boom")
+        self.assertEqual(len(notified), 1)
+        message, kwargs = notified[0]
+        self.assertIn("c1", message)
+        self.assertIn("boom", message)
+        self.assertEqual(kwargs["type"], "negative")
+        self.assertTrue(kwargs["close_button"])
+        self.assertEqual(kwargs["timeout"], 0)
+        self.assertEqual(len(session.logs), 1)
+        level, text = session.logs[0]
+        self.assertEqual(level, "error")
+        self.assertEqual(text, message)
+        self.assertEqual(
+            len([cb for cb in timers if getattr(cb, "__name__", "") == "on_check"]), 1)
+
+    def test_reloaded_running_job_success_notifies_and_logs_once(self):
+        session, notified, _timers = self._run_case("ok")
+        self.assertEqual(len(notified), 1)
+        _message, kwargs = notified[0]
+        self.assertEqual(kwargs["type"], "positive")
+        self.assertTrue(kwargs["close_button"])
+        self.assertEqual(kwargs["timeout"], 5000)
+        self.assertEqual(len(session.logs), 1)
+        self.assertEqual(session.logs[0][0], "ok")
 
 
 if __name__ == "__main__":

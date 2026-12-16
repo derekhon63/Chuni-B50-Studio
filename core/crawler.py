@@ -18,7 +18,7 @@ from core.ffmpeg import get_ffmpeg_binary
 from core.page_utils import remove_html_tags_and_invalid_chars
 from core.paths import APP_ROOT, read_global_config, resolve_app_path
 from bilibili_api import login_v2, user, search, video, Credential, sync, HEADERS
-import os, re, json, asyncio, pickle, threading, traceback, subprocess, shutil, requests, time
+import os, re, json, asyncio, pickle, threading, traceback, subprocess, shutil, requests, time, uuid
 
 # httpx 单独 import：它在合并那行里会先抛裸 ModuleNotFoundError，用户看不到该装什么。
 # 本项目的视频分片下载本来就依赖 httpx，缺它等于下载功能不可用，所以这里 fail fast 并给指令。
@@ -537,6 +537,34 @@ def stash_failed_streams(temp_files, clip_name):
                 kept.append(name)
     return kept
 
+
+def _bili_temp_paths(output_name, output_path):
+    """本次 B 站下載專用的三個臨時檔路徑：嵌輸出名與唯一識別，並發同目錄也不互撞。"""
+    safe = re.sub(r"[^\w.-]+", "_", str(output_name or "clip")).strip("._") or "clip"
+    token = f"{safe}_{uuid.uuid4().hex[:12]}"
+    base = os.path.abspath(output_path)
+    return (
+        os.path.join(base, f"flv_temp_{token}.flv"),
+        os.path.join(base, f"video_temp_{token}.m4s"),
+        os.path.join(base, f"audio_temp_{token}.m4s"),
+    )
+
+
+_YOUTUBE_BOT_RE = re.compile(
+    r"(?:sign\s+in\s+to\s+confirm[^\n]{0,160}\bnot\s+a\s+bot\b)"
+    r"|(?:confirm\s+you.?re\s+not\s+a\s+bot)"
+    r"|(?:detected\s+as\s+a\s+bot)|(?:bot\s*detection)",
+    re.I,
+)
+
+
+def _youtube_bot_error(video_id, exc) -> str | None:
+    """YouTube 人機驗證報錯 → 簡短中文人話（保留影片識別，外露原文整段不進介面）。"""
+    if not _YOUTUBE_BOT_RE.search(str(exc or "")):
+        return None
+    return (f"{video_id} 下载失败：YouTube 触发人机验证（Bot 检测），"
+            f"请登录 YouTube 或稍后重试，也可换一条候选视频")
+
 def _detect_bili_streams(detecter, high_res):
     """获取最佳媒体流: 返回列表中0是视频流，1是音频流"""
     # 只做 stream copy 封进 mp4，杜比视界/杜比音频这类流 muxer 不收 —— 两种画质档都得排除。
@@ -578,9 +606,7 @@ async def bilibili_download(bvid, credential, output_name, output_path, high_res
     # videos/downloads（实测会在那里建出 music_datasets/status）。现在一律绝对路径，不切目录。
     output_file = os.path.abspath(os.path.join(output_path, f"{output_name}.mp4"))
     os.makedirs(output_path, exist_ok=True)
-    flv_temp = os.path.join(output_path, "flv_temp.flv")
-    video_temp = os.path.join(output_path, "video_temp.m4s")
-    audio_temp = os.path.join(output_path, "audio_temp.m4s")
+    flv_temp, video_temp, audio_temp = _bili_temp_paths(output_name, output_path)
 
     if is_flv_mp4:
         # FLV 流下载（增加重试次数）
@@ -589,7 +615,8 @@ async def bilibili_download(bvid, credential, output_name, output_path, high_res
         if error:
             kept = stash_failed_streams([flv_temp], output_name)
             raise UserFacingDownloadError(f"封装 FLV 失败: {error}（输入已保留为 {', '.join(kept)}）")
-        os.remove(flv_temp)
+        if os.path.exists(flv_temp):
+            os.remove(flv_temp)
         print(f"下载完成，存储为: {output_name}.mp4")
     else:
         # MP4 流下载（增加重试次数）
@@ -1113,6 +1140,9 @@ class PurePytubefixDownloader(Downloader):
             # 原因已是给人看的话，原样上抛，不再套 "YouTube 下载失败（id）: RuntimeError: …"
             raise
         except Exception as e:
+            bot_message = _youtube_bot_error(video_id, e)
+            if bot_message:
+                raise UserFacingDownloadError(bot_message) from e
             # 旧实现在这里 print + traceback 然后 return None：调用方（download_one_video）
             # 只能靠"目标文件在不在"倒推成败，于是 bot 检测、缺 mp4 流、改名被杀软/网盘占用
             # 这些完全不同的故障，在界面上全塌成一句「未生成有效视频文件」，而真正的原因只
@@ -1921,6 +1951,9 @@ class YtDlpDownloader(Downloader):
             with yt_dlp.YoutubeDL(opts) as ydl:
                 ydl.download([url])
         except Exception as exc:
+            bot_message = _youtube_bot_error(video_id, exc)
+            if bot_message:
+                raise UserFacingDownloadError(bot_message) from exc
             raise UserFacingDownloadError(f"{video_id} 下载失败：{exc}")
         for ext in ("mp4", "mkv", "webm"):
             cand = os.path.join(output_path, f"{output_name}.{ext}")

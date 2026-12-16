@@ -326,6 +326,141 @@ class YtDlpOptionsTest(unittest.TestCase):
         self.assertTrue(crawler.YTDLP_FORMAT_LOW.endswith("/b"))
 
 
+class BilibiliTempIsolationTest(unittest.TestCase):
+    def test_concurrent_downloads_use_isolated_temp_files(self):
+        import asyncio
+        import types
+
+        async def scenario(folder):
+            downloads = {}
+            merge_inputs = {}
+            audio_seen = 0
+            both_audio = asyncio.Event()
+
+            class _FakeVideo:
+                def __init__(self, bvid="", credential=None):
+                    self.bvid = bvid
+
+                async def get_download_url(self, p_index=0):
+                    return self.bvid
+
+            class _FakeDetecter:
+                def __init__(self, data):
+                    self.data = data
+
+                def check_flv_mp4_stream(self):
+                    return False
+
+            def fake_detect(detecter, high_res):
+                return [types.SimpleNamespace(url=f"{detecter.data}-v"),
+                        types.SimpleNamespace(url=f"{detecter.data}-a")]
+
+            async def fake_download(url, temp_path, label, max_retries=0, proxy=None):
+                nonlocal audio_seen
+                with open(temp_path, "w", encoding="utf-8") as handle:
+                    handle.write(url)
+                downloads.setdefault(url.split("-")[0], []).append(temp_path)
+                if url.endswith("-a"):
+                    audio_seen += 1
+                    if audio_seen >= 2:
+                        both_audio.set()
+                    else:
+                        await both_audio.wait()
+
+            def fake_merge(input_files, output_file):
+                for path in input_files:
+                    with open(path, "r", encoding="utf-8") as handle:
+                        merge_inputs.setdefault(output_file, []).append((path, handle.read()))
+                with open(output_file, "w", encoding="utf-8") as handle:
+                    handle.write("merged")
+                return None
+
+            with mock.patch.object(crawler.video, "Video", _FakeVideo), \
+                 mock.patch.object(crawler.video, "VideoDownloadURLDataDetecter", _FakeDetecter), \
+                 mock.patch.object(crawler, "_detect_bili_streams", side_effect=fake_detect), \
+                 mock.patch.object(crawler, "download_url_from_bili", side_effect=fake_download), \
+                 mock.patch.object(crawler, "merge_streams", side_effect=fake_merge), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                await asyncio.gather(
+                    crawler.bilibili_download("clipA", None, "clipA", folder),
+                    crawler.bilibili_download("clipB", None, "clipB", folder),
+                )
+            return downloads, merge_inputs
+
+        with tempfile.TemporaryDirectory() as folder:
+            downloads, merge_inputs = asyncio.run(scenario(folder))
+            a_paths = downloads["clipA"]
+            b_paths = downloads["clipB"]
+            self.assertEqual(len(a_paths), 2)
+            self.assertEqual(len(b_paths), 2)
+            self.assertTrue(set(a_paths).isdisjoint(b_paths),
+                            "並發下載的臨時檔名必須彼此隔離")
+            for path in a_paths:
+                self.assertIn("clipA", os.path.basename(path))
+            for path in b_paths:
+                self.assertIn("clipB", os.path.basename(path))
+            names = {os.path.basename(path) for path in a_paths + b_paths}
+            for fixed in ("flv_temp.flv", "video_temp.m4s", "audio_temp.m4s"):
+                self.assertNotIn(fixed, names)
+            for clip in ("clipA", "clipB"):
+                output = os.path.join(folder, f"{clip}.mp4")
+                contents = {content for _path, content in merge_inputs[output]}
+                self.assertEqual(contents, {f"{clip}-v", f"{clip}-a"})
+            self.assertEqual(sorted(os.listdir(folder)), ["clipA.mp4", "clipB.mp4"],
+                             "成功後只能清掉自己的臨時檔")
+
+
+class YoutubeBotErrorTest(unittest.TestCase):
+    BOT_MESSAGES = (
+        "Sign in to confirm you're not a bot",
+        "ERROR: Sign in to confirm you\u2019re not a bot. Use --cookies",
+        "SIGN IN TO CONFIRM YOU'RE NOT A BOT",
+        "BotDetection: This request was detected as a bot",
+    )
+
+    def _assert_localized(self, text, video_id="dQw4w9WgXcQ"):
+        self.assertIn(video_id, text)
+        self.assertIn("人机验证", text)
+        self.assertIn("Bot", text)
+        self.assertNotIn("Sign in", text)
+        self.assertNotIn("confirm", text)
+        self.assertNotIn("--cookies", text)
+        self.assertLess(len(text), 120)
+
+    def test_yt_dlp_downloader_localizes_bot_error(self):
+        for message in self.BOT_MESSAGES:
+            class _FailingYDL:
+                def __init__(self, opts):
+                    pass
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def download(self, urls):
+                    raise RuntimeError(message)
+
+            with self.subTest(message=message), \
+                 tempfile.TemporaryDirectory() as folder, \
+                 mock.patch("yt_dlp.YoutubeDL", _FailingYDL):
+                with self.assertRaises(crawler.UserFacingDownloadError) as ctx:
+                    crawler.YtDlpDownloader().download_video(
+                        "dQw4w9WgXcQ", "clip", folder)
+                self._assert_localized(str(ctx.exception))
+
+    def test_pytubefix_downloader_localizes_bot_error(self):
+        for message in self.BOT_MESSAGES:
+            with self.subTest(message=message), \
+                 tempfile.TemporaryDirectory() as folder, \
+                 mock.patch.object(crawler, "YouTube", side_effect=RuntimeError(message)):
+                with self.assertRaises(crawler.UserFacingDownloadError) as ctx:
+                    crawler.PurePytubefixDownloader().download_video(
+                        "dQw4w9WgXcQ", "clip", folder)
+                self._assert_localized(str(ctx.exception))
+
+
 class CrawlerBoundaryTest(unittest.TestCase):
     def test_crawler_imports_no_ui_or_legacy_modules(self):
         with open(CORE_FILE, "r", encoding="utf-8") as handle:
