@@ -510,227 +510,15 @@ def TextDraw(image, text: str = "", pos: tuple = (0, 0), offset: tuple = (0, 0),
         Draw.text(text_pos, text, fill=font_color, font=Font)
         return image
 
-# ===== ra16 主题：复刻 PSD 分表格式 =====
-# 与 default/init 的根本差别：整套底板（白底视频框 + 右侧评论框 + 品红曲目条 + 薄荷分数条）
-# 已经烘进 content_base.png，代码只把文字贴到从 PSD 逐层量出来的基线上。
-RA16_FONT_FILE = "SOURCEHANSANSSC-BOLD.OTF"
-RA16_DIFF_NAMES = ("BASIC", "ADVANCED", "EXPERT", "MASTER", "ULTIMA")
-RA16_SCORE_SIZE = 92
-RA16_RATING_SIZE = 92
-RA16_SUFFIX_SIZE = 56
-RA16_LABEL_SIZE = 20
-RA16_LABEL_COLOR = (132, 138, 152)
-# 难度配色沿用街机那边的语义：底绿 / 进阶橙 / 专家红 / 大师紫 / 究极深墨
-RA16_DIFF_COLORS = {
+# 难度名称与街机配色（供 mmj 等平面主题共用）
+DIFF_NAMES = ("BASIC", "ADVANCED", "EXPERT", "MASTER", "ULTIMA")
+DIFF_COLORS = {
     "BASIC": (109, 201, 109),
     "ADVANCED": (242, 160, 61),
     "EXPERT": (240, 90, 90),
     "MASTER": (178, 115, 216),
     "ULTIMA": (59, 59, 79),
 }
-RA16_FC_COLOR = (76, 175, 80)      # 全连接：绿
-RA16_AJ_COLOR = (232, 178, 58)     # 全 justice：金
-
-def _ra16_text(image, text, x, baseline, font_file, font_size, color,
-               h_align="left", max_width=None):
-    """按基线排字。TextDraw 是"垂直居中"语义，贴不上 PSD 里量出来的基线，
-    而且它会把整块文字在垂直方向居中，字号一换就整体漂移。"""
-    if not text:
-        return image
-    draw = ImageDraw.Draw(image)
-    font_size = max(10, int(font_size))
-    font = ImageFont.truetype(font_file, font_size)
-    box = draw.textbbox((0, 0), text, font=font)
-    width = box[2] - box[0]
-    while max_width and width > max_width and font_size > 10:
-        font_size -= 1
-        font = ImageFont.truetype(font_file, font_size)
-        box = draw.textbbox((0, 0), text, font=font)
-        width = box[2] - box[0]
-    if h_align == "center":
-        left = x - width // 2
-    elif h_align == "right":
-        left = x - width
-    else:
-        left = x
-    draw.text((left, baseline - box[3]), text, fill=tuple(color), font=font)
-    return image
-
-def _ra16_slots(draw, text, font, digit_adv):
-    """每个字符占的宽度：数字统一用一个字宽（齐宽），其他字符用自己的墨宽。"""
-    slots = []
-    for ch in text:
-        if ch.isdigit():
-            slots.append(digit_adv)
-        else:
-            box = draw.textbbox((0, 0), ch, font=font)
-            slots.append(max(box[2] - box[0], digit_adv * 0.35))
-    return slots
-
-
-def _ra16_label(image, text, x, baseline, font_file, size, color, spacing=0.42):
-    """小标（SCORE / RATING）：字距拉开、整体居中。"""
-    draw = ImageDraw.Draw(image)
-    font = ImageFont.truetype(font_file, size)
-    step = size * (0.55 + spacing)
-    total = step * (len(text) - 1)
-    cursor = x - total / 2
-    for ch in text:
-        box = draw.textbbox((0, 0), ch, font=font)
-        draw.text((cursor - (box[2] - box[0]) / 2 - box[0], baseline - box[3]),
-                  ch, font=font, fill=tuple(color))
-        cursor += step
-    return image
-
-
-def _ra16_tabular(image, text, x, baseline, font_file, size, color):
-    """把一串数字按固定字宽居中画出去。
-
-    比例宽度下 1 只有 7 的一半宽，两行数字的左右边缘每次都不一样，
-    看着像没对齐；PSD 里这两行是齐宽的。
-    """
-    if not text:
-        return image
-    draw = ImageDraw.Draw(image)
-    font = ImageFont.truetype(font_file, size)
-    digit_adv = max(font.getlength(ch) for ch in "0123456789")
-    slots = _ra16_slots(draw, text, font, digit_adv)
-    total = sum(slots)
-    cursor = x - total / 2
-    for ch, slot in zip(text, slots):
-        box = draw.textbbox((0, 0), ch, font=font)
-        glyph_w = box[2] - box[0]
-        draw.text((cursor + (slot - glyph_w) / 2 - box[0], baseline - box[3]),
-                  ch, font=font, fill=tuple(color))
-        cursor += slot
-    return image
-
-
-def _ra16_rating_line(image, value_text, suffix, x, baseline, font_file, size,
-                      suffix_size, color, suffix_color=None):
-    """单曲 RA 那一行：数值齐宽居中，FC/AJ 用小一号字贴在右侧同一基线。
-
-    PSD 里是「15.80 FC」而不是「15.80(FC)」——括号会让第二行比第一行长，
-    整块看起来往右栽。
-    """
-    draw = ImageDraw.Draw(image)
-    font = ImageFont.truetype(font_file, size)
-    digit_adv = max(font.getlength(ch) for ch in "0123456789")
-    slots = _ra16_slots(draw, value_text, font, digit_adv)
-    num_w = sum(slots)
-
-    gap = 0
-    suf_w = 0
-    sfont = None
-    if suffix:
-        sfont = ImageFont.truetype(font_file, suffix_size)
-        gap = int(size * 0.14)
-        sb = draw.textbbox((0, 0), suffix, font=sfont)
-        suf_w = sb[2] - sb[0]
-
-    cursor = x - (num_w + gap + suf_w) / 2
-    for ch, slot in zip(value_text, slots):
-        box = draw.textbbox((0, 0), ch, font=font)
-        glyph_w = box[2] - box[0]
-        draw.text((cursor + (slot - glyph_w) / 2 - box[0], baseline - box[3]),
-                  ch, font=font, fill=tuple(color))
-        cursor += slot
-    if suffix:
-        cursor += gap
-        sb = draw.textbbox((0, 0), suffix, font=sfont)
-        draw.text((cursor - sb[0], baseline - sb[3]), suffix, font=sfont,
-                  fill=tuple(suffix_color or color))
-    return image
-
-
-def _render_ra16_board(record_detail, style_config):
-    """ra16 成绩板：底图 + 排名 / 曲名 / 难度定数 / 游玩次数 / 分数 / 单曲 RA。"""
-    base_path = os.path.join(f"{image_root_path}/Base/content/ra16", "content_base.png")
-    if not is_artifact_valid(base_path):
-        raise FileNotFoundError(f"ra16 主题底图不存在：{base_path}")
-    with Image.open(base_path) as base_image:
-        image = base_image.convert("RGBA")
-    if image.size != (1920, 1080):
-        raise ValueError(f"ra16 底图尺寸应为 1920×1080，实际 {image.size}：{base_path}")
-
-    position = style_config['position']['image']
-    size = style_config['size']
-    color = style_config['color']
-    max_width = style_config.get('maxWidth') or {}
-    font_file = os.path.join(font_path, RA16_FONT_FILE)
-
-    level_index = record_detail['level_index']
-    if level_index not in range(len(RA16_DIFF_NAMES)):
-        raise ValueError(f"未知的等级索引: {level_index!r}（可选：0-4）")
-
-    # 排名
-    clip_id_str = str(record_detail['clip_id'])
-    is_other = clip_id_str.lower().startswith("other") or bool(record_detail.get("is_other_card"))
-    idx = clip_id_str.split('_', 1)[1] if '_' in clip_id_str else "1"
-    rank_text = "OTHER" if is_other else (str(int(idx)) if idx.isdigit() else idx)
-    _ra16_text(image, rank_text, position['bestNum'][0], position['bestNum'][1],
-               font_file, size['bestNum'], color['bestNum'], "center", max_width.get('bestNum'))
-
-    # 游玩次数（无记录就不写，避免出现"游玩次数：None"）
-    play_count = record_detail.get('play_count')
-    if play_count not in (None, ''):
-        _ra16_text(image, f"游玩次数：{play_count}",
-                   position['playCount']['text'][0], position['playCount']['text'][1],
-                   font_file, size['playCount'], color['playCount'], "right", max_width.get('playCount'))
-
-    # 曲名
-    _ra16_text(image, record_detail['song_name'], position['title'][0], position['title'][1],
-               font_file, size['title'], color['title'], "left", max_width.get('title'))
-
-    # 难度 / 定数（一行文字，不像 default 是底图徽章 + 两栏定数）
-    difficulty = RA16_DIFF_NAMES[level_index]
-    level_value = float(record_detail.get('level') or 0.0)
-    # 存档自带的分服定数优先；仅当定数缺失时才用 level_override.json 兜底
-    if level_value <= 0:
-        try:
-            _ov_path = _LEVEL_OVERRIDE_PATH
-            if os.path.exists(_ov_path):
-                with open(_ov_path, encoding="utf-8") as _f:
-                    _ov = json.load(_f)
-                _v = (_ov.get(record_detail.get('song_name') or '') or {}).get(difficulty)
-                if _v not in (None, ""):
-                    level_value = float(_v)
-        except Exception:
-            pass
-    level_text = f"{difficulty} / {level_value:.1f}" if level_value > 0 else difficulty
-    diff_color = RA16_DIFF_COLORS.get(difficulty, color['level']['current'])
-    _ra16_text(image, level_text, position['level']['current'][0], position['level']['current'][1],
-               font_file, size['level'], diff_color, "left", max_width.get('title'))
-
-    # 分数 + 单曲 RA（两行同一列、居中，数字齐宽；小标压在各行数字正上方）
-    score_y = position['score'][1]
-    rating_y = position['rating'][1]
-    cap = int(RA16_SCORE_SIZE * 0.74)
-    label_gap = 12
-    _ra16_label(image, "SCORE", position['score'][0],
-                score_y - cap - label_gap, font_file, RA16_LABEL_SIZE, RA16_LABEL_COLOR)
-    _ra16_tabular(image, str(record_detail['score']), position['score'][0],
-                  score_y, font_file, RA16_SCORE_SIZE, color['title'])
-
-    full_combo = record_detail.get('full_combo') or ''
-    if full_combo == 'alljustice':
-        suffix = 'AJC' if record_detail['score'] == 1010000 else 'AJ'
-    elif full_combo == 'fullcombo':
-        suffix = 'FC'
-    else:
-        suffix = ''
-    suffix_color = None
-    if suffix in ('AJ', 'AJC'):
-        suffix_color = RA16_AJ_COLOR
-    elif suffix == 'FC':
-        suffix_color = RA16_FC_COLOR
-    _ra16_label(image, "RATING", position['rating'][0],
-                rating_y - cap - label_gap, font_file, RA16_LABEL_SIZE, RA16_LABEL_COLOR)
-    _ra16_rating_line(image, f"{float(record_detail['rating']):.2f}", suffix,
-                      position['rating'][0], rating_y,
-                      font_file, RA16_RATING_SIZE, RA16_SUFFIX_SIZE, color['title'], suffix_color)
-    return image
-
 
 
 # ===== mmj 主題（平面版，規格見 b30_mmj_layout_spec.md）=====
@@ -1003,7 +791,7 @@ def _render_mmj_board(record_detail, style_config):
     cn_font = os.path.join(font_path, MMJ_FONT_CN)
 
     level_index = record_detail['level_index']
-    if level_index not in range(len(RA16_DIFF_NAMES)):
+    if level_index not in range(len(DIFF_NAMES)):
         raise ValueError(f"未知的等级索引: {level_index!r}（可选：0-4）")
 
     clip_id = str(record_detail['clip_id'])
@@ -1077,8 +865,8 @@ def _render_mmj_board(record_detail, style_config):
     for i, line in enumerate(title_lines):
         _mmj_spaced(draw, line, (577.5, y0 + i * line_h), title_size, MMJ_INK, title_font, "lm", -0.5)
 
-    difficulty = RA16_DIFF_NAMES[level_index]
-    chip_color = (143, 68, 204) if difficulty == "MASTER" else RA16_DIFF_COLORS.get(difficulty, (143, 68, 204))
+    difficulty = DIFF_NAMES[level_index]
+    chip_color = (143, 68, 204) if difficulty == "MASTER" else DIFF_COLORS.get(difficulty, (143, 68, 204))
     draw.rounded_rectangle([577.5, 954.4, 577.5 + 142.5, 954.4 + 48.8], radius=7.5, fill=chip_color + (255,))
     _mmj_spaced(draw, difficulty, (648.8, 979.8), 24, (255, 255, 255), os.path.join(font_path, "FOT_NewRodin_Pro_EB.otf"), "mm", 1.2)
 
@@ -1698,15 +1486,12 @@ def generate_single_image(record_detail: dict, style_config: dict, output_path,
         elif template in ("mmj", "custom_mmj"):
             background = _render_mmj_board(record_detail, style_config)
 
-        elif template in ("ra16", "custom_ra16"):
-            background = _render_ra16_board(record_detail, style_config)
-
         else:
             # themes 认不出来时原来会一路走到下面 background.save 才炸 UnboundLocalError
             # （"local variable 'background' referenced before assignment"），看不出是配置里
             # 那个模板名写错了。就地报错，口径同上面"未知的等级索引""底图尺寸不对"。
             raise ValueError(f"未知的主题模板【{template}】"
-                             f"（可选：default / custom_default / init / custom_init / ra16 / custom_ra16 / mmj / custom_mmj）")
+                             f"（可选：default / custom_default / init / custom_init / mmj / custom_mmj）")
 
         _save_png_atomic(background, os.path.join(output_path, f"{prefix}_{index}.png"))
     except Exception as e:

@@ -24,9 +24,9 @@ def themes_dir() -> str:
 
 
 def list_available_themes():
-    """可用模板：themes/ 下 themes 欄位屬於 default/init/ra16/mmj 的 json（檔名＝顯示名）。
+    """可用模板：themes/ 下 themes 欄位屬於 default/init/mmj 的 json（檔名＝顯示名）。
 
-    渲染器只認 default/custom_default/init/custom_init/ra16/mmj 幾個分支，
+    渲染器只認 default/custom_default/init/custom_init/mmj/custom_mmj 幾個分支，
     列表裡混入其他名字等於讓人選一個必炸的模板。
     """
     directory = themes_dir()
@@ -41,7 +41,7 @@ def list_available_themes():
             data = load_config(os.path.join(directory, file_name))
         except Exception:
             continue
-        if isinstance(data, dict) and data.get("themes") in ("default", "init", "ra16", "mmj"):
+        if isinstance(data, dict) and data.get("themes") in ("default", "init", "mmj"):
             themes.append(name)
     return themes or ["default", "init"]
 
