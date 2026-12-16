@@ -171,11 +171,21 @@ def _failed(results: list, limit: int = 10) -> list:
     return [r for r in (results or []) if str(r.get("status")) == "failed"][:limit]
 
 
+def resolve_versions(save_paths: dict):
+    """只回傳存檔已明確儲存的三服版本組合；未設定時回 None，交由底圖走預設 CN＋JP 動態雙欄。"""
+    versions = save_state.current_versions(save_paths)
+    return versions or None
+
+
 def plan(save_paths: dict, *, force: bool = False, limit: Optional[int] = None) -> dict:
     """只讀：回逐首待辦與目前階段（給 cli `prepare plan` 與 UI 清單用）。"""
     songs = load_songs(save_paths)
     targets = _targets(songs, limit)
-    cards = card_jobs.plan_card_jobs(save_paths, targets, force=force)
+    versions = resolve_versions(save_paths)
+    cards = card_jobs.plan_card_jobs(
+        save_paths, targets, force=force,
+        **({"version_columns": versions} if versions else {}),
+    )
     state = save_state.derive(save_paths)
     counts = state.get("counts") or {}
     return {
@@ -213,10 +223,12 @@ def run_cards(save_paths: dict, *, force: bool = False, limit: Optional[int] = N
     if empty is not None:
         return empty
     save_state.begin_run(save_paths, "cards", total=len(targets))
+    versions = resolve_versions(save_paths)
     try:
         results = card_jobs.run_card_jobs(
             save_paths, targets, force=force,
             progress_cb=_make_progress(save_paths, "cards", on_progress),
+            **({"version_columns": versions} if versions else {}),
         )
     except Exception as exc:  # noqa: BLE001 - 先把 run 收尾再往上丟，免得 manifest 卡在 running
         save_state.end_run(save_paths, summary={"kind": "cards", "error": str(exc)})
