@@ -14,6 +14,7 @@ core 侧的 `core.oauth_utils` 负责端点/客户端配置、PKCE、换票/刷�
 from __future__ import annotations
 
 import json
+import os
 import secrets
 import socket
 import sys
@@ -84,14 +85,18 @@ if not _rt:
 _auth_lock = _rt["auth_lock"]
 _callback_servers = _rt["servers"]    # 别名；只能原地 append，整体赋值会让盒子看不到
 
+def _studio_save_url() -> str:
+    port = str(os.environ.get("CHUGEN_PORT") or "8080").strip() or "8080"
+    return f"http://127.0.0.1:{port}/save"
+
+
 def _close_js() -> str:
-    """回调页的自关脚本；被浏览器拦下时换成当前语言的人话。"""
-    blocked = json.dumps(i18n.t("oauth.close_blocked"), ensure_ascii=False)
+    """回调页的自关脚本；若被浏览器拦截 window.close() 则直接跳回本机生成器 /save 页。"""
+    target_url = json.dumps(_studio_save_url(), ensure_ascii=False)
     return (
         "try{if(window.opener){window.opener.focus();}}catch(e){}"
         "window.close();"
-        "setTimeout(function(){var t=document.getElementById('hint');"
-        "if(t){t.textContent=" + blocked + ";}},300);"
+        "setTimeout(function(){window.location.href=" + target_url + ";},200);"
     )
 
 
