@@ -610,6 +610,62 @@ class BilibiliBackupUrlFallbackTest(unittest.TestCase):
                 ))
 
 
+    def test_download_url_from_bili_falls_back_on_567(self):
+        import asyncio
+        import httpx
+
+        requested = []
+
+        class _FakeResponse:
+            def __init__(self, url, status_code, payload=b""):
+                self.status_code = status_code
+                self._payload = payload
+                self.headers = {"content-length": str(len(payload))} if payload else {}
+                self._req = httpx.Request("GET", url)
+
+            def raise_for_status(self):
+                if self.status_code >= 400:
+                    raise httpx.HTTPStatusError(
+                        f"Server error '{self.status_code} Unknown Status' for url '{self._req.url}'",
+                        request=self._req,
+                        response=httpx.Response(self.status_code, request=self._req),
+                    )
+
+            async def aiter_bytes(self, _chunk_size):
+                yield self._payload
+
+        class _FakeClient:
+            def __init__(self, **_kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def get(self, url):
+                requested.append(url)
+                if "m1.example" in url:
+                    return _FakeResponse(url, 567)
+                return _FakeResponse(url, 200, b"ok-after-567")
+
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch.object(crawler.httpx, "AsyncClient", _FakeClient), \
+             contextlib.redirect_stdout(io.StringIO()):
+            out_file = os.path.join(folder, "stream.m4s")
+            asyncio.run(crawler.download_url_from_bili(
+                "https://m1.example/v.m4s",
+                out_file,
+                "视频流",
+                max_retries=1,
+                backup_urls=["https://m2.example/v.m4s"],
+            ))
+            with open(out_file, "rb") as handle:
+                self.assertEqual(handle.read(), b"ok-after-567")
+        self.assertEqual(requested, ["https://m1.example/v.m4s", "https://m2.example/v.m4s"])
+
+
 class CrawlerBoundaryTest(unittest.TestCase):
     def test_crawler_imports_no_ui_or_legacy_modules(self):
         with open(CORE_FILE, "r", encoding="utf-8") as handle:

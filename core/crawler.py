@@ -336,16 +336,21 @@ def load_credential(credential_path):
 #                 f.write(chunk)
 #         print("完成。\n")
 
-_BILI_FALLBACK_STATUSES = {403, 404, 410, 429, 500, 502, 503, 504}
+_BILI_FALLBACK_4XX = {403, 404, 410, 429}
 
 
-def _is_akamai_bili_mirror(url: str) -> bool:
+def _should_fallback_bili_status(status) -> bool:
+    """403/404/410/429 以及所有 5xx（含 B 站 CDN 常見的 567）一律自動切備用鏡像。"""
+    return isinstance(status, int) and (status in _BILI_FALLBACK_4XX or status >= 500)
+
+
+def _is_deprioritized_bili_mirror(url: str) -> bool:
     text = str(url or "").lower()
-    return "mirrorakam" in text or "akamaized.net" in text
+    return "mirrorakam" in text or "akamaized.net" in text or ".mcdn." in text
 
 
 def _stream_candidate_urls(stream) -> list[str]:
-    """整理單條 B 站媒體流的候選下載 URL（主連結 + backup_url 去重，Akamai 鏡像降權放後）。"""
+    """整理單條 B 站媒體流的候選下載 URL（主連結 + backup_url 去重，Akamai／PCDN 降權放後）。"""
     raw = []
     primary = getattr(stream, "url", None)
     if primary:
@@ -358,9 +363,9 @@ def _stream_candidate_urls(stream) -> list[str]:
         if text:
             raw.append(text)
     deduped = list(dict.fromkeys(u for u in raw if u))
-    non_akam = [u for u in deduped if not _is_akamai_bili_mirror(u)]
-    akam = [u for u in deduped if _is_akamai_bili_mirror(u)]
-    return non_akam + akam
+    preferred = [u for u in deduped if not _is_deprioritized_bili_mirror(u)]
+    fallback = [u for u in deduped if _is_deprioritized_bili_mirror(u)]
+    return preferred + fallback
 
 
 def _normalize_bili_urls(url, backup_urls=None) -> list[str]:
@@ -452,7 +457,7 @@ async def download_url_from_bili(url, out: str, info: str, max_retries=3, proxy=
             except httpx.HTTPStatusError as e:
                 last_error = e
                 status = e.response.status_code if e.response is not None else None
-                if status in _BILI_FALLBACK_STATUSES and has_next:
+                if _should_fallback_bili_status(status) and has_next:
                     print(f"\n      -- [{info} 节点返回 HTTP {status}，切换备用镜像 ({idx + 2}/{len(candidates)})]")
                     if os.path.exists(out):
                         try:
