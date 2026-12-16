@@ -135,6 +135,13 @@ class OpedTemplatesTest(unittest.TestCase):
         hits = oped_templates.search_songs_for_template("B.B.K.K.B.K.K.", limit=5)
         self.assertTrue(any("B.B.K.K.B.K.K." in h["title"] for h in hits))
 
+    def test_get_template_preview_data_url_for_all_kinds(self):
+        style_cfg = preview.load_style_config(None)
+        for kind in ("none", *oped_templates.TEMPLATE_KINDS):
+            url = oped_templates.get_template_preview_data_url(kind, style_cfg, width=240)
+            self.assertTrue(url.startswith("data:image/jpeg;base64,"), kind)
+            self.assertGreater(len(url), 500, kind)
+
 
 if __name__ == "__main__":
     unittest.main()

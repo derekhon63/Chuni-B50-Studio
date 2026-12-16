@@ -37,6 +37,7 @@ def inspector_card(session, state: dict, item: dict | None, clip_id: str, refres
             tab_comment = ui.tab(i18n.t("edit.tab.comment", session.language))
             tab_style = ui.tab(i18n.t("edit.tab.style", session.language))
             tab_media = ui.tab(i18n.t("edit.tab.media", session.language))
+            tab_template = ui.tab(i18n.t("edit.tab.template", session.language))
         with ui.tab_panels(tabs, value=tab_comment).classes("w-full"):
             with ui.tab_panel(tab_comment):
                 if item is None or not clip_id:
@@ -52,6 +53,8 @@ def inspector_card(session, state: dict, item: dict | None, clip_id: str, refres
                     _style_tab(session, state)
             with ui.tab_panel(tab_media):
                 _media_tab(session, state, clip_id, refresh)
+            with ui.tab_panel(tab_template):
+                _template_tab(session, state, item, clip_id)
 
 
 def _no_clip_hint(what: str, lang=None) -> None:
@@ -62,14 +65,13 @@ def _no_clip_hint(what: str, lang=None) -> None:
 
 # ---------------------------------------------------------------- 文案／分段
 def _comment_tab(session, state: dict, clip_id: str) -> None:
-    from ui_nicegui.pages import edit_overlay_panel, edit_template_panel
+    from ui_nicegui.pages import edit_overlay_panel
 
     @ui.refreshable
     def body() -> None:
         detail = _load_detail(session, state, clip_id)
         if detail is None:
             return
-        edit_template_panel.template_section(session, state, clip_id)
         segs = list(detail.get("text_segments") or [])
         if not segs:
             ui.label(i18n.t("edit.text.no_segments", session.language)).classes(
@@ -120,6 +122,12 @@ def _media_tab(session, state: dict, clip_id: str, refresh) -> None:
     """素材庫只留新增片段表單（`edit_insert_panel`），貼圖已移到評論 tab 的編輯器下方。"""
     from ui_nicegui.pages import edit_overlay_panel
     edit_overlay_panel.media_tab(session, state, clip_id, refresh)
+
+
+def _template_tab(session, state: dict, item: dict | None, clip_id: str) -> None:
+    """片頭／片尾模板獨立頁籤（PR 風格視覺縮圖卡片＋編輯表單）。"""
+    from ui_nicegui.pages import edit_template_panel
+    edit_template_panel.template_tab(session, state, item, clip_id)
 
 
 # ---------------------------------------------------------------- 共用（貼圖面板也用）

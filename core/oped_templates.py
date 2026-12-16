@@ -50,6 +50,7 @@ TEMPLATE_KINDS = (
 
 _INLINE_TOKEN_RE = re.compile(r"\[(song|img):([^\[\]]+)\]")
 _SONG_INDEX_CACHE: dict[str, Any] = {"sig": None, "entries": [], "by_title": {}, "by_id": {}}
+_THUMB_CACHE: dict[tuple[str, str, int], str] = {}
 
 
 # --------------------------------------------------------------------- 工具函式
@@ -1255,6 +1256,67 @@ def render_oped_template(
     return base
 
 
+def get_template_preview_data_url(
+    kind: str,
+    style_cfg: dict | None = None,
+    *,
+    width: int = 320,
+) -> str:
+    """回傳指定模板的 16:9 預覽縮圖 `data:image/jpeg;base64,...`（依主題快取於記憶體）。"""
+    import base64
+    from io import BytesIO
+
+    from core.preview import bg_frame_rgba, load_style_config
+
+    cfg = style_cfg if isinstance(style_cfg, dict) else load_style_config(None)
+    theme_name = str(cfg.get("themes") or "default")
+    cache_key = (str(kind or "none"), theme_name, int(width))
+    cached = _THUMB_CACHE.get(cache_key)
+    if cached:
+        return cached
+
+    canvas = Image.new("RGBA", (1920, 1080), (18, 22, 32, 255))
+    try:
+        bg_im = bg_frame_rgba(cfg)
+        if bg_im is not None:
+            canvas.alpha_composite(bg_im.convert("RGBA").resize((1920, 1080), Image.Resampling.LANCZOS))
+    except Exception:
+        pass
+
+    intro_theme = theme_name[7:] if theme_name.startswith("custom_") else theme_name
+    intro_bg = _resolve_asset_dir("Base", "intro", intro_theme, "IntroBase.png")
+    if is_artifact_valid(intro_bg):
+        try:
+            with Image.open(intro_bg) as ib:
+                canvas.alpha_composite(ib.convert("RGBA").resize((1920, 1080), Image.Resampling.LANCZOS))
+        except Exception:
+            pass
+
+    if kind in TEMPLATE_KINDS:
+        tpl_img = render_oped_template(
+            default_template_data(kind), cfg, allow_fetch=False,
+        )
+        if tpl_img is not None:
+            canvas.alpha_composite(tpl_img)
+    else:
+        draw = ImageDraw.Draw(canvas)
+        palette = _extract_theme_palette(cfg)
+        _draw_fitted_lines(
+            draw, "純文字介紹頁\nPlain Text", SAFE_BOX,
+            palette["font_path"], 64, palette["muted"],
+            align="center", valign="center", max_lines=2,
+        )
+
+    out_w = max(120, int(width))
+    out_h = max(68, int(round(out_w * 9 / 16)))
+    thumb = canvas.convert("RGB").resize((out_w, out_h), Image.Resampling.LANCZOS)
+    buf = BytesIO()
+    thumb.save(buf, "JPEG", quality=80, optimize=True)
+    data_url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+    _THUMB_CACHE[cache_key] = data_url
+    return data_url
+
+
 __all__ = [
     "TEMPLATE_KINDS",
     "TEMPLATE_SCHEMA_VERSION",
@@ -1267,4 +1329,5 @@ __all__ = [
     "default_template_data",
     "template_render_signature",
     "render_oped_template",
+    "get_template_preview_data_url",
 ]
