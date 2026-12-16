@@ -14,7 +14,7 @@ from contextlib import contextmanager
 
 from nicegui import ui
 
-from ui_nicegui import i18n, settings_dialog, status, widgets
+from ui_nicegui import brand, i18n, settings_dialog, status, widgets
 from ui_nicegui.pages import settings_style_panel
 
 STAGES = (
@@ -88,6 +88,8 @@ body.body--dark {
 body { background:var(--wb-bg); color:var(--wb-text); }
 .wb-main { width:100%; max-width:100%; margin:0; padding:14px 18px 58px 18px; min-width:0; }
 .wb-main-narrow { max-width:960px; margin:0 auto; }
+.wb-logo-dark, body.body--dark .wb-logo-light { display:none; }
+body.body--dark .wb-logo-dark { display:inline-block; }
 .wb-header { background:var(--wb-header); border-bottom:1px solid var(--wb-border-soft);
              color:var(--wb-text) !important; }
 .wb-rail { background:var(--wb-rail); border-right:1px solid var(--wb-border-soft); }
@@ -282,6 +284,7 @@ def _header(title: str, session, open_settings, drawer) -> None:
     with ui.header().classes("wb-header items-center gap-3 px-4 py-2"):
         ui.button(icon="menu", on_click=on_menu, color=None).props(
             "dense flat round").classes("md:hidden").tooltip(i18n.t("shell.menu", lang))
+        ui.html(brand.HEADER_LOGO_HTML, sanitize=False).classes("inline-flex items-center shrink-0")
         ui.label("CHUNI B50 STUDIO").classes("text-[10px] tracking-widest wb-muted")
         ui.label(title).classes("text-base font-bold")
         ui.space()

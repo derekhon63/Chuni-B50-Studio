@@ -80,8 +80,11 @@ def home():
 
 
 if __name__ in {"__main__", "__mp_main__"}:
+    from pathlib import Path
+
     ui.run(
         title="Chuni B50 Studio",
+        favicon=Path(core_paths.resolve_app_path("assets/images/favicon.svg")),
         host=os.environ.get("CHUGEN_HOST", "127.0.0.1"),
         port=int(os.environ.get("CHUGEN_PORT", "8080")),
         show=os.environ.get("CHUGEN_SHOW", "0") == "1",
