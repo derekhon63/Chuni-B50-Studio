@@ -20,7 +20,7 @@ from ui_nicegui import i18n, oauth, widgets
 SERVERS = {"fish": "save.server.fish", "lxns": "save.server.lxns"}
 ENABLED_SERVERS = {
     key: label for key, label in SERVERS.items()
-    if key != "lxns" or oauth_utils.LXNS_ENABLED
+    if key != "lxns" or bool(oauth_utils.LXNS_CLIENT_ID)
 }
 POOLS = {data_utils.POOL_BRIEF: "save.pool.brief",
          data_utils.POOL_FULL: "save.pool.full"}
@@ -104,7 +104,7 @@ def cn_form(session, view: dict, form, name_input, id_input, on_created) -> None
 def _auth_row(session, view: dict, refresh) -> None:
     """水魚／落雪切換與授權狀態（憑證只在本機，本頁不讀內容）。"""
     lang = session.language
-    if view.get("server") == "lxns" and not oauth_utils.LXNS_ENABLED:
+    if view.get("server") == "lxns" and not oauth_utils.LXNS_CLIENT_ID:
         view["server"] = "fish"
     logged = oauth_utils.is_fish_logged_in() if view["server"] == "fish" \
         else oauth_utils.is_lxns_logged_in()

@@ -53,7 +53,6 @@ OAUTH_WAIT_SECONDS = 300
 # 2026-12-17：暫時關閉落雪（LXNS）OAuth 功能，原 client_id 已移除。
 # 後續若重新啟用，申請新 client_id 填入下方字串即可自動恢復介面與授權流程。
 LXNS_CLIENT_ID = ""
-LXNS_ENABLED = bool(LXNS_CLIENT_ID.strip())
 LXNS_SCOPE = "read_player"
 LXNS_BASE_URL = "https://maimai.lxns.net"
 
@@ -116,7 +115,7 @@ def generate_code_challenge(verifier):
 # ==================== 落雪令牌流程 ====================
 def exchange_lxns_token(code, verifier):
     """授权码换 token（PKCE，公开客户端不传 client_secret）"""
-    if not LXNS_ENABLED:
+    if not LXNS_CLIENT_ID:
         raise RuntimeError("落雪 OAuth 功能暫停使用（尚未設定 LXNS_CLIENT_ID）")
     response = requests.post(LXNS_TOKEN_URL, data={
         "grant_type": "authorization_code",
@@ -131,7 +130,7 @@ def exchange_lxns_token(code, verifier):
 
 def refresh_lxns_token(refresh_token):
     """尝试刷新 access token（落雪是否支持刷新以实测为准，失败时抛出）"""
-    if not LXNS_ENABLED:
+    if not LXNS_CLIENT_ID:
         raise RuntimeError("落雪 OAuth 功能暫停使用（尚未設定 LXNS_CLIENT_ID）")
     response = requests.post(LXNS_TOKEN_URL, data={
         "grant_type": "refresh_token",
@@ -211,7 +210,7 @@ def get_lxns_access_token(stale_token=None):
         stale_token: 调用方刚用这个令牌收到过 401（RFC 6750 语义即「该刷新了」）。
             不传的话时钟未过期就会原样重发，第二次还是 401。
     """
-    if not LXNS_ENABLED:
+    if not LXNS_CLIENT_ID:
         return None
     token_data = load_lxns_token()
     if not token_data:
