@@ -1285,6 +1285,11 @@ def generate_single_image(record_detail: dict, style_config: dict, output_path,
         record_detail['level'] = record_detail['level_next']
     if record_detail['level_next'] is None:
         record_detail['level_next'] = record_detail['level']
+    jp_override = positive_constant((version_levels or {}).get("JP"))
+    if jp_override is None:
+        jp_override = positive_constant(record_detail.get("level_jp"))
+    if jp_override is not None:
+        record_detail['level_next'] = jp_override
     if record_detail['level'] is None:
         record_detail['level'] = 0.0
     if record_detail['level_next'] is None:
