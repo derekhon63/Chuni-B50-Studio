@@ -122,7 +122,8 @@ def exchange_lxns_token(code, verifier):
         "client_id": LXNS_CLIENT_ID,
         "code_verifier": verifier,
     }, timeout=10)
-    response.raise_for_status()
+    if not response.ok:
+        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
     return response.json()
 
 
@@ -135,7 +136,8 @@ def refresh_lxns_token(refresh_token):
         "refresh_token": refresh_token,
         "client_id": LXNS_CLIENT_ID,
     }, timeout=10)
-    response.raise_for_status()
+    if not response.ok:
+        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
     return response.json()
 
 
@@ -256,7 +258,8 @@ def exchange_fish_token(code, verifier):
         "client_id": FISH_CLIENT_ID,
         "code_verifier": verifier,
     }, timeout=10)
-    response.raise_for_status()
+    if not response.ok:
+        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
     return response.json()
 
 
@@ -267,7 +270,8 @@ def refresh_fish_token(refresh_token):
         "refresh_token": refresh_token,
         "client_id": FISH_CLIENT_ID,
     }, timeout=10)
-    response.raise_for_status()
+    if not response.ok:
+        raise RuntimeError(f"HTTP {response.status_code}: {response.text[:300]}")
     return response.json()
 
 
