@@ -32,7 +32,11 @@
 ### 环境要求
 
 - **Python 3.13**
-- **FFmpeg / ffprobe**（放在项目根目录或加入系统 `PATH`；Windows 可一行安装：`winget install Gyan.FFmpeg`）
+- **FFmpeg / ffprobe**（放在项目根目录或加入系统 `PATH`；Windows 可在 PowerShell 运行：）
+
+```powershell
+winget install Gyan.FFmpeg
+```
 
 ### 安装依赖
 
