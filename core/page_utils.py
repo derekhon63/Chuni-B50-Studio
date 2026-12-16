@@ -203,6 +203,21 @@ def assign_clip_ids(b50_data, best_or_new, clip_prefixes=None):
         clip_ids.append(f"{prefix}_{counters[prefix]}")
     return clip_ids
 
+def _is_worlds_end_song(song) -> bool:
+    """判斷國服曲庫條目是否為 WORLD'S END（僅含 difficulty=5 或 id>=8000）。"""
+    if not isinstance(song, dict):
+        return False
+    diffs = song.get("difficulties")
+    if isinstance(diffs, list) and diffs and all(
+        isinstance(d, dict) and d.get("difficulty") == 5 for d in diffs
+    ):
+        return True
+    try:
+        return int(song.get("id") or 0) >= 8000
+    except (TypeError, ValueError):
+        return False
+
+
 def build_song_indexes(song_db, jp_song_db, intl_song_db):
     """三份曲库的查表索引。国服按 id 对齐（成绩里的 id 与曲库同源），日服与国际服只有曲名可对齐。
 
@@ -212,9 +227,17 @@ def build_song_indexes(song_db, jp_song_db, intl_song_db):
     """
     cn_songs = song_db or []
     intl_songs = intl_song_db or []
+    cn_title = {}
+    for s in cn_songs:
+        title = s.get("title")
+        if not title:
+            continue
+        # 同名 WORLD'S END（id>=8000 / difficulty=5）不得覆蓋本體曲的定數與曲師
+        if title not in cn_title or not _is_worlds_end_song(s):
+            cn_title[title] = s
     return {
         "CN": {str(s.get("id")): s for s in cn_songs},
-        "CN_TITLE": {s.get("title"): s for s in cn_songs if s.get("title")},
+        "CN_TITLE": cn_title,
         "JP": {s["meta"]["title"]: s for s in jp_song_db or [] if isinstance(s.get("meta"), dict)},
         "INT": {s.get("title"): s for s in intl_songs},
         "INT_ID": {str(s.get("id")): s for s in intl_songs if s.get("id") is not None},
@@ -697,10 +720,16 @@ def records_to_best_new(records, best_n=30, new_n=20, region="CN"):
     if new_pool is None:
         ver_of = {}
         for song in song_db:
+            title = song.get("title")
+            if not title:
+                continue
             try:
-                ver_of[song.get("title")] = int(song.get("version") or 0)
+                ver_val = int(song.get("version") or 0)
             except (TypeError, ValueError):
                 continue
+            # 同名 WORLD'S END 譜面不得覆蓋本體曲的版本號，否則舊曲會被誤判進 New 20
+            if title not in ver_of or not _is_worlds_end_song(song):
+                ver_of[title] = ver_val
         versions = sorted({v for v in ver_of.values() if v}, reverse=True)
         latest_titles, version_titles = set(), {}
         try:
@@ -719,7 +748,9 @@ def records_to_best_new(records, best_n=30, new_n=20, region="CN"):
         new_pool = [r for r in scored if ver_of.get(r["title"], 0) in set(used_versions)]
     new = new_pool[:new_n]
 
-    best = scored[:best_n]
+    # VERSE / X-VERSE 起 Best 30 為舊曲（排除當期新曲池），避免新曲重複佔用 Best 與 New
+    new_ids = {id(r) for r in new_pool}
+    best = [r for r in scored if id(r) not in new_ids][:best_n]
     for item in scored:
         item.pop("_rating", None)
     return {

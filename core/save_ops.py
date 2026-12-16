@@ -592,19 +592,29 @@ def _enrich_records(records: list[dict], *, region: str, save_paths: dict) -> li
     """
     title_map_cache: dict = {}
     ranking = [_to_ranking_record(record, title_map_cache) for record in records]
-    converted = records_to_best_new(ranking, region=region)
-    best = list(converted.get("best") or [])
-    new = list(converted.get("new") or [])
-    if not best and not new:
-        raise CoreError(
-            "records_invalid",
-            "沒有任何成績能算出 rating：曲名／難度對不上曲庫，或分數欄沒解析到。",
-        )
-    # 分組內連續編號：舊 `assign_clip_ids` 的預設全局規則在「B30 不滿 30 條」時會把
-    # N20 編成 Best_21…（page_utils 的踩坑註解），建新檔一律顯式給前綴。
-    clip_prefixes = ["Best"] * len(best) + ["New"] * len(new)
+    parts = [record.get("_part") for record in records]
+    if parts and all(part in ("Best", "New", "Select") for part in parts):
+        # 國服候選池已自帶查分器原分組（Best / New / Select），直接沿用不再重切
+        best = [row for row, part in zip(ranking, parts) if part == "Best"]
+        select = [row for row, part in zip(ranking, parts) if part == "Select"]
+        new = [row for row, part in zip(ranking, parts) if part == "New"]
+        clip_prefixes = ["Best"] * len(best) + ["Select"] * len(select) + ["New"] * len(new)
+        raw_payload = {"best": best + select, "new": new}
+    else:
+        converted = records_to_best_new(ranking, region=region)
+        best = list(converted.get("best") or [])
+        new = list(converted.get("new") or [])
+        if not best and not new:
+            raise CoreError(
+                "records_invalid",
+                "沒有任何成績能算出 rating：曲名／難度對不上曲庫，或分數欄沒解析到。",
+            )
+        # 分組內連續編號：舊 `assign_clip_ids` 的預設全局規則在「B30 不滿 30 條」時會把
+        # N20 編成 Best_21…（page_utils 的踩坑註解），建新檔一律顯式給前綴。
+        clip_prefixes = ["Best"] * len(best) + ["New"] * len(new)
+        raw_payload = {"best": best, "new": new}
     processed = _process_b50_data(
-        {"best": best, "new": new},
+        raw_payload,
         "intr",
         save_paths["raw_file"],
         save_paths["data_file"],
@@ -876,6 +886,9 @@ def _pool_item_to_record(item: dict) -> Optional[B30Record]:
     song_id = item.get("_id")
     if song_id not in (None, ""):
         record["id"] = song_id
+    part = item.get("_part")
+    if part in ("Best", "New", "Select"):
+        record["_part"] = part
     return record
 
 

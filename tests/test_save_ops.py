@@ -600,6 +600,89 @@ class CreateSaveFromPoolTest(unittest.TestCase):
                         make_config=False, root=self._root)
         self.assertFalse(os.path.exists(os.path.join(self._root, "tester", "20260101_000000")))
 
+    def test_preserves_original_part_classification_from_pool(self):
+        """國服候選池已帶 Best / New / Select 原分組時，直接沿用不再呼叫 records_to_best_new。"""
+        from core.filter_utils import PART_NEW, PART_SELECT
+        pool_result = self._pool(
+            dict(self._item(1001, title="OldHigh", level_index=3, score=1009000, rating=16.8), _part=PART_BEST),
+            dict(self._item(1002, title="NewHigh", level_index=3, score=1008000, rating=16.7), _part=PART_NEW),
+            dict(self._item(1003, title="SelectSong", level_index=3, score=1007000, rating=16.6), _part=PART_SELECT),
+        )
+        captured_call = {}
+
+        def fake_process(raw, source_type, raw_file, data_file, best_or_new,
+                         clip_prefixes=None, data_field=None, region=None):
+            captured_call["raw"] = raw
+            captured_call["clip_prefixes"] = clip_prefixes
+            save_config(raw_file, raw)
+            return [
+                dict(ENRICHED_RECORDS[0], clip_id="Best_1", id=1001, song_name="OldHigh"),
+                dict(ENRICHED_RECORDS[0], clip_id="Select_1", id=1003, song_name="SelectSong"),
+                dict(ENRICHED_RECORDS[1], clip_id="New_1", id=1002, song_name="NewHigh"),
+            ]
+
+        with mock.patch.object(save_ops, "records_to_best_new",
+                               side_effect=AssertionError("不應重跑 records_to_best_new")), \
+                mock.patch.object(save_ops, "_process_b50_data", side_effect=fake_process):
+            save_ops.create_save_from_pool(
+                "tester", "fish", pool_result, save_id="20260101_000000",
+                limit=50, make_config=False, root=self._root)
+
+        self.assertEqual(captured_call["clip_prefixes"], ["Best", "Select", "New"])
+        self.assertEqual([r["title"] for r in captured_call["raw"]["best"]], ["OldHigh", "SelectSong"])
+        self.assertEqual([r["title"] for r in captured_call["raw"]["new"]], ["NewHigh"])
+
+
+class BestNewAndWorldsEndTest(unittest.TestCase):
+    """回歸測試：WORLD'S END 不覆蓋本體曲索引／版本，且 records_to_best_new 的 Best 排除 New。"""
+
+    def test_build_song_indexes_does_not_overwrite_with_worlds_end(self):
+        from core.page_utils import build_song_indexes
+        cn_db = [
+            {"id": 441, "title": "Kattobi KEIKYU Rider", "version": 12000,
+             "difficulties": [{"difficulty": 3, "level_value": 14.9}]},
+            {"id": 8307, "title": "Kattobi KEIKYU Rider", "version": 24000,
+             "difficulties": [{"difficulty": 5, "level_value": 0}]},
+        ]
+        idx = build_song_indexes(cn_db, [], [])
+        self.assertEqual(idx["CN_TITLE"]["Kattobi KEIKYU Rider"]["id"], 441)
+        self.assertEqual(idx["CN_TITLE"]["Kattobi KEIKYU Rider"]["version"], 12000)
+
+    def test_records_to_best_new_excludes_new_from_best_and_ignores_we_version(self):
+        from core import page_utils
+        cn_db = [
+            {"id": 441, "title": "Kattobi KEIKYU Rider", "version": 12000,
+             "difficulties": [{"difficulty": 3, "level_value": 14.9}]},
+            {"id": 8307, "title": "Kattobi KEIKYU Rider", "version": 24000,
+             "difficulties": [{"difficulty": 5, "level_value": 0}]},
+            {"id": 2845, "title": "Star Saveler", "version": 24000,
+             "difficulties": [{"difficulty": 3, "level_value": 14.4}]},
+            {"id": 1086, "title": "OldSong", "version": 15500,
+             "difficulties": [{"difficulty": 3, "level_value": 15.0}]},
+        ]
+        records = [
+            {"idx": 2845, "title": "Star Saveler", "difficulty": "MASTER", "score": 1009000},
+            {"idx": 441, "title": "Kattobi KEIKYU Rider", "difficulty": "MASTER", "score": 1007500},
+            {"idx": 1086, "title": "OldSong", "difficulty": "MASTER", "score": 1005000},
+        ]
+
+        def fake_load_config(path, use_cache=True):
+            if "fish_latest_version" in str(path):
+                return {"version": ["CHUNITHM X-VERSE"]}
+            if "all_music_infos" in str(path):
+                return cn_db
+            return []
+
+        with mock.patch.object(page_utils, "load_config", side_effect=fake_load_config), \
+                mock.patch("core.music_meta.cn_version_titles", return_value={
+                    12000: "CHUNITHM STAR", 15500: "CHUNITHM PARADISE LOST", 24000: "CHUNITHM X-VERSE",
+                }):
+            res = page_utils.records_to_best_new(records, best_n=30, new_n=20, region="CN")
+
+        self.assertEqual([r["title"] for r in res["new"]], ["Star Saveler"])
+        self.assertEqual([r["title"] for r in res["best"]], ["Kattobi KEIKYU Rider", "OldSong"])
+        self.assertFalse({r["title"] for r in res["best"]} & {r["title"] for r in res["new"]})
+
 
 class SaveFromTextTest(unittest.TestCase):
     def setUp(self) -> None:
