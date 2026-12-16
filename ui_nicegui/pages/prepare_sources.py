@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from nicegui import ui
 
-from core import card_jobs, clip_edit_ops, prepare_ops, save_state, settings_ops
+from core import card_jobs, clip_edit_ops, save_state, settings_ops
 from ui_nicegui import i18n, status, widgets
 
 FILTERS = ("all", "missing_card", "missing_video", "no_source", "ready")
@@ -406,13 +406,9 @@ async def _inspector(session, state: dict, refresher) -> None:
                     ui.notify(i18n.t("prepare.sources.no_song", lang), type="warning")
                     return
                 paths = session.paths()
-                versions = prepare_ops.resolve_versions(dict(paths))
-                result = await widgets.run_task(
-                    session,
-                    i18n.t("prepare.sources.regen_task", lang),
-                    card_jobs.generate_one, dict(paths), song,
-                    version_columns=versions, force=True,
-                )
+                result = await widgets.run_task(session,
+                                               i18n.t("prepare.sources.regen_task", lang),
+                                               card_jobs.generate_one, dict(paths), song)
                 if result["ok"]:
                     state["rows_loaded"] = False
                     state["rows"] = []

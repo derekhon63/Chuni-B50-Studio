@@ -18,9 +18,9 @@ from copy import deepcopy
 
 from core import save_state as SS
 from core.data_utils import _load_optional_json
-from core.image_utils import generate_single_image, save_version_selection, version_selection_changed
+from core.image_utils import generate_single_image, version_selection_changed
 from core.page_utils import build_song_indexes, lookup_song_fields, record_levels
-from core.paths import is_artifact_valid, load_config, resolve_data_path
+from core.paths import is_artifact_valid, load_config
 from core.variables import intl_music_info_path, jp_music_info_path, music_info_path
 
 # 成績板落在 <save>/images/background/<clip_id>.png；下游（剪輯、合成、MCP）都讀這個位置
@@ -41,14 +41,6 @@ def normalize_versions(version_columns):
     return [v for v in (version_columns or []) if v][:3] or None
 
 
-def _resolve_music_path(path: str) -> str:
-    """相對路徑先看原路徑（相容測試與本機同步檔），不存在時退回 DATA_ROOT 下的同路徑。"""
-    if path and os.path.isfile(path):
-        return path
-    resolved = resolve_data_path(path)
-    return resolved if resolved and os.path.isfile(resolved) else path
-
-
 def load_version_indexes():
     """建三服曲庫索引；曲庫缺檔或壞檔時回 None，讓單首退回 `record_levels` 的存檔定數。
 
@@ -57,9 +49,9 @@ def load_version_indexes():
     """
     try:
         return build_song_indexes(
-            _load_optional_json(_resolve_music_path(music_info_path)) or [],
-            _load_optional_json(_resolve_music_path(jp_music_info_path)) or [],
-            _load_optional_json(_resolve_music_path(intl_music_info_path)) or [],
+            load_config(music_info_path, use_cache=True) or [],
+            load_config(jp_music_info_path, use_cache=True) or [],
+            _load_optional_json(intl_music_info_path) or [],
         )
     except Exception as exc:  # noqa: BLE001 - 曲庫壞掉不該擋住整批卡片
         print(f"[CardJobs] 曲庫索引建立失敗，三服定數退回存檔記錄值：{exc}")
@@ -103,17 +95,14 @@ def _render_one(save_paths, song, *, image_dir, versions, indexes, key=None) -> 
         if not clip_id:
             raise ValueError("曲目缺少 clip_id，無法決定卡片檔名")
         custom_data = load_config(save_paths["custom_style"])
-        if versions:
+        if versions and isinstance(indexes, dict):
             stored_levels = record_levels(song)
-            if isinstance(indexes, dict):
-                _, live_levels = lookup_song_fields(
-                    song.get("id"),
-                    song.get("song_name") or "",
-                    song.get("level_index"),
-                    indexes,
-                )
-            else:
-                live_levels = {}
+            _, live_levels = lookup_song_fields(
+                song.get("id"),
+                song.get("song_name") or "",
+                song.get("level_index"),
+                indexes,
+            )
             version_levels = {
                 version: live_levels.get(version) or stored_levels.get(version)
                 for version in versions
@@ -211,10 +200,7 @@ def run_card_jobs(save_paths, songs, *, version_columns=None, force=False,
                 done += 1
                 _emit(progress_cb, done, total, result)
 
-    final = [item or {"key": "", "status": "failed", "reason": "未回報結果"} for item in results]
-    if versions and pending and all(r.get("status") != "failed" for r in final):
-        save_version_selection(save_paths["image_dir"], versions)
-    return final
+    return [item or {"key": "", "status": "failed", "reason": "未回報結果"} for item in results]
 
 
 def generate_one(save_paths, song, *, version_columns=None, version_indexes=None,
