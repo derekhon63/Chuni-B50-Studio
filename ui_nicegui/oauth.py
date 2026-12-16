@@ -113,15 +113,35 @@ def _page(title, text, action=None):
     window.open（带 rel="noreferrer" 的普通链接按钮，那样既关不掉也拿不到 opener）；
     仍被拦下时 300 毫秒后换成 fallback 文案，让用户知道得手动关。
     """
+    from core import settings_ops
+
+    try:
+        theme_mode = str((settings_ops.load_ui_prefs() or {}).get("theme_mode") or "auto")
+    except Exception:
+        theme_mode = "auto"
+
+    dark_rules = (
+        "body{background:#0f1117;color:#e6edf3}"
+        "p{color:#8b949e}"
+        "button{background:#238636}button:hover{background:#2ea043}"
+    )
+    if theme_mode == "dark":
+        theme_css = dark_rules
+    elif theme_mode == "light":
+        theme_css = ""
+    else:
+        theme_css = f"@media(prefers-color-scheme:dark){{{dark_rules}}}"
+
     return (
         "<!doctype html><meta charset='utf-8'>"
+        "<meta name='color-scheme' content='dark light'>"
         f"<title>{title}</title>"
         "<style>body{font:16px/1.8 system-ui,-apple-system,'Microsoft YaHei',sans-serif;"
         "margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;"
         "justify-content:center;gap:1.1em;background:#f6f8fa;color:#1f2328;text-align:center}"
         "h1{font-size:1.3em;margin:0}p{margin:0;color:#57606a;max-width:30em}"
         "button{font:inherit;padding:.5em 1.4em;border:0;border-radius:.4em;background:#1f883d;"
-        "color:#fff;cursor:pointer}button:hover{background:#1a7f37}</style>"
+        f"color:#fff;cursor:pointer}}button:hover{{background:#1a7f37}}{theme_css}</style>"
         f"<h1>{title}</h1>\n<p id='hint'>{text}</p>"
         + (f"<button onclick=\"{_close_js()}\">{action}</button>" if action else "")
     )
