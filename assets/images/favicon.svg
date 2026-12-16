@@ -7,9 +7,9 @@
     .core { fill: #00e5ff; }
     @media (prefers-color-scheme: dark) {
       .bg { fill: #11141d; stroke: #2a3142; stroke-width: 2; }
-      .c { stroke: #38bdf8; }
-      .play { fill: #facc15; }
-      .accent { fill: #f43f5e; }
+      .c { stroke: #ffd400; }
+      .play { fill: #38bdf8; }
+      .accent { fill: #38bdf8; }
       .core { fill: #ffffff; }
     }
   </style>
