@@ -62,13 +62,14 @@ def _no_clip_hint(what: str, lang=None) -> None:
 
 # ---------------------------------------------------------------- 文案／分段
 def _comment_tab(session, state: dict, clip_id: str) -> None:
-    from ui_nicegui.pages import edit_overlay_panel
+    from ui_nicegui.pages import edit_overlay_panel, edit_template_panel
 
     @ui.refreshable
     def body() -> None:
         detail = _load_detail(session, state, clip_id)
         if detail is None:
             return
+        edit_template_panel.template_section(session, state, clip_id)
         segs = list(detail.get("text_segments") or [])
         if not segs:
             ui.label(i18n.t("edit.text.no_segments", session.language)).classes(

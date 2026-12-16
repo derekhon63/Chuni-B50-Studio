@@ -73,6 +73,7 @@ class OpEdClip(TypedDict, total=False):
     full_image: str
     overlay_images: list[OverlayImage]
     text_segments: list[TextSegment]
+    oped_template: dict | None
 
 
 class MainClip(TypedDict, total=False):

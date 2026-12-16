@@ -1794,8 +1794,10 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
             'auto_height': layout['autoHeight'],
         }
     
-    def render_signature(seg_type, text, params, position, bg_path, overlay_images=None):
-        """这一张图的内容指纹：文本、渲染参数、位置、底图与前景贴图都要参与。"""
+    def render_signature(seg_type, text, params, position, bg_path, overlay_images=None, oped_template=None):
+        """这一张图的内容指纹：文本、渲染参数、位置、底图、模板与前景贴图都要参与。"""
+        from core.oped_templates import template_render_signature
+
         ov_sig = []
         for ov in (overlay_images or []):
             ov_p = str(ov.get("path") or "")
@@ -1816,15 +1818,24 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
             "bg": os.path.abspath(bg_path) if bg_path else "",
             "bg_stamp": _file_stamp(bg_path) if bg_path else "none",
             "overlays": ov_sig,
+            "oped_template_sig": template_render_signature(oped_template),
         }
         return hashlib.sha1(
             json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
         ).hexdigest()
 
-    def merge_text_with_background(text_path, bg_path, output_path, position_ratio, overlay_images=None):
-        """合并单张文字图、背景图与前景贴图（贴图位于文本前方）。"""
+    def merge_text_with_background(
+        text_path, bg_path, output_path, position_ratio, overlay_images=None, template_img=None
+    ):
+        """合并单张文字图、模板层、背景图与前景贴图（贴图位于前景）。"""
         with Image.open(bg_path, 'r') as background_file:
             background = background_file.convert("RGBA")
+
+        if template_img is not None:
+            tpl_rgba = template_img.convert("RGBA")
+            if tpl_rgba.size != background.size:
+                tpl_rgba = tpl_rgba.resize(background.size, Image.Resampling.LANCZOS)
+            background.alpha_composite(tpl_rgba)
 
         if text_path and os.path.exists(text_path):
             with Image.open(text_path, 'r') as text_file:
@@ -1875,12 +1886,15 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
             filled = 0
             
             # 处理 intro 和 ending
+            from core.oped_templates import normalize_oped_template
+
             for seg_type in ['intro', 'ending']:
                 for seg in config_to_update.get(seg_type, []):
                     total += 1
                     file_name = f"{seg['id']}.png"
                     bg_page = seg.get('bg_page', False)
                     no_overlay = seg.get('no_overlay', False)
+                    has_tpl = bool(normalize_oped_template(seg.get('oped_template')))
                     tsegs = seg.get('text_segments')
 
                     if isinstance(tsegs, list) and len(tsegs) >= 2:
@@ -1889,7 +1903,7 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
                         for j, tseg in enumerate(tsegs):
                             sub_raw = tseg.get('text') or ''
                             sub_clean, _ = parse_oped_text_markers(sub_raw)
-                            sub_has_text = bool(sub_clean.strip()) or bool(seg.get('overlay_images'))
+                            sub_has_text = bool(sub_clean.strip()) or bool(seg.get('overlay_images')) or has_tpl
                             sub_name = f"{base_id}__seg{j}.png"
                             if no_overlay:
                                 sub_full = ""
@@ -1910,7 +1924,7 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
 
                     raw_text = seg.get('text') or ''
                     clean_text, _ = parse_oped_text_markers(raw_text)
-                    has_text = bool(clean_text.strip()) or bool(seg.get('overlay_images'))
+                    has_text = bool(clean_text.strip()) or bool(seg.get('overlay_images')) or has_tpl
 
                     if no_overlay:
                         # [无底图] 标记：不叠加任何底图（不再依赖 bg_page 前置）
@@ -2025,12 +2039,16 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
         
         def _render_one_image_item(seg_type, seg, out_file_name, raw_text, params, position_ratio, bg_path, overlay_images):
             nonlocal skipped_count, manifest_dirty
+            from core.oped_templates import normalize_oped_template, render_oped_template
+
             text = raw_text or ''
+            oped_tpl = None
             if seg_type in ('intro', 'ending'):
                 text, _ = parse_oped_text_markers(text)
                 if seg.get('no_overlay'):
                     return
-            if (not text or not text.strip()) and not overlay_images:
+                oped_tpl = normalize_oped_template(seg.get('oped_template'))
+            if (not text or not text.strip()) and not overlay_images and not oped_tpl:
                 return
 
             text_path = os.path.join(text_dir, out_file_name)
@@ -2038,9 +2056,10 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
             key = f"{seg_type}:{out_file_name}"
 
             seg_params = resolve_text_style_params(params, seg.get('text_style'), font_path)
-            clean_text = (text or '').strip()
+            clean_text = "" if oped_tpl else (text or '').strip()
             signature = render_signature(
-                seg_type, clean_text, seg_params, position_ratio, bg_path, overlay_images=overlay_images
+                seg_type, clean_text, seg_params, position_ratio, bg_path,
+                overlay_images=overlay_images, oped_template=oped_tpl,
             )
 
             text_ready = (not clean_text) or is_artifact_valid(text_path)
@@ -2064,6 +2083,8 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
                 saved_text_path = rendered[1] if isinstance(rendered, tuple) else text_path
                 text_files.append(saved_text_path)
 
+            tpl_img = render_oped_template(oped_tpl, style_data) if oped_tpl else None
+
             if is_artifact_valid(bg_path):
                 merge_text_with_background(
                     saved_text_path,
@@ -2071,6 +2092,7 @@ def render_all_images(video_config_file, style_config_file_path, save_paths, for
                     fullbg_path,
                     position_ratio,
                     overlay_images=overlay_images,
+                    template_img=tpl_img,
                 )
                 fullbg_files.append(fullbg_path)
                 manifest[key] = signature

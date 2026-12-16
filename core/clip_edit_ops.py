@@ -12,10 +12,11 @@ clip，分成兩個入口只會讓「UI 顯示第 2 段、檔案卻寫第 1 段�
 """
 from __future__ import annotations
 
+import copy
 import os
 import uuid
 
-from core import page_utils, paths, preview, text_render, timeline_ops, variables, video_source_ops
+from core import oped_templates, page_utils, paths, preview, text_render, timeline_ops, variables, video_source_ops
 from core.contracts import CoreError, NotReady
 from core.schema import SECTIONS
 
@@ -327,6 +328,7 @@ def get_clip_detail(save_paths, section, clip_id) -> dict:
         "text": str(item.get("text") or ""),
         "text_segments": _normalized_segments(item),
         "overlay_images": _overlays_of(item),
+        "oped_template": copy.deepcopy(oped_templates.normalize_oped_template(item.get("oped_template"))),
         "start": item.get("start"),
         "end": item.get("end"),
         "duration": item.get("duration"),
@@ -553,8 +555,29 @@ def render_clip_comment_image(save_paths, section, clip_id, *, seg_idx: int = 0)
             "width": int(image.width), "height": int(image.height)}
 
 
+def set_oped_template(save_paths, section, clip_id, template: dict | None) -> dict:
+    """設定或清除片頭／片尾片段的結構化模板（`oped_template`）。"""
+    name = _section(section)
+    if name not in ("intro", "ending"):
+        raise CoreError("oped_template_section_invalid", "僅片頭（intro）與片尾（ending）支援版型模板")
+    config = _load(save_paths)
+    item = timeline_ops.get_clip_by_id(config, name, clip_id)
+    normalized = oped_templates.normalize_oped_template(template)
+    if normalized is None:
+        item.pop("oped_template", None)
+    else:
+        item["oped_template"] = normalized
+    _save(save_paths, config)
+    return {
+        "clip_id": _clip_key(item),
+        "section": name,
+        "oped_template": copy.deepcopy(normalized),
+    }
+
+
 __all__ = [
     "list_clips", "move_clip", "set_range", "set_video_file", "set_video_url",
     "get_clip_detail", "set_clip_text", "split_text_segment", "delete_text_segment",
     "upsert_overlay_image", "save_overlay_upload", "delete_overlay_image", "render_clip_comment_image",
+    "set_oped_template",
 ]

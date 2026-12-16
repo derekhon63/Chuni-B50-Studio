@@ -311,8 +311,15 @@ def compose_program_frame(
             except Exception:
                 pass
 
+        from core.oped_templates import normalize_oped_template, render_oped_template
+
         raw_oped_text, _ = parse_oped_text_markers(text_val or "")
-        oped_has_text = bool(raw_oped_text.strip()) or bool(item.get("overlay_images"))
+        has_oped_template = bool(normalize_oped_template(item.get("oped_template")))
+        oped_has_text = (
+            bool(raw_oped_text.strip())
+            or bool(item.get("overlay_images"))
+            or has_oped_template
+        )
         show_board = (not item.get("no_overlay")) and (bool(item.get("bg_page")) or oped_has_text)
         if show_board:
             raw_theme = str(cfg.get("themes") or "default")
@@ -325,8 +332,18 @@ def compose_program_frame(
                         ib_rgba = ib_rgba.resize((1920, 1080), Image.Resampling.LANCZOS)
                     canvas.alpha_composite(ib_rgba)
 
-    # 渲染文字圖層並依位置比例貼上
-    clean_txt = (text_val or "").strip()
+        if has_oped_template and not item.get("no_overlay"):
+            tpl_img = render_oped_template(item.get("oped_template"), cfg)
+            if tpl_img is not None:
+                canvas.alpha_composite(tpl_img)
+
+    # 渲染文字圖層並依位置比例貼上（啟用 oped_template 時由模板負責版面，避免重疊）
+    use_oped_template = (
+        section in ("intro", "ending")
+        and bool(item.get("oped_template"))
+        and not item.get("no_overlay")
+    )
+    clean_txt = "" if use_oped_template else (text_val or "").strip()
     if section in ("intro", "ending") and clean_txt:
         clean_txt, _ = parse_oped_text_markers(clean_txt)
         clean_txt = clean_txt.strip()

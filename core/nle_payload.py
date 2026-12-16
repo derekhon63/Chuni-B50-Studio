@@ -255,14 +255,18 @@ def _still_url(
 ) -> str:
     # v3：片頭／片尾改成「主題背景圖＋文字底板」，舊快取（黑底／背景影片抽幀那幾版）作廢。
     # v4：底圖層改成模板專屬底圖（mmj 舞台圖），舊快取作廢。
+    # v5：片頭／片尾支援結構化模板（oped_template）。
+    from core.oped_templates import template_render_signature
+
     key = {
-        "v": 4,
+        "v": 5,
         "kind": "still",
         "text": item.get("text") or "",
         "style": item.get("text_style") or {},
         "section": section,
         "no_overlay": bool(item.get("no_overlay")),
         "bg_page": bool(item.get("bg_page")),
+        "oped_template_sig": template_render_signature(item.get("oped_template")),
         "cfg": style_cfg or {},
     }
 
