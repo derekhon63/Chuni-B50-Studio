@@ -239,11 +239,13 @@ def run_cards(save_paths: dict, *, force: bool = False, limit: Optional[int] = N
 def run_videos(save_paths: dict, *, limit: Optional[int] = None,
                keys: Optional[Sequence[str]] = None,
                on_progress: Optional[ProgressCb] = None,
-               downloader=None, settings: Optional[dict] = None) -> dict:
+               downloader=None, settings: Optional[dict] = None,
+               search_only: bool = False) -> dict:
     """逐首補素材。`downloader`／`settings` 可注入（測試與 UI 共用同一個下載器實例）。
 
     `keys` 語義同 `run_cards`：`None`＝全部（舊行為不變）；`[]`／全部對不上＝空摘要，
     連下載器都不初始化（不為 0 首要處理的曲目去探測下載器）。
+    `search_only=True` 只搜尋候選並寫回抓片索引，不下載影片。
     """
     songs = load_songs(save_paths)
     targets, empty = _select_targets(songs, kind="videos", keys=keys, limit=limit)
@@ -254,12 +256,14 @@ def run_videos(save_paths: dict, *, limit: Optional[int] = None,
     if downloader is None:
         downloader = fetch_settings.init_downloader(settings)  # 未知下載器回 None，逐首記 failed
     save_state.begin_run(save_paths, "videos", total=len(targets))
+    extra_kwargs = {"search_only": True} if search_only else {}
     try:
         results = prepare_jobs.run_video_jobs(
             save_paths, targets, dl_instance=downloader, settings=settings,
             search_threads=settings.get("search_concurrency"),
             download_threads=settings.get("download_concurrency"),
             progress_cb=_make_progress(save_paths, "videos", on_progress),
+            **extra_kwargs,
         )
     except Exception as exc:  # noqa: BLE001
         save_state.end_run(save_paths, summary={"kind": "videos", "error": str(exc)})
@@ -272,6 +276,17 @@ def run_videos(save_paths: dict, *, limit: Optional[int] = None,
             "failed": _failed(results)}
 
 
+def run_search(save_paths: dict, *, limit: Optional[int] = None,
+               keys: Optional[Sequence[str]] = None,
+               on_progress: Optional[ProgressCb] = None,
+               downloader=None, settings: Optional[dict] = None) -> dict:
+    """只搜尋配源候選並落盤，不自動下載影片，供使用者先挑選或貼連結後再統一下載。"""
+    return run_videos(
+        save_paths, limit=limit, keys=keys, on_progress=on_progress,
+        downloader=downloader, settings=settings, search_only=True,
+    )
+
+
 def prepare_all(save_paths: dict, *, force: bool = False, limit: Optional[int] = None,
                 on_progress: Optional[ProgressCb] = None) -> dict:
     """先卡片再素材（順序同舊頁：卡片是素材下載的判斷依據）。"""
@@ -281,4 +296,4 @@ def prepare_all(save_paths: dict, *, force: bool = False, limit: Optional[int] =
 
 
 __all__ = ["KINDS", "FAILED_STATUSES", "failed_keys", "load_songs", "plan", "run_cards",
-           "run_videos", "prepare_all"]
+           "run_search", "run_videos", "prepare_all"]

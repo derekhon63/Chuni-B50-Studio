@@ -21,6 +21,7 @@ FILTER_LABELS = {
 # 清單欄位窄，狀態只留短標籤（完整說明仍在 core 的 cache_status_label，必要時再展開）。
 CACHE_LABELS = {
     "cached": "prepare.sources.cache.cached",
+    "cached_other": "prepare.sources.cache.cached_other",
     "stale": "prepare.sources.cache.stale",
     "missing": "prepare.sources.cache.missing",
     "local_ok": "prepare.sources.cache.local_ok",
@@ -163,7 +164,8 @@ def _load_rows(paths: dict) -> dict:
             row["card_ok"] = card.get("status") == "ok"
             row["card_path"] = str(card.get("path") or "")
         row["candidates"] = [
-            {"id": item.get("id") or item.get("aid") or "",
+            {"id": str(item.get("id") or item.get("aid") or ""),
+             "url": _candidate_url(item),
              "label": f"{item.get('id') or item.get('aid')}｜{str(item.get('title') or '')[:48]}"}
             for item in (row.get("video_info_list") or [])[:8]]
         row["current_label"] = str((row.get("video_info_match") or {}).get("title") or "")
@@ -179,13 +181,13 @@ def _filtered(state: dict) -> list:
         if query and query not in name:
             return False
         cached = str(row.get("cache_status") or "")
-        has_video = cached in ("cached", "local_ok")
+        has_video = cached in ("cached", "cached_other", "local_ok")
         if state["filter"] == "missing_card":
             return not row.get("card_ok")
         if state["filter"] == "missing_video":
             return not has_video
         if state["filter"] == "no_source":
-            return not row.get("current_url")
+            return not row.get("current_url") and cached != "cached_other"
         if state["filter"] == "ready":
             return bool(row.get("card_ok")) and has_video
         return True
@@ -265,7 +267,8 @@ def _clip_row(state: dict, row: dict, refresher, lang: str) -> None:
             "text-[11px] w-14 " + ("wb-ok" if row.get("card_ok") else "wb-warn"))
         ui.label(_cache_text(row, lang)).classes(
             "text-[11px] w-36 truncate " +
-            ("wb-ok" if row.get("cache_status") == "cached" else "wb-muted"))
+            ("wb-ok" if row.get("cache_status") in ("cached", "cached_other", "local_ok")
+             else "wb-muted"))
 
 
 def _cache_text(row: dict, lang: str) -> str:
@@ -274,6 +277,22 @@ def _cache_text(row: dict, lang: str) -> str:
     if key:
         return i18n.t(key, lang)
     return str(row.get("cache_status_label") or "—")
+
+
+def _candidate_url(item: dict) -> str:
+    """組出候選影片的外連預覽網址，方便套用前直接點開確認是否為譜面預覽。"""
+    url = str((item or {}).get("url") or "").strip()
+    if url:
+        return url
+    vid = str((item or {}).get("id") or (item or {}).get("aid") or "").strip()
+    if not vid:
+        return ""
+    if vid.upper().startswith("BV"):
+        return f"https://www.bilibili.com/video/{vid}"
+    source = str((item or {}).get("source") or "").lower()
+    if source == "bilibili" or (item or {}).get("aid"):
+        return f"https://www.bilibili.com/video/av{vid}"
+    return f"https://www.youtube.com/watch?v={vid}"
 
 
 async def _inspector(session, state: dict, refresher) -> None:
@@ -287,7 +306,7 @@ async def _inspector(session, state: dict, refresher) -> None:
             "text-sm font-bold")
         image = session.media_url(row.get("card_path") or "")
         if image:
-            ui.image(image).classes("w-full rounded")
+            ui.image(image).classes("w-full max-h-[180px] object-contain rounded")
         else:
             ui.label(i18n.t("prepare.sources.no_card_image", lang)).classes(
                 "text-[11px] wb-warn")
@@ -298,66 +317,110 @@ async def _inspector(session, state: dict, refresher) -> None:
             ui.link(row["current_url"], row["current_url"]).classes("text-[11px]").props(
                 "target=_blank")
 
-        if row.get("candidates"):
-            options = {item["id"]: item["label"] for item in row["candidates"]}
-            pick = ui.select(options, label=i18n.t("prepare.sources.candidates", lang)
-                             ).classes("w-full").props("dense")
+        candidates = list(row.get("candidates") or [])
+        mode_state = {"mode": "candidates" if candidates else "url"}
+        mode_labels = {
+            "candidates": i18n.t("prepare.sources.mode_candidate", lang),
+            "url": i18n.t("prepare.sources.mode_url", lang),
+        }
 
-            async def on_candidate() -> None:
-                info = next((item for item in (row.get("video_info_list") or [])
-                             if str(item.get("id") or item.get("aid")) == str(pick.value)), None)
-                if info is None:
-                    ui.notify(i18n.t("prepare.sources.need_candidate", lang),
-                              type="warning")
+        @ui.refreshable
+        def replace_body() -> None:
+            if mode_state["mode"] == "candidates":
+                if not candidates:
+                    ui.label(i18n.t("prepare.sources.no_candidates_hint", lang)).classes(
+                        "text-xs wb-muted")
                     return
-                await _apply_source(session, state, row, "prepare.sources.apply_candidate_task",
-                                    _set_video_source, info, refresher)
+                options = {item["id"]: item["label"] for item in candidates}
+                url_by_id = {item["id"]: item["url"] for item in candidates}
+                pick = ui.select(options, value=candidates[0]["id"],
+                                 label=i18n.t("prepare.sources.candidates", lang)
+                                 ).classes("w-full").props("dense outlined")
 
-            ui.button(i18n.t("prepare.sources.apply_candidate", lang),
-                      on_click=on_candidate).props("dense").classes("w-full")
+                @ui.refreshable
+                def preview_link() -> None:
+                    href = url_by_id.get(str(pick.value or "")) or ""
+                    if href:
+                        ui.link(i18n.t("prepare.sources.preview_candidate", lang),
+                                href).classes("text-xs").props("target=_blank")
 
-        url_input = ui.input(i18n.t("prepare.sources.url_label", lang)).classes("w-full")
+                pick.on_value_change(lambda _e: preview_link.refresh())
+                preview_link()
 
-        async def on_url() -> None:
-            link = (url_input.value or "").strip()
-            if not link:
-                ui.notify(i18n.t("prepare.sources.need_url", lang), type="warning")
+                async def on_candidate() -> None:
+                    info = next((item for item in (row.get("video_info_list") or [])
+                                 if str(item.get("id") or item.get("aid")) == str(pick.value)),
+                                None)
+                    if info is None:
+                        ui.notify(i18n.t("prepare.sources.need_candidate", lang),
+                                  type="warning")
+                        return
+                    await _apply_source(session, state, row,
+                                        "prepare.sources.apply_candidate_task",
+                                        _set_video_source, info, refresher)
+
+                ui.button(i18n.t("prepare.sources.apply_candidate", lang),
+                          on_click=on_candidate).props(
+                    "dense unelevated color=primary no-caps").classes("w-full")
                 return
-            await _apply_source(session, state, row, "prepare.sources.download_task",
-                                _set_video_url, link, refresher)
 
-        path_input = ui.input(i18n.t("prepare.sources.path_label", lang)).classes("w-full")
+            url_input = ui.input(i18n.t("prepare.sources.url_label", lang)
+                                 ).props("dense outlined").classes("w-full")
 
-        async def on_path() -> None:
-            value = (path_input.value or "").strip()
-            if not value:
-                ui.notify(i18n.t("prepare.sources.need_path", lang), type="warning")
-                return
-            await _apply_source(session, state, row, "prepare.sources.local_task",
-                                _set_video_file, value, refresher)
+            async def on_url() -> None:
+                link = (url_input.value or "").strip()
+                if not link:
+                    ui.notify(i18n.t("prepare.sources.need_url", lang), type="warning")
+                    return
+                await _apply_source(session, state, row, "prepare.sources.download_task",
+                                    _set_video_url, link, refresher)
 
-        async def on_regen() -> None:
-            song = state["songs"].get(row["clip_id"])
-            if song is None:
-                ui.notify(i18n.t("prepare.sources.no_song", lang), type="warning")
-                return
-            paths = session.paths()
-            result = await widgets.run_task(session,
-                                           i18n.t("prepare.sources.regen_task", lang),
-                                           card_jobs.generate_one, dict(paths), song)
-            if result["ok"]:
-                state["rows_loaded"] = False
-                state["rows"] = []
-                if widgets.notify_safe(i18n.t("prepare.sources.card_regenerated", lang),
-                                       type="positive"):
-                    await refresher.refresh()
+            ui.button(i18n.t("prepare.sources.download", lang), on_click=on_url).props(
+                "dense unelevated color=primary no-caps").classes("w-full")
 
-        with ui.row().classes("gap-2"):
-            ui.button(i18n.t("prepare.sources.download", lang), on_click=on_url).props("dense")
-            ui.button(i18n.t("prepare.sources.local", lang), on_click=on_path).props(
-                "dense flat")
-            ui.button(i18n.t("prepare.sources.regen", lang), on_click=on_regen).props(
-                "dense flat")
+        def on_mode_change(event) -> None:
+            mode_state["mode"] = str(event.value or "candidates")
+            replace_body.refresh()
+
+        ui.toggle(mode_labels, value=mode_state["mode"],
+                  on_change=on_mode_change).props("dense unelevated no-caps").classes(
+            "wb-toggle")
+        replace_body()
+
+        with ui.expansion(i18n.t("prepare.sources.more_actions", lang)
+                          ).props("dense").classes("w-full text-xs"):
+            path_input = ui.input(i18n.t("prepare.sources.path_label", lang)
+                                  ).props("dense outlined").classes("w-full")
+
+            async def on_path() -> None:
+                value = (path_input.value or "").strip()
+                if not value:
+                    ui.notify(i18n.t("prepare.sources.need_path", lang), type="warning")
+                    return
+                await _apply_source(session, state, row, "prepare.sources.local_task",
+                                    _set_video_file, value, refresher)
+
+            async def on_regen() -> None:
+                song = state["songs"].get(row["clip_id"])
+                if song is None:
+                    ui.notify(i18n.t("prepare.sources.no_song", lang), type="warning")
+                    return
+                paths = session.paths()
+                result = await widgets.run_task(session,
+                                               i18n.t("prepare.sources.regen_task", lang),
+                                               card_jobs.generate_one, dict(paths), song)
+                if result["ok"]:
+                    state["rows_loaded"] = False
+                    state["rows"] = []
+                    if widgets.notify_safe(i18n.t("prepare.sources.card_regenerated", lang),
+                                           type="positive"):
+                        await refresher.refresh()
+
+            with ui.row().classes("gap-2 mt-1"):
+                ui.button(i18n.t("prepare.sources.local", lang), on_click=on_path).props(
+                    "dense flat no-caps")
+                ui.button(i18n.t("prepare.sources.regen", lang), on_click=on_regen).props(
+                    "dense flat no-caps")
 
 
 def _set_video_source(paths, clip_id, value):

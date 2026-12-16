@@ -287,6 +287,7 @@ def video_status(song, downloads_dir=None, cache_index=None):
     state = info.get("cache_status")
     status = {
         "cached": "ok",
+        "cached_other": "ok",
         "local_ok": "ok",
         "missing": "missing",
         "local_missing": "missing",

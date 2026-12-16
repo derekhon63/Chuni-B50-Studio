@@ -222,6 +222,10 @@ def _produce_card(session, state: dict, body) -> None:
             await _run_prepare(session, "prepare.produce.run_cards", prepare_ops.run_cards,
                                force=bool(force.value), body=body, plan_block=plan_block)
 
+        async def on_search() -> None:
+            await _run_prepare(session, "prepare.produce.run_search",
+                               prepare_ops.run_search, body=body, plan_block=plan_block)
+
         async def on_videos() -> None:
             await _run_prepare(session, "prepare.produce.run_videos",
                                prepare_ops.run_videos, body=body, plan_block=plan_block)
@@ -238,6 +242,8 @@ def _produce_card(session, state: dict, body) -> None:
             ui.button(i18n.t("prepare.next_edit", lang), on_click=on_go_edit,
                       color=None).props("outline no-caps")
             ui.button(i18n.t("prepare.produce.btn_cards", lang), on_click=on_cards,
+                      color=None).props("outline no-caps")
+            ui.button(i18n.t("prepare.produce.btn_search", lang), on_click=on_search,
                       color=None).props("outline no-caps")
             ui.button(i18n.t("prepare.produce.btn_videos", lang), on_click=on_videos,
                       color=None).props("outline no-caps")

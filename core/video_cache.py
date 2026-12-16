@@ -91,8 +91,12 @@ def describe_video_source(song, video_download_path, cache_index=None, index_fil
     cached_video_id = record.get("video_id") if isinstance(record, dict) else None
 
     if not video_info:
-        cache_status = "none"
-        cache_status_label = "❌ 未指定来源"
+        if is_artifact_valid(video_path):
+            cache_status = "cached_other"
+            cache_status_label = "✅ 已有本地缓存（其他来源／先前下载）"
+        else:
+            cache_status = "none"
+            cache_status_label = "❌ 未指定来源"
     elif source_type == "local":
         if is_artifact_valid(video_path):
             cache_status = "local_ok"

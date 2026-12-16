@@ -33,6 +33,7 @@ from core.data_utils import (
     video_clip_name,
 )
 from core.paths import DOWNLOADS_DIR, load_config, read_global_config, save_config
+from core.video_cache import is_artifact_valid
 
 # 下載器名稱 → 抓片索引檔在 save_paths 裡的鍵（與 3_Confirm_Videos 的 if/elif 同一口徑）
 DOWNLOADER_CONFIG_KEYS = {"youtube": "config_yt", "yt-dlp": "config_yt", "bilibili": "config_bi"}
@@ -141,6 +142,9 @@ def _download_song(entry, *, dl_instance, settings, downloads_dir, cache_index):
         # 等鎖的期間別人也許已經下好了（重複 clip 或重跑），進鎖後重驗一次
         if is_video_cached(entry, downloads_dir, cache_index):
             return {"key": key, "status": "skipped", "reason": "已快取"}
+        if not entry.get("video_info_match") and is_artifact_valid(
+                os.path.join(downloads_dir, f"{clip_name}.mp4")):
+            return {"key": key, "status": "skipped", "reason": "已有其他來源快取"}
         try:
             result = download_one_video(
                 dl_instance,
@@ -180,7 +184,8 @@ def _run_phase(items, worker, workers):
 
 def run_video_jobs(save_paths, songs, *, dl_instance, settings,
                    downloads_dir=None, threads=4, progress_cb=None,
-                   search_threads=None, download_threads=None) -> list[dict]:
+                   search_threads=None, download_threads=None,
+                   search_only: bool = False) -> list[dict]:
     """逐首補齊素材；回傳與 `songs` 同序的 [{"key","status","reason"}]。
 
     兩段式並行（`search_threads`／`download_threads` 未傳時沿用 `threads`，保持相容）：
@@ -257,9 +262,15 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
         return _download_song(index[pos], dl_instance=dl_instance, settings=settings,
                               downloads_dir=downloads_dir, cache_index=cache_index)
 
+    def _has_existing_video(entry) -> bool:
+        if entry.get("video_info_match"):
+            return True
+        clip_path = os.path.join(downloads_dir, f"{video_clip_name(entry)}.mp4")
+        return is_artifact_valid(clip_path)
+
     settled = set()
     pending_search = [job_index for job_index in range(total)
-                      if not index[jobs[job_index][0]].get("video_info_match")]
+                      if not _has_existing_video(index[jobs[job_index][0]])]
     search_total = len(pending_search)
     if search_total:
         _notify_stage(progress_cb, "search", 0, search_total)
@@ -277,10 +288,24 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
             settled.add(job_index)
             work_results[job_index] = result
             event = result
+        elif search_only:
+            settled.add(job_index)
+            ok_item = {"key": jobs[job_index][1], "status": "ok", "reason": "已配源（待確認）"}
+            work_results[job_index] = ok_item
+            event = ok_item
         else:
             event = {"key": jobs[job_index][1], "status": "found", "reason": "已配源"}
         # 搜尋一完成就回報（找到配源也要動，不能等整段搜完才跳）
         _emit(progress_cb, search_done, search_total, event)
+
+    if search_only:
+        for job_index in range(total):
+            if work_results[job_index] is None:
+                work_results[job_index] = {
+                    "key": jobs[job_index][1], "status": "skipped", "reason": "已有配源或快取",
+                }
+        return [item or {"key": "", "status": "failed", "reason": "未回報結果"}
+                for item in work_results]
 
     pending_download = [job_index for job_index in range(total)
                         if job_index not in settled]
