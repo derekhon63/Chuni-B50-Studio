@@ -17,9 +17,9 @@ Steps to reproduce the behavior:
 
 如果该问题可以复现，提供下面的信息：
 
-1.Your `global_config.yaml` config content.
+1. Your `global_config.yaml` config content (remove personal proxy/keys if any).
 
-你使用的`global_config.yaml`配置文件内容（最好以附件的形式上传）
+你使用的 `global_config.yaml` 配置文件内容（如有代理或密钥请先脱敏）
 
 2.Other modification you have been made.
 
@@ -37,7 +37,7 @@ If applicable, add screenshots to help explain your problem.
 
 如果生成的视频的存在问题，提供视频的截图
 
-**Envritoment (please complete the following information) [运行环境信息]:**
+**Environment (please complete the following information) [运行环境信息]:**
 
- - OS 操作系统: [e.g. Windows]
- - Python 版本: [e.g. 3.10]
+ - OS 操作系统: [e.g. Windows 11]
+ - Python 版本: [e.g. 3.13]
