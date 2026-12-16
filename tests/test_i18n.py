@@ -14,6 +14,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP_ROOT = os.path.join(ROOT, "_tmp")
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
+# 高辨識度跨區詞回歸清單；專有名詞（CHUNITHM、B50、OAuth、FFmpeg 等）不列入。
+ZH_CN_FORBIDDEN_TW = (
+    "影片", "檔案", "預設", "介面", "滑鼠", "快取", "字型", "音訊",
+    "匯出", "匯入", "登入", "專案", "視窗", "剪貼簿", "連結", "重新整理",
+    "資料夾", "設定", "支援", "解析度", "清單", "資訊", "儲存", "登出",
+    "欄位", "模版", "拖曳", "拖拉", "坐標", "過渡", "寫檔", "落檔",
+    "缺檔", "缺档", "写档", "落档", "栏位", "存檔",
+)
+ZH_TW_FORBIDDEN_CN = (
+    "视频", "文件", "默认", "界面", "鼠标", "缓存", "字体", "音频",
+    "导出", "导入", "登录", "项目", "窗口", "剪贴板", "链接", "刷新",
+    "文件夹", "设置", "支持", "分辨率", "列表", "信息", "保存",
+    "服务器", "当前", "本地", "添加", "文本", "配置", "模版",
+    "拖动", "坐標", "彈窗", "連網", "條數", "寫檔", "落檔", "幀",
+    "字體", "字號", "選中",
+)
+
 
 class MessageCatalogTest(unittest.TestCase):
     def test_key_sets_are_identical(self):
@@ -35,6 +52,24 @@ class MessageCatalogTest(unittest.TestCase):
         empty = [key for key, value in zh_cn.MESSAGES.items() if not str(value).strip()]
         empty += [key for key, value in zh_tw.MESSAGES.items() if not str(value).strip()]
         self.assertEqual(empty, [], "詞檔不允許空字串")
+
+    def test_zh_cn_uses_mainland_terminology(self):
+        hits = [
+            f"{key}: {term}"
+            for key, text in zh_cn.MESSAGES.items()
+            for term in ZH_CN_FORBIDDEN_TW
+            if term in str(text)
+        ]
+        self.assertEqual(hits, [], "簡體詞檔混入繁中／台灣慣用語")
+
+    def test_zh_tw_uses_taiwan_terminology(self):
+        hits = [
+            f"{key}: {term}"
+            for key, text in zh_tw.MESSAGES.items()
+            for term in ZH_TW_FORBIDDEN_CN
+            if term in str(text)
+        ]
+        self.assertEqual(hits, [], "繁體詞檔混入簡中／大陸慣用語")
 
     def test_default_language_and_normalization(self):
         self.assertEqual(i18n.DEFAULT_LANG, "zh-CN")
