@@ -258,8 +258,6 @@ def _clip_row(state: dict, row: dict, refresher, lang: str) -> None:
                         else "prepare.sources.card_missing", lang)
     with ui.row().classes("w-full items-center gap-2 py-1 px-1 cursor-pointer" +
                           (" wb-row-on" if active else "")).on("click", on_pick):
-        if row.get("from_timeline"):
-            ui.label(i18n.t("prepare.sources.from_timeline", lang)).classes("text-[10px] wb-warn")
         ui.label(str(row.get("clip_id") or "")).classes("text-[11px] wb-muted w-20")
         ui.label(str(row.get("song_name") or "")).classes("text-sm flex-1 truncate")
         ui.label(str(row.get("level_label") or "")).classes("text-[11px] wb-muted w-20")
