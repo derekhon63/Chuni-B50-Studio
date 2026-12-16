@@ -18,6 +18,10 @@ from ui_nicegui import i18n, oauth, widgets
 # chip 選項放在這裡，`save.py` 反向 import 同一份（其他區服的上傳表單也用 `DATA_TYPES`），
 # 避免兩邊各維護一套而慢慢分叉。
 SERVERS = {"fish": "save.server.fish", "lxns": "save.server.lxns"}
+ENABLED_SERVERS = {
+    key: label for key, label in SERVERS.items()
+    if key != "lxns" or oauth_utils.LXNS_ENABLED
+}
 POOLS = {data_utils.POOL_BRIEF: "save.pool.brief",
          data_utils.POOL_FULL: "save.pool.full"}
 DATA_TYPES = {"全都要": "save.data_type.all", "僅舊曲": "save.data_type.old",
@@ -100,6 +104,8 @@ def cn_form(session, view: dict, form, name_input, id_input, on_created) -> None
 def _auth_row(session, view: dict, refresh) -> None:
     """水魚／落雪切換與授權狀態（憑證只在本機，本頁不讀內容）。"""
     lang = session.language
+    if view.get("server") == "lxns" and not oauth_utils.LXNS_ENABLED:
+        view["server"] = "fish"
     logged = oauth_utils.is_fish_logged_in() if view["server"] == "fish" \
         else oauth_utils.is_lxns_logged_in()
 
@@ -126,7 +132,7 @@ def _auth_row(session, view: dict, refresh) -> None:
     with ui.element("div").classes("wb-save-subrow"):
         with ui.row().classes("items-center gap-2 flex-wrap"):
             ui.label(i18n.t("save.cn.server_label", lang)).classes("wb-save-field-lbl")
-            for key, label_key in SERVERS.items():
+            for key, label_key in ENABLED_SERVERS.items():
                 widgets.chip(i18n.t(label_key, lang), view["server"] == key,
                              _server_picker(view, key, refresh))
         with ui.row().classes("items-center gap-2 flex-wrap"):

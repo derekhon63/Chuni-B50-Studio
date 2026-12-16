@@ -270,11 +270,14 @@ def begin_auth(server):
     Returns:
         (auth_url, None) 或 (None, 错误说明)
     """
+    flow = _AUTH_FLOWS[server]
+    if not str(flow.get("client_id") or "").strip():
+        return None, f"{flow['name']} OAuth 功能暫停使用（尚未設定 client_id）"
+
     error = _ensure_callback_server()
     if error:
         return None, error
 
-    flow = _AUTH_FLOWS[server]
     verifier = generate_code_verifier()
     state = secrets.token_urlsafe(16)
     params = {
