@@ -462,7 +462,7 @@ _VERSION_ALIAS = {
 }
 
 _SKIP_TAB_KEYWORDS = ("レート計算", "定数変動", "シート")
-_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) chu-gen-videob30"
+_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chuni-B50-Studio/2.0"
 
 
 def _http_get_text(url, timeout=15, encoding="utf-8"):

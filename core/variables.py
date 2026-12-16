@@ -39,7 +39,7 @@ intl_music_info_url = os.environ.get("INTL_MUSIC_URL", f"{_OSS_MIRROR_BASE}/intl
 # 这条链路真正的问题是偶发连接重置/读超时，那由 DataUtils._get_with_retry 处理。
 MUSIC_DATA_USER_AGENT = os.environ.get(
     "CHU_MUSIC_UA",
-    "chu-gen-videob30-music-sync (+https://github.com/MetallicAllex/chu-gen-videob30)")
+    "Chuni-B50-Studio-music-sync/2.0")
 # 国服建存档的筛选项要靠曲库补齐（水鱼返回体里没有 artist/genre/bpm/version/charter）
 fish_music_info_path = './music_datasets/fish_music_data.json'
 fish_latest_version_path = './music_datasets/fish_latest_version.json'

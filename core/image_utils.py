@@ -890,7 +890,7 @@ def _mmj_fetch_jacket(song_id, dest_path, song_name=None):
         try:
             req = urllib.request.Request(
                 url,
-                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) chu-gen-videob30/mmj"},
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chuni-B50-Studio/mmj"},
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
                 status = getattr(resp, "status", None)
