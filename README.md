@@ -1,7 +1,7 @@
 # Chuni B50 Studio
 
 面向 **CHUNITHM（中二节奏）** 玩家的本地 B50 成绩视频制作工作台。  
-本仓库基于原版 [chu-gen-videob30](https://github.com/Nick-bit233/chu-gen-videob30)（v1.2.6b）持续演进，现已从早期 Streamlit 脚本全面重构为 **NiceGUI 现代剪辑工作台**。
+本仓库基于原版 [chu-gen-videob30](https://github.com/MetallicAllex/chu-gen-videob30)（v1.2.6b）持续演进，现已从早期 Streamlit 脚本全面重构为 **NiceGUI 现代剪辑工作台**。
 
 ---
 
@@ -97,6 +97,6 @@ tests/                  单元测试与分层／UI 结构守门
 
 ## 致谢与授权
 
-- 原版项目：[chu-gen-videob30](https://github.com/Nick-bit233/chu-gen-videob30)（v1.2.6b），上游项目：[mai-gen-videob50](https://github.com/Nick-bit233/mai-gen-videob50)。
+- 原版项目：[chu-gen-videob30](https://github.com/MetallicAllex/chu-gen-videob30)（v1.2.6b），上游项目：[mai-gen-videob50](https://github.com/Nick-bit233/mai-gen-videob50)。
 - 感谢 NiceGUI、FFmpeg、yt-dlp、bilibili-api-python 等开源生态，以及水鱼查分器、落雪查分器、ChuniSupport 与社区谱面录制者。
 - 本项目采用 **MIT License** 开源（详见 `LICENSE`）；游戏内曲绘与字体版权归原权利方所有。
