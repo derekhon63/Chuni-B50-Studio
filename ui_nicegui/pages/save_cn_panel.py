@@ -18,10 +18,6 @@ from ui_nicegui import i18n, oauth, widgets
 # chip 選項放在這裡，`save.py` 反向 import 同一份（其他區服的上傳表單也用 `DATA_TYPES`），
 # 避免兩邊各維護一套而慢慢分叉。
 SERVERS = {"fish": "save.server.fish", "lxns": "save.server.lxns"}
-ENABLED_SERVERS = {
-    key: label for key, label in SERVERS.items()
-    if key != "lxns" or bool(oauth_utils.LXNS_CLIENT_ID)
-}
 POOLS = {data_utils.POOL_BRIEF: "save.pool.brief",
          data_utils.POOL_FULL: "save.pool.full"}
 DATA_TYPES = {"全都要": "save.data_type.all", "僅舊曲": "save.data_type.old",
@@ -132,9 +128,14 @@ def _auth_row(session, view: dict, refresh) -> None:
     with ui.element("div").classes("wb-save-subrow"):
         with ui.row().classes("items-center gap-2 flex-wrap"):
             ui.label(i18n.t("save.cn.server_label", lang)).classes("wb-save-field-lbl")
-            for key, label_key in ENABLED_SERVERS.items():
-                widgets.chip(i18n.t(label_key, lang), view["server"] == key,
-                             _server_picker(view, key, refresh))
+            for key, label_key in SERVERS.items():
+                if key == "lxns" and not oauth_utils.LXNS_CLIENT_ID:
+                    btn = widgets.chip(i18n.t("save.server.lxns_todo", lang), False)
+                    btn.props("disable").classes("opacity-60")
+                    btn.tooltip(i18n.t("save.server.lxns_todo_tip", lang))
+                else:
+                    widgets.chip(i18n.t(label_key, lang), view["server"] == key,
+                                 _server_picker(view, key, refresh))
         with ui.row().classes("items-center gap-2 flex-wrap"):
             with ui.element("span").classes("wb-save-auth-pill"):
                 dot_cls = "wb-save-auth-dot wb-save-auth-dot-ok" if logged \

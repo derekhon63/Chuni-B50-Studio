@@ -558,6 +558,8 @@ MESSAGES: dict[str, str] = {
     "save.save_id_label": "存档名（可留空＝用现在时间）",
     "save.server.fish": "水鱼 fish",
     "save.server.lxns": "落雪 lxns",
+    "save.server.lxns_todo": "落雪 lxns（TODO·待补 API）",
+    "save.server.lxns_todo_tip": "落雪 OAuth 暂未启用，待补充 LXNS_CLIENT_ID 后开放",
     "save.this_player": "这个玩家",
     "save.title": "① 存档",
     "save.upload_csv": "上传 CSV（.csv／.txt）",
