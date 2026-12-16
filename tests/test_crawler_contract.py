@@ -666,6 +666,49 @@ class BilibiliBackupUrlFallbackTest(unittest.TestCase):
         self.assertEqual(requested, ["https://m1.example/v.m4s", "https://m2.example/v.m4s"])
 
 
+    def test_download_url_from_bili_sends_range_header_from_zero(self):
+        import asyncio
+
+        seen_headers = []
+
+        class _FakeResponse:
+            status_code = 206
+            headers = {"content-length": "5"}
+
+            def raise_for_status(self):
+                pass
+
+            async def aiter_bytes(self, _chunk_size):
+                yield b"hello"
+
+        class _FakeClient:
+            def __init__(self, headers=None, **_kwargs):
+                seen_headers.append(dict(headers or {}))
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def get(self, url):
+                return _FakeResponse()
+
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch.object(crawler.httpx, "AsyncClient", _FakeClient), \
+             contextlib.redirect_stdout(io.StringIO()):
+            out_file = os.path.join(folder, "stream.m4s")
+            asyncio.run(crawler.download_url_from_bili(
+                "https://upos-sz-mirrorcosov.bilivideo.com/v.m4s",
+                out_file,
+                "视频流",
+                max_retries=1,
+            ))
+            with open(out_file, "rb") as handle:
+                self.assertEqual(handle.read(), b"hello")
+        self.assertEqual(seen_headers[0].get("Range"), "bytes=0-")
+
+
 class CrawlerBoundaryTest(unittest.TestCase):
     def test_crawler_imports_no_ui_or_legacy_modules(self):
         with open(CORE_FILE, "r", encoding="utf-8") as handle:

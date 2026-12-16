@@ -408,8 +408,10 @@ async def download_url_from_bili(url, out: str, info: str, max_retries=3, proxy=
         while retry_count < max_retries:
             try:
                 headers = HEADERS.copy()
+                # B 站海外／COS／Akamai CDN 的 DASH .m4s 分片會直接拒絕不帶 Range 的整檔 GET（回 567/403），
+                # 模仿官方 DASH 播放器始終帶上 Range（首請求 bytes=0-、續傳 bytes=<已下大小>-）即可正常回 206。
+                headers['Range'] = f'bytes={downloaded_size}-'
                 if os.path.exists(out) and downloaded_size > 0:
-                    headers['Range'] = f'bytes={downloaded_size}-'
                     print(f"\n      -- [尝试续传，从 {downloaded_size} 字节处继续]")
 
                 async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True,
