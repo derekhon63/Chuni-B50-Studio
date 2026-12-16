@@ -78,7 +78,7 @@ def _general(session, dark_mode) -> None:
             _save_prefs(theme_mode=value)
 
         ui.toggle(labels, value=mode if mode in THEME_MODES else "auto",
-                  on_change=on_theme_change).props("dense")
+                  on_change=on_theme_change).props("dense unelevated no-caps").classes("wb-toggle")
         widgets.note(i18n.t("settings.theme.auto_hint", lang))
 
         ui.label(i18n.t("settings.language", lang)).classes("text-xs font-bold mt-2")

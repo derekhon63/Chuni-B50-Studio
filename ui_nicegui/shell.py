@@ -104,6 +104,10 @@ body.body--dark .wb-logo-dark { display:inline-block; }
            font-size:12px; background:var(--wb-chip) !important; color:var(--wb-chip-text) !important; }
 .wb-chip-on { background:var(--wb-chip-on) !important; border-color:var(--wb-border);
               color:var(--wb-chip-on-text) !important; font-weight:600; }
+.wb-toggle { border:1px solid var(--wb-border); border-radius:6px; overflow:hidden;
+             background:var(--wb-chip); box-shadow:none !important; }
+.wb-toggle .q-btn { color:var(--wb-chip-text); border-radius:0 !important; padding:2px 12px; }
+.wb-toggle .q-btn + .q-btn { border-left:1px solid var(--wb-border); }
 .wb-ok { color:var(--wb-ok); }
 .wb-warn { color:var(--wb-warn); }
 .wb-err { color:var(--wb-err); }
