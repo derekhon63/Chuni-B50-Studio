@@ -442,7 +442,7 @@ def _login_hint(settings: dict, credential) -> str:
             return "使用自訂 PO Token／Visitor Data"
         if settings.get("use_auto_po_token"):
             return "自動取得 PO Token"
-        return "YouTube（pytubefix）未設定 OAuth／PO Token"
+        return "YouTube（舊設定 youtube）未設定 OAuth／PO Token"
     if name == "yt-dlp":
         return "yt-dlp 方案免登入（無需 OAuth／PO Token／API Key）"
     return "下載器名稱無法辨識，請在設定頁重新選擇"
@@ -492,7 +492,7 @@ def bilibili_check_login() -> dict:
     已失效或驗證請求失敗一律 `logged_in=False`（不是例外：這是設定頁的狀態顯示，
     不是寫入前的校驗）。`load_credential` 會順便刷新並寫回 cookie。
     """
-    from core import crawler  # 延遲 import：crawler 會背 bilibili_api／pytubefix
+    from core import crawler  # 延遲 import：crawler 會背 bilibili_api／httpx
 
     try:
         credential, username = crawler.load_credential(crawler.CREDENTIAL_PATH)

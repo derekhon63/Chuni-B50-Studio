@@ -12,7 +12,8 @@ if not defined CHUGEN_SHOW set "CHUGEN_SHOW=1"
 rem Dev copy first: _data is a local copy/junction of the frozen old repo's data.
 if exist "_data" if not defined CHUGEN_DATA_ROOT set "CHUGEN_DATA_ROOT=%CD%\_data"
 
-set "PY_EXE=%CD%\.venv\Scripts\python.exe"
+set "PY_EXE=%CD%\python\python.exe"
+if not exist "%PY_EXE%" set "PY_EXE=%CD%\.venv\Scripts\python.exe"
 if not exist "%PY_EXE%" set "PY_EXE=python"
 
 echo.

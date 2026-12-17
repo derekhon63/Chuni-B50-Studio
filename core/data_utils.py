@@ -46,7 +46,7 @@ from datetime import datetime, timezone
 import json, random, os, base64, hashlib, requests, threading, time, re, unicodedata, html, shutil, subprocess, tempfile
 
 from core.contracts import CoreError
-from core.crawler import (PurePytubefixDownloader, YtDlpDownloader, BilibiliDownloader,
+from core.crawler import (YtDlpDownloader, BilibiliDownloader,
                           get_keyword, get_keyword_fallback)
 from core.filter_utils import (EmptyFilterResult, PART_BEST, PART_NEW, PART_ORDER, PART_SELECT,
                                apply_filters,
@@ -894,7 +894,7 @@ def search_one_video(downloader, song_data):
     level_index = REVERSE_LEVEL_LABELS.get(song_data['level_index'])
     # 用 isinstance 認源頭：YtDlpDownloader 也是 YouTube 那一路，漏了它就會被當成
     # "None"，關鍵詞退化、整批結果都對不上曲名（實測 39 條全被判不相關）
-    dl_type = "youtube" if isinstance(downloader, (PurePytubefixDownloader, YtDlpDownloader)) \
+    dl_type = "youtube" if isinstance(downloader, YtDlpDownloader) \
                 else "bilibili" if isinstance(downloader, BilibiliDownloader) \
                 else "None"
     keywords = [get_keyword(dl_type, title_name, level_index),
@@ -1111,7 +1111,7 @@ def download_one_video(downloader, song, video_download_path, high_res=False, ca
         print(message.encode('gbk', errors='replace').decode('gbk'))
         return {"status": "skip", "info": message}
 
-    # 缓存过期（换了候选视频或分P）：先清掉旧文件再下。pytubefix 遇到已存在的输出会改名另存，
+    # 缓存过期（换了候选视频或分P）：先清掉旧文件再下。旧输出若存在会被改名另存，
     # 残留的旧文件也会让下载后的存在性校验失真
     if os.path.exists(video_path):
         try:

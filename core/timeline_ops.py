@@ -1273,7 +1273,7 @@ def _bg_download_worker(job_id, clip_id, song_record, video_config_path, videos_
         _bg_log(job_id, f"開始背景下載：{song_label}（{diff_label}）")
 
         # 抓片底座在 core.data_utils／core.fetch_settings；這裡延遲 import，讓沒用到
-        # 背景下載的 CLI 路徑不必背 pandas／pytubefix／bilibili-api 的進口成本。
+        # 背景下載的 CLI 路徑不必背 pandas／bilibili-api 的進口成本。
         from core.fetch_settings import init_downloader, settings_from_config
 
         settings = settings_from_config(dict(g_config or {}))

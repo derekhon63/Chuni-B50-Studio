@@ -30,7 +30,7 @@ SETTING_KEYS = ('downloader', 'use_proxy', 'proxy_address', 'no_credential', 'do
                 'search_wait_time', 'youtube_channel',
                 'search_concurrency', 'download_concurrency')
 
-# 搜尋並行度沒有單一預設：YouTube（yt-dlp／pytubefix）容忍 3 路，B 站風控較嚴只建議 1。
+# 搜尋並行度沒有單一預設：YouTube（yt-dlp）容忍 3 路，B 站風控較嚴只建議 1。
 SEARCH_CONCURRENCY_DEFAULTS = {'yt-dlp': 3, 'youtube': 3, 'bilibili': 1}
 DEFAULT_DOWNLOAD_CONCURRENCY = 4
 

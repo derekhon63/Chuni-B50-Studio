@@ -14,7 +14,6 @@ requests>=2.31.0
 pysocks>=1.7.1
 numpy>=1.18.1
 Pillow>=11.0.0,<12.0.0
-pytubefix>=8.5.0
 pyyaml>=6.0.1
 bilibili-api-python~=17.4.2
 # 这两个是 bilibili-api / httpx 的传递依赖，不写就任其漂移：aiohttp 3.13 起会直接取

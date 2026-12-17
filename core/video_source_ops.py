@@ -1,7 +1,7 @@
 """手動指定影片來源的「貼連結下載」：平台判斷、下載器選擇、落盤（不含 UI）。
 
-使用者 2026-12-09 定：界面不暴露下載引擎切換與 pytube 設定；所以這一層自己按連結所屬
-平台決定走哪條既有通路（YouTube→pytubefix，Bilibili→bilibili-api），呼叫端只傳 URL。
+使用者 2026-12-09 定：界面不暴露下載引擎切換與舊下載器設定；所以這一層自己按連結所屬
+平台決定走哪條既有通路（YouTube→yt-dlp，Bilibili→bilibili-api），呼叫端只傳 URL。
 下載器一律 `skip_login=True` 建構：登入是 `app_ui/oauth_login`／CLI 的事，這裡不可以在
 背景開終端機掃碼登入（那會把 UI 卡住）。
 
@@ -83,15 +83,13 @@ def _proxy(settings: dict) -> str | None:
 
 
 def _build_downloader(platform: str, settings: dict):
-    from core.crawler import BilibiliDownloader, PurePytubefixDownloader
+    from core.crawler import BilibiliDownloader, YtDlpDownloader
 
     if platform == "youtube":
-        return PurePytubefixDownloader(
+        return YtDlpDownloader(
             proxy=_proxy(settings),
-            use_oauth=bool(settings.get("use_oauth")),
-            use_potoken=bool(settings.get("use_custom_po_token")
-                             or settings.get("use_auto_po_token")),
-            auto_get_potoken=bool(settings.get("use_auto_po_token")),
+            cookies_from_browser=settings.get("cookies_from_browser"),
+            channel=settings.get("youtube_channel"),
         )
     return BilibiliDownloader(
         proxy=_proxy(settings),

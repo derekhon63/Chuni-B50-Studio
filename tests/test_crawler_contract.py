@@ -216,8 +216,7 @@ class DownloaderContractTest(unittest.TestCase):
             crawler.Downloader()
 
     def test_all_implementations_are_downloaders(self):
-        for cls in (crawler.PurePytubefixDownloader, crawler.BilibiliDownloader,
-                    crawler.YtDlpDownloader):
+        for cls in (crawler.BilibiliDownloader, crawler.YtDlpDownloader):
             self.assertTrue(issubclass(cls, crawler.Downloader), cls.__name__)
 
 
@@ -235,18 +234,22 @@ class CreateDownloaderTest(unittest.TestCase):
         self.assertEqual(downloader.search_scan_pages, 4)
         self.assertEqual(downloader.channel, "@c")
 
-    def test_youtube_branch_po_token_wins_over_oauth(self):
+    def test_youtube_branch_maps_to_yt_dlp(self):
         downloader = crawler.create_downloader({
-            "downloader": "youtube", "use_proxy": False, "proxy_address": "",
+            "downloader": "youtube", "use_proxy": True,
+            "proxy_address": "127.0.0.1:7890",
             "search_max_results": 2, "search_scan_pages": 1,
             "use_oauth": True, "use_custom_po_token": True,
             "use_auto_po_token": False, "use_youtube_api": False,
             "youtube_api_key": "",
+            "youtube_channel": "@c", "cookies_from_browser": "chrome",
         })
-        self.assertIsInstance(downloader, crawler.PurePytubefixDownloader)
-        self.assertTrue(downloader.use_potoken)
-        self.assertFalse(downloader.use_oauth, "兩者互斥，po_token 優先")
-        self.assertEqual(downloader.proxy, None)
+        self.assertIsInstance(downloader, crawler.YtDlpDownloader)
+        self.assertEqual(downloader.proxy, "http://127.0.0.1:7890")
+        self.assertEqual(downloader.search_max_results, 2)
+        self.assertEqual(downloader.search_scan_pages, 1)
+        self.assertEqual(downloader.channel, "@c")
+        self.assertEqual(downloader.cookies_from_browser, "chrome")
 
     def test_bilibili_branch_can_skip_login(self):
         downloader = crawler.create_downloader({
@@ -273,14 +276,14 @@ class CreateDownloaderTest(unittest.TestCase):
 
 
 class YtDlpOptionsTest(unittest.TestCase):
-    def test_detect_js_runtime_prefers_nodejs_wheel(self):
-        node = os.path.join("wheel", "node.exe")
-        with mock.patch.object(crawler, "_nodejs_wheel_node", return_value=node), \
-             mock.patch.object(crawler.shutil, "which", return_value=None), \
+    def test_detect_js_runtime_prefers_bundled_quickjs(self):
+        bundled = os.path.join(crawler.APP_ROOT, "qjs.exe" if os.name == "nt" else "qjs")
+        node = os.path.join("path-bin", "node.exe")
+        with mock.patch.object(crawler.shutil, "which", return_value=node), \
              mock.patch.object(crawler.os.path, "isfile",
-                               side_effect=lambda path: path == node):
+                               side_effect=lambda path: path in (bundled, node)):
             self.assertEqual(crawler._detect_js_runtime(),
-                             {"node": {"path": node}})
+                             {"quickjs": {"path": bundled}})
 
     def test_detect_js_runtime_falls_back_to_path_runtime(self):
         deno = os.path.join("path-bin", "deno.exe")
@@ -288,8 +291,7 @@ class YtDlpOptionsTest(unittest.TestCase):
         def fake_which(command):
             return deno if command == "deno" else None
 
-        with mock.patch.object(crawler, "_nodejs_wheel_node", return_value=""), \
-             mock.patch.object(crawler.shutil, "which", side_effect=fake_which), \
+        with mock.patch.object(crawler.shutil, "which", side_effect=fake_which), \
              mock.patch.object(crawler.os.path, "isfile",
                                side_effect=lambda path: path == deno):
             self.assertEqual(crawler._detect_js_runtime(),
@@ -447,16 +449,6 @@ class YoutubeBotErrorTest(unittest.TestCase):
                  mock.patch("yt_dlp.YoutubeDL", _FailingYDL):
                 with self.assertRaises(crawler.UserFacingDownloadError) as ctx:
                     crawler.YtDlpDownloader().download_video(
-                        "dQw4w9WgXcQ", "clip", folder)
-                self._assert_localized(str(ctx.exception))
-
-    def test_pytubefix_downloader_localizes_bot_error(self):
-        for message in self.BOT_MESSAGES:
-            with self.subTest(message=message), \
-                 tempfile.TemporaryDirectory() as folder, \
-                 mock.patch.object(crawler, "YouTube", side_effect=RuntimeError(message)):
-                with self.assertRaises(crawler.UserFacingDownloadError) as ctx:
-                    crawler.PurePytubefixDownloader().download_video(
                         "dQw4w9WgXcQ", "clip", folder)
                 self._assert_localized(str(ctx.exception))
 
