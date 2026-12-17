@@ -241,7 +241,9 @@ assets/images/Base/content/mmj/jackets/
 
 # 本機開發交接與個人 AI 規則（不入公開倉庫）
 AGENTS.md
+SPEC.md
 交接_*.md
+docs/handoffs/
 docs/HANDOFF_*.md
 docs/FRONTEND_REFACTOR_SPEC.md
 docs/P2_CORE_LIST.md

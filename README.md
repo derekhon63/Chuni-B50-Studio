@@ -1,18 +1,14 @@
 # Chuni B50 Studio
 
-面向 **CHUNITHM（中二节奏）** 玩家的本地 B50 成绩视频制作工作台。  
-本仓库基于原版 [chu-gen-videob30](https://github.com/MetallicAllex/chu-gen-videob30)（v1.2.6b）持续演进，现已从早期 Streamlit 脚本全面重构为 **NiceGUI 现代剪辑工作台**。
+面向 CHUNITHM（中二节奏）玩家的本地 B50 成绩视频制作工具。  
+基于 [chu-gen-videob30](https://github.com/MetallicAllex/chu-gen-videob30)（v1.2.6b）重构，将原 Streamlit 脚本改为 NiceGUI 本地工作台，并把核心逻辑拆分到独立的 `core/` 与 `cli.py`。
 
----
+## 对比原版（v1.2.6b）的主要改动
 
-## 本分支新增与改进（对比原版 v1.2.6b）
-
-- **全新工作台**：彻底移除 Streamlit，改用 **NiceGUI** 五页工作流（存档 → 准备 → 剪辑 → 导出 ＋ 设置）；内置**深浅色主题**、SVG 品牌 Logo 与**简体／繁体双语**切换。
-- **NLE 时间轴与即时预览**：剪辑页新增类剪映／PR 的多轨时间轴、波形条与 Program 监视器：支持拖拽修剪入出点、分段评论、前景贴图自由拖放缩放，所见即所得，告别盲调参数。
-- **片头／片尾可视化模板**：剪辑页新增独立「**模板**」页签，采用 PR 风格 16:9 缩图卡片选单，内置 **5 套模板**（成分表双栏对照、曲绘墙、玩家总览卡、致谢清单、行内嵌图段落），支持三服曲库曲绘与本地去背图片混用。
-- **在线曲库与多服定数**：支持 CN／INT／JP 三服定数同步与 **Mate／Mate PLUS** 动态版本 Logo；新增 `mmj` 平面成绩板模板并校准 `default`／`init` 布局与透明通道。
-- **准备页与下载体验**：新增「**只搜候选（不下载）**」模式、预览外链与跨平台缓存修复；OAuth 回调页支持深色模式与自动跳回。
-- **架构分层与测试**：业务层 `core/` 与界面彻底解耦，提供独立命令行 `cli.py` 与自动化单元测试。
+- **界面与架构**：移除 Streamlit，改为 NiceGUI 五页流程（存档 → 准备 → 剪辑 → 导出 ＋ 设置），支持深浅色与简／繁切换；业务层与界面分离，可单独通过 `cli.py` 运行和单测。
+- **时间轴与预览**：剪辑页改为多轨时间轴＋音轨波形＋单帧预览，支持直接拖入出点、分段写评论和调整前景贴图位置／缩放。
+- **片头／片尾模板**：内置 5 套图文模板（成分表、曲绘墙、玩家总览、致谢清单、行内嵌图），支持混用三服曲绘与本地图片。
+- **曲库与准备页**：支持 CN／INT／JP 三服定数同步、Mate／Mate PLUS 版本 Logo 与 `mmj` 成绩板；抓片支持「只搜候选不下载」与单曲换源。
 
 ---
 
@@ -97,6 +93,7 @@ tests/                  单元测试与分层／UI 结构守门
 
 ## 致谢与授权
 
-- 原版项目：[chu-gen-videob30](https://github.com/MetallicAllex/chu-gen-videob30)（由 [〖天蓝〗](https://github.com/MetallicAllex) 制作的中二视频渲染改进分支，v1.2.6b）；上游原始项目：[mai-gen-videob50](https://github.com/Nick-bit233/mai-gen-videob50)。
-- 感谢 NiceGUI、FFmpeg、yt-dlp、bilibili-api-python 等开源生态，以及水鱼查分器、落雪查分器、ChuniSupport 与社区谱面录制者。
-- 本项目采用 **MIT License** 开源（详见 `LICENSE`）；游戏内曲绘与字体版权归原权利方所有。
+- **最上游项目**：[mai-gen-videob50](https://github.com/Nick-bit233/mai-gen-videob50)（奠定了 B50 成绩视频生成的基础架构、数据拉取、成绩板与核心工作流）。
+- **直接分叉来源**：[chu-gen-videob30](https://github.com/MetallicAllex/chu-gen-videob30)（v1.2.6b，由 [〖天蓝〗](https://github.com/MetallicAllex) 维护的中二节奏分支，引入了基于 FFmpeg 的视频渲染方案）。
+- **开源生态与社区**：感谢 NiceGUI、FFmpeg、yt-dlp、bilibili-api-python，以及水鱼查分器、落雪查分器、ChuniSupport 与社区谱面录制者。
+- **开源协议**：本项目采用 **MIT License**（详见 `LICENSE`）；游戏内曲绘与字体版权归原权利方所有。
