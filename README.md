@@ -25,7 +25,13 @@
 
 ## 快速开始
 
-### 环境要求
+### 方式一：Windows 整合包（推荐）
+
+从 Releases 下载 Windows 整合包（ZIP），解压后直接双击 `start.bat` 即可启动（已内置 Python 3.13、FFmpeg 与 QuickJS-ng，无需额外配置环境）。
+
+### 方式二：从源码运行
+
+#### 环境要求
 
 - **Python 3.13**
 - **FFmpeg / ffprobe**（放在项目根目录或加入系统 `PATH`；Windows 可在 PowerShell 运行：）
@@ -34,7 +40,9 @@
 winget install Gyan.FFmpeg
 ```
 
-### 安装依赖
+- **JS 运行时（仅下载 YouTube 时需要）**：`yt-dlp` 下载 YouTube 谱面需配合外部 JS 运行时。程序会优先读取项目根目录的 `qjs.exe`（[QuickJS-ng](https://github.com/quickjs-ng/quickjs)），未找到时自动检测系统 `PATH` 中的 `node`、`deno`、`bun` 或 `qjs`；仅使用 Bilibili 下载时无需安装。
+
+#### 安装依赖
 
 ```powershell
 python -m venv .venv
@@ -43,9 +51,9 @@ python -m venv .venv
 
 需要严格锁定依赖版本时，可使用 `requirements.lock.txt`。
 
-### 启动工作台
+#### 启动工作台
 
-- **Windows 一键启动**：直接双击根目录 `start.bat`（自动启用 `.venv` 并打开浏览器）。
+- **Windows 一键启动**：直接双击根目录 `start.bat`（优先启用内置 `python\python.exe`，否则自动启用 `.venv` 并打开浏览器）。
 - **命令行启动**：
 
 ```powershell
@@ -55,7 +63,7 @@ $env:PYTHONIOENCODING='utf-8'
 
 启动后访问 `http://127.0.0.1:8080/save`。常用环境变量：`CHUGEN_PORT`（默认 `8080`）、`CHUGEN_SHOW=1`（自动开浏览器）、`CHUGEN_DATA_ROOT`（指定数据目录）。
 
-### 命令行与测试（可选）
+#### 命令行与测试（可选）
 
 ```powershell
 # 查看 CLI 子命令（不启动 UI）
@@ -95,5 +103,5 @@ tests/                  单元测试与分层／UI 结构守门
 
 - **最上游项目**：[mai-gen-videob50](https://github.com/Nick-bit233/mai-gen-videob50)（奠定了 B50 成绩视频生成的基础架构、数据拉取、成绩板与核心工作流）。
 - **直接分叉来源**：[chu-gen-videob30](https://github.com/MetallicAllex/chu-gen-videob30)（v1.2.6b，由 [〖天蓝〗](https://github.com/MetallicAllex) 维护的中二节奏分支，引入了基于 FFmpeg 的视频渲染方案）。
-- **开源生态与社区**：感谢 NiceGUI、FFmpeg、yt-dlp、bilibili-api-python，以及水鱼查分器、落雪查分器、ChuniSupport 与社区谱面录制者。
+- **开源生态与社区**：感谢 NiceGUI、FFmpeg、yt-dlp、QuickJS-ng、bilibili-api-python，以及水鱼查分器、落雪查分器、ChuniSupport 与社区谱面录制者。
 - **开源协议**：本项目采用 **MIT License**（详见 `LICENSE`）；游戏内曲绘与字体版权归原权利方所有。
