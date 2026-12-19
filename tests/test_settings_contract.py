@@ -4,7 +4,7 @@
 - `core.fetch_settings`：18 個設定鍵的讀出、指紋、寫回、下載器工廠、憑證狀態。
 - `core.version_picker`：版本選擇狀態、存檔同步記號、曲庫索引的失敗語義。
 - `core.oauth_utils`：PKCE verifier/challenge（RFC 7636 向量）、令牌目錄錨點；
-  瀏覽器登入流程（回呼結果取用）已搬到 `app_ui.oauth_login`，core 只留純資料與令牌接口。
+  瀏覽器登入流程（回呼結果取用）已搬到 `ui_nicegui.oauth`，core 只留純資料與令牌接口。
 - `core.intro_background`：模板名歸一、背景種類、路徑組、壞路徑不可用。
 
 `SettingsBoundaryTest` 是架構守門：AST 掃這四個 core 檔，
@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from app_ui import oauth_login
+from ui_nicegui import oauth
 from core import fetch_settings, intro_background, oauth_utils, version_picker
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -339,14 +339,14 @@ class PkceTest(unittest.TestCase):
         self.assertRegex(challenge, r"^[A-Za-z0-9_-]+$")
 
     def test_pop_auth_result_returns_none_for_unknown_server(self):
-        # 授權流程的模組狀態已搬到 app_ui.oauth_login（core 不再有 _rt / pop_auth_result）
-        with mock.patch.object(oauth_login, "_rt", {"pending": None, "result": None}):
-            self.assertIsNone(oauth_login.pop_auth_result("fish"))
-            self.assertIsNone(oauth_login.pop_auth_result("lxns"))
+        # 授權流程的模組狀態已搬到 ui_nicegui.oauth（core 不再有 _rt / pop_auth_result）
+        with mock.patch.object(oauth, "_rt", {"pending": None, "result": None}):
+            self.assertIsNone(oauth.pop_auth_result("fish"))
+            self.assertIsNone(oauth.pop_auth_result("lxns"))
 
 
 class OAuthSplitTest(unittest.TestCase):
-    """硬規則 2：core 只留純資料與令牌接口，回呼監聽留在 app_ui。"""
+    """硬規則 2：core 只留純資料與令牌接口，回呼監聽留在 ui_nicegui.oauth。"""
 
     def test_core_oauth_utils_keeps_only_token_interface(self):
         for name in ("generate_code_verifier", "generate_code_challenge",
@@ -359,13 +359,13 @@ class OAuthSplitTest(unittest.TestCase):
         for name in ("begin_auth", "pop_auth_result", "_CallbackHandler",
                      "_IPv4CallbackServer", "_IPv6CallbackServer", "_page",
                      "_ensure_callback_server", "_handle_callback"):
-            self.assertFalse(hasattr(oauth_utils, name), f"{name} 應已搬到 app_ui.oauth_login")
-        self.assertTrue(callable(oauth_login.begin_auth))
-        self.assertTrue(callable(oauth_login.pop_auth_result))
+            self.assertFalse(hasattr(oauth_utils, name), f"{name} 應已搬到 ui_nicegui.oauth")
+        self.assertTrue(callable(oauth.begin_auth))
+        self.assertTrue(callable(oauth.pop_auth_result))
         for name in ("_CallbackHandler", "_IPv4CallbackServer", "_IPv6CallbackServer",
                      "_page", "_port_holder_hint", "_ensure_callback_server",
                      "_handle_callback"):
-            self.assertTrue(hasattr(oauth_login, name), name)
+            self.assertTrue(hasattr(oauth, name), name)
 
     def test_core_oauth_utils_has_no_callback_server_imports(self):
         path = os.path.join(ROOT, "core", "oauth_utils.py")
@@ -376,7 +376,7 @@ class OAuthSplitTest(unittest.TestCase):
             self.assertNotIn(token, source, f"core/oauth_utils.py 不准出現 {token}")
 
     def test_login_module_imports_no_ui_framework(self):
-        path = os.path.join(ROOT, "app_ui", "oauth_login.py")
+        path = os.path.join(ROOT, "ui_nicegui", "oauth.py")
         with open(path, "r", encoding="utf-8") as handle:
             tree = ast.parse(handle.read(), filename=path)
         roots = set()
@@ -386,7 +386,7 @@ class OAuthSplitTest(unittest.TestCase):
             elif isinstance(node, ast.ImportFrom) and not node.level:
                 roots.add((node.module or "").split(".")[0])
         self.assertEqual(roots & {"streamlit", "nicegui"}, set(),
-                         "app_ui/oauth_login.py 不准 import UI 框架（測試要能不起 UI）")
+                         "ui_nicegui/oauth.py 不准 import UI 框架（測試要能不起 UI）")
 
     def test_cred_dir_is_anchored_on_app_root(self):
         self.assertTrue(os.path.isabs(oauth_utils.CRED_DIR))

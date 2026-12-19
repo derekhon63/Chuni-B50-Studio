@@ -1,4 +1,4 @@
-"""app_ui/preview_api.py 的 FastAPI TestClient 測試（不必啟動 NiceGUI、不碰真實存檔）。
+"""ui_nicegui/api_preview.py 的 FastAPI TestClient 測試（不必啟動 NiceGUI、不碰真實存檔）。
 
 情境照規格：
 1. 沒有存檔（`session.paths()` 回 None 或拋例外）→ 404／400，不是 500。
@@ -35,7 +35,7 @@ APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if APP_ROOT not in sys.path:
     sys.path.insert(0, APP_ROOT)
 
-from app_ui.preview_api import build_preview_router  # noqa: E402
+from ui_nicegui.api_preview import build_preview_router  # noqa: E402
 from core import paths  # noqa: E402
 from core import preview as PV  # noqa: E402
 
@@ -51,7 +51,7 @@ MAIN_CLIP_KEYS = {
 
 
 class _FakeSession:
-    """app_ui.edit_api.EditSession 的最小 duck-typed 替身。"""
+    """EditSession 的最小 duck-typed 替身。"""
 
     def __init__(self, save_paths=None, section="main", idx=0) -> None:
         self.username = "player"
@@ -240,7 +240,7 @@ class PreviewApiBoundaryTest(unittest.TestCase):
     """守門：preview_api 不准 import nicegui，且路由字串固定（入口按這兩個 path 接）。"""
 
     def test_preview_api_has_no_nicegui_import(self) -> None:
-        path = os.path.join(APP_ROOT, "app_ui", "preview_api.py")
+        path = os.path.join(APP_ROOT, "ui_nicegui", "api_preview.py")
         with open(path, "r", encoding="utf-8") as handle:
             tree = ast.parse(handle.read(), filename=path)
         roots = set()

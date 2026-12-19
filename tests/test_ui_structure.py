@@ -1,8 +1,8 @@
-"""UI 結構守門測試：把 UI 紅線變成可執行的檢查（現行 `ui_nicegui/`，舊包 `app_ui/` 同樣受檢）。
+"""UI 結構守門測試：把 UI 紅線變成可執行的檢查（現行 `ui_nicegui/`）。
 
 不是測功能，是防架構回退：
 
-1. `app_ui/**/*.py` 不准直接檔案 I/O／叫外部命令：`open()`、`json.load/dump`、
+1. `ui_nicegui/**/*.py` 不准直接檔案 I/O／叫外部命令：`open()`、`json.load/dump`、
    `read_text/write_text`、`os` 的 stat／刪改、`shutil`、`subprocess`、`yt_dlp`、`pathlib`。
    資料一律經 core（`/media` 的檔案大小也走 `core.media.file_size`）。
 2. `on_*` 事件回呼 ≤30 行（回呼只改狀態＋調單個 core 入口＋回饋 UI）。
@@ -10,7 +10,7 @@
 4. 頁面檔 ≤400 行（超過就拆子面板，不為湊行數拆碎）。
 5. 五個頁面真的有接上：`app.py` 要有五個 `register(...)`，且五個路由都有 decorator。
 6. 前端資產由 `core.frontend_assets` 讀（UI 不開檔）。
-7. core 與 cli 不准 import `app_ui`（拔掉 UI 皮，CLI 要能單獨跑）。
+7. core 與 cli 不准 import 舊包 `app_ui`（拔掉 UI 皮，CLI 要能單獨跑；舊包已退場，保留防回歸）。
 """
 from __future__ import annotations
 
@@ -20,9 +20,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UI_DIR = os.path.join(ROOT, "ui_nicegui")
-LEGACY_UI_DIR = os.path.join(ROOT, "app_ui")
 PAGES_DIR = os.path.join(UI_DIR, "pages")
-UI_DIRS = (UI_DIR, LEGACY_UI_DIR)
+UI_DIRS = (UI_DIR,)
 SKIP_DIRS = {"__pycache__"}
 CALLBACK_MAX_LINES = 30
 PAGE_MAX_LINES = 400
@@ -179,7 +178,7 @@ def _app_register_calls(tree):
 
 
 class UiFileIOTest(unittest.TestCase):
-    def test_app_ui_has_no_direct_file_io_or_commands(self):
+    def test_ui_has_no_direct_file_io_or_commands(self):
         offenders = []
         for path in _ui_files():
             tree = _parse(path)

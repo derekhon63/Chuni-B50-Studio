@@ -13,7 +13,7 @@ import unittest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app_ui.media_route import build_media_router
+from ui_nicegui.api_media import build_media_router
 from core import media
 from core.contracts import CoreError
 

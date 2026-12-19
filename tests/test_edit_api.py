@@ -26,7 +26,7 @@ if APP_ROOT not in sys.path:
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from app_ui.edit_api import EditSession, build_edit_router  # noqa: E402
+from ui_nicegui.api_edit import EditSession, build_edit_router  # noqa: E402
 
 USER = "tester"
 SAVE_ID = "20260101_120000"
@@ -495,11 +495,10 @@ class WebAssetTest(unittest.TestCase):
 # ---------------------------------------------------------------- RTE 回寫（Step 2）
 #
 # `POST /api/edit/text` 與 `POST /api/edit/style`：富文本編輯器（web/components/rich_text.js）
-# 的 change／style payload 直接打這兩條。舊的 app_ui 測試一字不動，這裡改 import
-# `ui_nicegui.api_edit`（新家），暫存存檔的造法與斷言口徑沿用上面的 EditApiTestBase。
+# 的 change／style payload 直接打這兩條。統一走 `ui_nicegui.api_edit`，
+# 暫存存檔的造法與斷言口徑沿用上面的 EditApiTestBase。
 
 from core import settings_ops  # noqa: E402
-from ui_nicegui import api_edit as ui_edit  # noqa: E402
 
 
 def _make_customization() -> dict:
@@ -521,18 +520,10 @@ def _make_customization() -> dict:
 
 
 class RteApiTestBase(EditApiTestBase):
-    """同一份暫存存檔，但是打 `ui_nicegui.api_edit` 的 router（新端點在新家）。"""
-
-    def _make_client(self, session) -> TestClient:
-        app = FastAPI()
-        app.include_router(ui_edit.build_edit_router(session))
-        return TestClient(app)
+    """同一份暫存存檔；RTE 端點與事件端點共用 `ui_nicegui.api_edit` 的 router。"""
 
     def setUp(self) -> None:
         super().setUp()
-        self.session = ui_edit.EditSession(root=self.root)
-        self.session.select_save(USER, SAVE_ID)
-        self.client = self._make_client(self.session)
         self.style_path = os.path.join(self.save_dir, "customization.json")
 
     # --- helpers ---------------------------------------------------------
@@ -559,7 +550,7 @@ class RteApiTestBase(EditApiTestBase):
             return handle.read()
 
     def _client_without_save(self) -> TestClient:
-        return self._make_client(ui_edit.EditSession(root=self.root))
+        return self._make_client(EditSession(root=self.root))
 
 
 # ---------------------------------------------------------------- POST /api/edit/text
