@@ -16,7 +16,7 @@ from typing import Callable, Optional, Sequence
 
 from core import card_jobs, data_utils, fetch_settings, prepare_jobs, save_state
 from core.contracts import CoreError, NotReady
-from core.paths import read_global_config
+from core.paths import DOWNLOADS_DIR, is_artifact_valid, read_global_config, resolve_data_path, save_config
 
 KINDS = ("cards", "videos")
 # 「這一首要重跑」的狀態（`save_state.derive` 的逐首 status，以及 manifest 逐首記錄的
@@ -171,6 +171,39 @@ def _failed(results: list, limit: int = 10) -> list:
     return [r for r in (results or []) if str(r.get("status")) == "failed"][:limit]
 
 
+def _record_results(save_paths: dict, results: list, kind: str) -> None:
+    """把逐首結果（含失敗原因）寫進 save_manifest.json，成功／略過時清掉舊原因。"""
+    mapped = {}
+    for item in results or []:
+        key = str((item or {}).get("key") or "").strip()
+        if not key:
+            continue
+        status = str((item or {}).get("status") or "failed")
+        reason = str((item or {}).get("reason") or "").strip() if status == "failed" else ""
+        mapped[key] = {"status": status, "reason": reason}
+    if mapped:
+        save_state.record_song_results(save_paths, mapped, kind)
+
+
+def _summarize_failed_reasons(state: dict, limit: int = 3) -> list[dict]:
+    """彙整目前尚未完成且留有失敗原因的曲目，回 [{reason, count}, ...]（按次數降序）。"""
+    recorded = (state.get("manifest") or {}).get("songs") or {}
+    videos = state.get("videos") or {}
+    cards = state.get("cards") or {}
+    counts: dict[str, int] = {}
+    for key, entry in recorded.items():
+        if not isinstance(entry, dict):
+            continue
+        v_reason = str(entry.get("video_reason") or "").strip()
+        if v_reason and (videos.get(key) or {}).get("status") != "ok":
+            counts[v_reason] = counts.get(v_reason, 0) + 1
+        c_reason = str(entry.get("card_reason") or "").strip()
+        if c_reason and (cards.get(key) or {}).get("status") != "ok":
+            counts[c_reason] = counts.get(c_reason, 0) + 1
+    ranked = sorted(counts.items(), key=lambda pair: (-pair[1], pair[0]))
+    return [{"reason": reason, "count": count} for reason, count in ranked[:limit]]
+
+
 def resolve_versions(save_paths: dict):
     """只回傳存檔已明確儲存的三服版本組合；未設定時回 None，交由底圖走預設 CN＋JP 動態雙欄。"""
     versions = save_state.current_versions(save_paths)
@@ -206,6 +239,7 @@ def plan(save_paths: dict, *, force: bool = False, limit: Optional[int] = None) 
             "missing": counts.get("videos_missing", 0),
             "no_source": counts.get("no_source", 0),
         },
+        "failed_reasons": _summarize_failed_reasons(state),
     }
 
 
@@ -232,6 +266,48 @@ def _other_card_songs(save_paths: dict, existing_keys: set[str]) -> list:
         extras.append(item)
         existing_keys.add(cid)
     return extras
+
+
+def _other_video_songs(save_paths: dict, existing_keys: set[str]) -> list:
+    """從主軌撈出尚未就緒的自訂小卡（Other_*），一併納入影片搜尋與下載。"""
+    extras = []
+    for item in _other_card_songs(save_paths, existing_keys):
+        video = str(item.get("video") or "").strip()
+        if video and is_artifact_valid(resolve_data_path(video)):
+            continue
+        extras.append(item)
+    return extras
+
+
+def _backfill_other_video_paths(save_paths: dict) -> None:
+    """下載完成後，若主軌 Other_* 的 video 欄位為空但對應 mp4 已落盤，順手回填。"""
+    vc_path = str((save_paths or {}).get("video_config") or "")
+    if not vc_path or not os.path.isfile(vc_path):
+        return
+    try:
+        vc = data_utils.load_config(vc_path)
+    except Exception:
+        return
+    if not isinstance(vc, dict):
+        return
+    changed = False
+    for item in vc.get("main") or []:
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("clip_id") or "").strip()
+        if not (cid.lower().startswith("other") or item.get("is_other_card")):
+            continue
+        if str(item.get("video") or "").strip():
+            continue
+        if not item.get("song_name") or item.get("level_index") is None:
+            continue
+        clip_name = data_utils.video_clip_name(item)
+        rel = os.path.join(DOWNLOADS_DIR, f"{clip_name}.mp4")
+        if is_artifact_valid(resolve_data_path(rel)):
+            item["video"] = rel
+            changed = True
+    if changed:
+        save_config(vc_path, vc)
 
 
 def run_cards(save_paths: dict, *, force: bool = False, limit: Optional[int] = None,
@@ -262,6 +338,7 @@ def run_cards(save_paths: dict, *, force: bool = False, limit: Optional[int] = N
         save_state.end_run(save_paths, summary={"kind": "cards", "error": str(exc)})
         raise
     counts = _count(results)
+    _record_results(save_paths, results, "card")
     summary = {"kind": "cards", "total": len(targets), **counts}
     save_state.end_run(save_paths, summary=summary)
     try:
@@ -287,8 +364,11 @@ def run_videos(save_paths: dict, *, limit: Optional[int] = None,
     連下載器都不初始化（不為 0 首要處理的曲目去探測下載器）。
     `search_only=True` 只搜尋候選並寫回抓片索引，不下載影片。
     """
-    songs = load_songs(save_paths)
-    targets, empty = _select_targets(songs, kind="videos", keys=keys, limit=limit)
+    songs = list(load_songs(save_paths))
+    existing_keys = {save_state.song_key(s, i) for i, s in enumerate(songs)}
+    other_songs = _other_video_songs(save_paths, existing_keys)
+    all_songs = songs + other_songs if limit is None else songs
+    targets, empty = _select_targets(all_songs, kind="videos", keys=keys, limit=limit)
     if empty is not None:
         return empty
     if settings is None:
@@ -309,8 +389,14 @@ def run_videos(save_paths: dict, *, limit: Optional[int] = None,
         save_state.end_run(save_paths, summary={"kind": "videos", "error": str(exc)})
         raise
     counts = _count(results)
+    _record_results(save_paths, results, "video")
     summary = {"kind": "videos", "total": len(targets), **counts}
     save_state.end_run(save_paths, summary=summary)
+    if not search_only:
+        try:
+            _backfill_other_video_paths(save_paths)
+        except Exception as exc:  # noqa: BLE001 - 回填只是收尾，例外只留警告
+            print(f"[prepare_ops] 影片完成後回填 Other_* video 失敗：{exc}")
     save_state.refresh_manifest(save_paths, write=True)
     return {"kind": "videos", "total": len(targets), "counts": counts,
             "failed": _failed(results)}

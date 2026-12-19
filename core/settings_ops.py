@@ -91,7 +91,8 @@ DOWNLOADER_NAMES = ("bilibili", "youtube", "yt-dlp")
 # 不在此集合的 global_config 欄位一律視為「唯讀」，read_settings 原樣帶出、apply_settings 不碰。
 _SETTINGS_CONFIG_KEYS = frozenset({
     "DOWNLOADER", "USE_PROXY", "PROXY_ADDRESS", "NO_BILIBILI_CREDENTIAL",
-    "DOWNLOAD_HIGH_RES", "YOUTUBE_CHANNEL", "USE_YOUTUBE_API", "YOUTUBE_API_KEY",
+    "DOWNLOAD_HIGH_RES", "YOUTUBE_CHANNEL", "COOKIES_FROM_BROWSER", "COOKIES_FILE",
+    "USE_YOUTUBE_API", "YOUTUBE_API_KEY",
     "USE_OAUTH", "USE_CUSTOM_PO_TOKEN", "USE_AUTO_PO_TOKEN", "CUSTOMER_PO_TOKEN",
     "SEARCH_MAX_RESULTS", "SEARCH_SCAN_PAGES", "SEARCH_WAIT_TIME",
     "SEARCH_CONCURRENCY", "DOWNLOAD_CONCURRENCY",
@@ -99,7 +100,9 @@ _SETTINGS_CONFIG_KEYS = frozenset({
 
 _BOOL_KEYS = ("use_proxy", "no_credential", "download_high_res", "use_oauth",
               "use_custom_po_token", "use_auto_po_token", "use_youtube_api")
-_STR_KEYS = ("proxy_address", "po_token", "visitor_data", "youtube_api_key", "youtube_channel")
+_STR_KEYS = ("proxy_address", "po_token", "visitor_data", "youtube_api_key",
+             "youtube_channel", "cookies_from_browser", "cookies_file")
+COOKIES_BROWSER_OPTIONS = ("", "chrome", "edge", "firefox", "brave", "opera", "vivaldi", "chromium")
 
 # 與舊設定控件一致的可輸入範圍（st.number_input 的 min/max）。
 SEARCH_MAX_RESULTS_RANGE = (1, 20)
@@ -349,6 +352,13 @@ def _validate_settings(settings) -> dict:
             normalized[key] = ""
         elif not isinstance(value, str):
             raise _fail(f"設定【{key}】必須是字串，讀到 {type(value).__name__}")
+
+    browser = normalized["cookies_from_browser"].strip().lower()
+    if browser not in COOKIES_BROWSER_OPTIONS:
+        allowed = "／".join(b for b in COOKIES_BROWSER_OPTIONS if b)
+        raise _fail(f"不支援的瀏覽器 Cookie 來源【{browser}】；可選：{allowed}，或留空")
+    normalized["cookies_from_browser"] = browser
+    normalized["cookies_file"] = normalized["cookies_file"].strip()
 
     for key, (low, high) in (("search_max_results", SEARCH_MAX_RESULTS_RANGE),
                              ("search_scan_pages", SEARCH_SCAN_PAGES_RANGE),
@@ -1872,6 +1882,19 @@ def update_customization(save_paths, patch) -> dict:
         str(save_paths["custom_style"]), _customization_patch(normalized))
 
 
+def save_youtube_cookies(raw: bytes) -> str:
+    """把使用者上傳的 YouTube cookies.txt 存到本機 cred_datas/youtube_cookies.txt，回傳絕對路徑。"""
+    if not isinstance(raw, (bytes, bytearray)) or not raw.strip():
+        raise _fail("cookies.txt 內容為空，請確認匯出檔案後重試")
+    if len(raw) > 2 * 1024 * 1024:
+        raise _fail("cookies.txt 超過 2 MB 上限")
+    target = resolve_data_path(os.path.join("cred_datas", "youtube_cookies.txt"))
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(target, "wb") as handle:
+        handle.write(bytes(raw))
+    return target
+
+
 __all__ = [
     "DOWNLOADER_NAMES",
     "SEARCH_MAX_RESULTS_RANGE",
@@ -1899,6 +1922,7 @@ __all__ = [
     "update_customization",
     "read_settings",
     "apply_settings",
+    "save_youtube_cookies",
     "downloader_state",
     "bilibili_check_login",
     "bilibili_logout",

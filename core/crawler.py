@@ -16,7 +16,7 @@ from core.ffmpeg import get_ffmpeg_binary
 from core.page_utils import remove_html_tags_and_invalid_chars
 from core.paths import APP_ROOT, read_global_config, resolve_app_path
 from bilibili_api import login_v2, user, search, video, Credential, sync, HEADERS
-import os, re, json, asyncio, pickle, threading, traceback, subprocess, shutil, requests, time, uuid
+import os, re, json, asyncio, pickle, threading, traceback, subprocess, shutil, requests, time, uuid, unicodedata
 
 # httpx 单独 import：它在合并那行里会先抛裸 ModuleNotFoundError，用户看不到该装什么。
 # 本项目的视频分片下载本来就依赖 httpx，缺它等于下载功能不可用，所以这里 fail fast 并给指令。
@@ -313,10 +313,76 @@ def _normalize_bili_urls(url, backup_urls=None) -> list[str]:
     return list(dict.fromkeys(str(u).strip() for u in raw if u and str(u).strip()))
 
 
+_BILI_PROGRESS_LOCK = threading.Lock()
+_BILI_LAST_LINE_WIDTH = 0
+
+
+def _display_width(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+
+
+def _format_speed(bytes_per_sec: float) -> str:
+    if bytes_per_sec >= 1024 * 1024:
+        return f"{bytes_per_sec / (1024 * 1024):.2f} MB/s"
+    if bytes_per_sec >= 1024:
+        return f"{bytes_per_sec / 1024:.1f} KB/s"
+    return f"{max(0.0, bytes_per_sec):.0f} B/s"
+
+
+def _format_eta(seconds: float) -> str:
+    secs = max(0, int(round(seconds)))
+    if secs >= 3600:
+        hours, rem = divmod(secs, 3600)
+        mins, secs = divmod(rem, 60)
+        return f"{hours}h{mins:02d}m"
+    if secs >= 60:
+        mins, secs = divmod(secs, 60)
+        return f"{mins}m{secs:02d}s"
+    return f"{secs}s"
+
+
+def _format_bili_progress_bar(info: str, downloaded: int, total_length: int | None,
+                              elapsed: float, session_bytes: int | None = None,
+                              width: int = 24) -> str:
+    measured = downloaded if session_bytes is None else session_bytes
+    speed = (measured / elapsed) if elapsed > 0 else 0.0
+    speed_text = _format_speed(speed)
+    dl_mb = downloaded / (1024 * 1024)
+    if total_length and total_length > 0:
+        ratio = min(1.0, max(0.0, downloaded / total_length))
+        filled = int(round(ratio * width))
+        bar = "█" * filled + "░" * (width - filled)
+        total_mb = total_length / (1024 * 1024)
+        if downloaded >= total_length:
+            eta_text = "0s"
+        elif speed > 0:
+            eta_text = _format_eta((total_length - downloaded) / speed)
+        else:
+            eta_text = "--"
+        return (
+            f"      -- [bilibili {info}] [{bar}] {ratio * 100:5.1f}% "
+            f"| {dl_mb:5.2f}/{total_mb:.2f} MB | {speed_text} | ETA {eta_text}"
+        )
+    return f"      -- [bilibili {info}] 已下载 {dl_mb:.2f} MB | {speed_text}"
+
+
+def _write_bili_progress(line: str, *, final: bool = False) -> None:
+    global _BILI_LAST_LINE_WIDTH
+    with _BILI_PROGRESS_LOCK:
+        vis_width = _display_width(line)
+        pad = " " * max(0, _BILI_LAST_LINE_WIDTH - vis_width)
+        if final:
+            print(f"\r{line}{pad}", flush=True)
+            _BILI_LAST_LINE_WIDTH = 0
+        else:
+            print(f"\r{line}{pad}", end="", flush=True)
+            _BILI_LAST_LINE_WIDTH = vis_width
+
+
 async def download_url_from_bili(url, out: str, info: str, max_retries=3, proxy=None,
                                  backup_urls=None):
     """
-    从B站下载流文件，支持断点续传、自动重试与备用 CDN 镜像切换（如 403 Forbidden）
+    从B站流式下载媒体文件，支持实时 CLI 进度条、断点续传、自动重试与备用 CDN 镜像切换（如 403 Forbidden）
     
     Args:
         url: 主下载 URL（或候选 URL 列表）
@@ -350,62 +416,80 @@ async def download_url_from_bili(url, out: str, info: str, max_retries=3, proxy=
                 # 模仿官方 DASH 播放器始終帶上 Range（首請求 bytes=0-、續傳 bytes=<已下大小>-）即可正常回 206。
                 headers['Range'] = f'bytes={downloaded_size}-'
                 if os.path.exists(out) and downloaded_size > 0:
-                    print(f"\n      -- [尝试续传，从 {downloaded_size} 字节处继续]")
+                    _write_bili_progress(f"      -- [尝试续传 {info}，从 {downloaded_size} 字节处继续]", final=True)
 
                 async with httpx.AsyncClient(headers=headers, timeout=timeout, follow_redirects=True,
                                              proxy=proxy) as sess:
-                    resp = await sess.get(current_url)
+                    async with sess.stream("GET", current_url) as resp:
+                        if resp.status_code == 416:  # Range Not Satisfiable
+                            if os.path.exists(out) and os.path.getsize(out) >= int(resp.headers.get('content-length', 0)):
+                                _write_bili_progress(f"      -- [{info} 已经下载完成]", final=True)
+                                return
 
-                    if resp.status_code == 416:  # Range Not Satisfiable
-                        if os.path.exists(out) and os.path.getsize(out) >= int(resp.headers.get('content-length', 0)):
-                            print(f"      -- [{info} 已经下载完成]")
+                        resp.raise_for_status()
+
+                        total_length = resp.headers.get('content-length')
+                        if total_length:
+                            total_length = int(total_length)
+                            if 'Range' in headers:
+                                total_length += downloaded_size
+
+                        mode = 'ab' if downloaded_size > 0 else 'wb'
+                        start_time = time.monotonic()
+                        last_render = 0.0
+                        session_bytes = 0
+                        with open(out, mode) as f:
+                            process = downloaded_size
+
+                            async for chunk in resp.aiter_bytes(64 * 1024):  # 64KB chunks 实时刷新进度条
+                                if not chunk:
+                                    break
+
+                                f.write(chunk)
+                                chunk_len = len(chunk)
+                                process += chunk_len
+                                session_bytes += chunk_len
+
+                                now = time.monotonic()
+                                if now - last_render >= 0.15 or (total_length and process >= total_length):
+                                    elapsed = now - start_time
+                                    _write_bili_progress(_format_bili_progress_bar(
+                                        info, process, total_length, elapsed, session_bytes=session_bytes,
+                                    ))
+                                    last_render = now
+
+                            downloaded_size = process
+
+                            if total_length and downloaded_size < total_length:
+                                raise Exception(f"下载不完整: {downloaded_size}/{total_length}")
+
+                            elapsed = max(time.monotonic() - start_time, 1e-6)
+                            _write_bili_progress(_format_bili_progress_bar(
+                                info, downloaded_size, total_length or downloaded_size,
+                                elapsed, session_bytes=session_bytes,
+                            ), final=True)
+                            avg_speed = _format_speed(session_bytes / elapsed)
+                            _write_bili_progress(
+                                f"      -- [{info} 下载完成，共 {downloaded_size/1024/1024:.2f}MB，耗时 {elapsed:.1f}s，均速 {avg_speed}]",
+                                final=True,
+                            )
                             return
-
-                    resp.raise_for_status()
-
-                    total_length = resp.headers.get('content-length')
-                    if total_length:
-                        total_length = int(total_length)
-                        if 'Range' in headers:
-                            total_length += downloaded_size
-
-                    mode = 'ab' if downloaded_size > 0 else 'wb'
-                    with open(out, mode) as f:
-                        process = downloaded_size
-
-                        async for chunk in resp.aiter_bytes(1024 * 1024):  # 1MB chunks
-                            if not chunk:
-                                break
-
-                            f.write(chunk)
-                            process += len(chunk)
-
-                            if total_length:
-                                percentage = (process / total_length) * 100
-                                print(f'      -- [正在从bilibili下载流: {info} {percentage:.2f}%]', end='\r')
-                            else:
-                                print(f'      -- [正在从bilibili下载流: {info} 已下载 {process/1024/1024:.2f}MB]', end='\r')
-
-                        downloaded_size = process
-
-                        if total_length and downloaded_size < total_length:
-                            raise Exception(f"下载不完整: {downloaded_size}/{total_length}")
-
-                        print(f"\n      -- [{info} 下载完成，共 {downloaded_size/1024/1024:.2f}MB]")
-                        return
 
             except httpx.HTTPStatusError as e:
                 last_error = e
                 status = e.response.status_code if e.response is not None else None
                 if _should_fallback_bili_status(status) and has_next:
-                    print(f"\n      -- [{info} 节点返回 HTTP {status}，切换备用镜像 ({idx + 2}/{len(candidates)})]")
+                    _write_bili_progress(
+                        f"      -- [{info} 节点返回 HTTP {status}，切换备用镜像 ({idx + 2}/{len(candidates)})]",
+                        final=True,
+                    )
                     if os.path.exists(out):
                         try:
                             os.remove(out)
                         except OSError:
                             pass
                     break
-                print(f"\n      -- [下载出错: {str(e)}]")
+                _write_bili_progress(f"      -- [下载出错: {str(e)}]", final=True)
                 raise
             except (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.ReadError, 
                     httpx.RemoteProtocolError, httpx.NetworkError) as e:
@@ -413,15 +497,18 @@ async def download_url_from_bili(url, out: str, info: str, max_retries=3, proxy=
                 retry_count += 1
                 if retry_count < max_retries:
                     wait_time = 2 ** retry_count  # 指数退避：2,4,8秒
-                    print(f"\n      -- [下载中断: {str(e)[:50]}...]")
-                    print(f"      -- [等待 {wait_time} 秒后重试 ({retry_count}/{max_retries})...]")
+                    _write_bili_progress(f"      -- [{info} 下载中断: {str(e)[:50]}...]", final=True)
+                    _write_bili_progress(f"      -- [{info} 等待 {wait_time} 秒后重试 ({retry_count}/{max_retries})...]", final=True)
 
                     if os.path.exists(out):
                         downloaded_size = os.path.getsize(out)
 
                     await asyncio.sleep(wait_time)
                 elif has_next:
-                    print(f"\n      -- [{info} 当前节点重试用尽，切换备用镜像 ({idx + 2}/{len(candidates)})]")
+                    _write_bili_progress(
+                        f"      -- [{info} 当前节点重试用尽，切换备用镜像 ({idx + 2}/{len(candidates)})]",
+                        final=True,
+                    )
                     if os.path.exists(out):
                         try:
                             os.remove(out)
@@ -429,10 +516,10 @@ async def download_url_from_bili(url, out: str, info: str, max_retries=3, proxy=
                             pass
                     break
                 else:
-                    print(f"\n      -- [下载失败，已重试 {max_retries} 次]")
+                    _write_bili_progress(f"      -- [{info} 下载失败，已重试 {max_retries} 次]", final=True)
                     raise
             except Exception as e:
-                print(f"\n      -- [下载出错: {str(e)}]")
+                _write_bili_progress(f"      -- [{info} 下载出错: {str(e)}]", final=True)
                 raise
 
     if last_error is not None:
@@ -615,16 +702,16 @@ async def bilibili_download(bvid, credential, output_name, output_path, high_res
         # FLV 流下载（增加重试次数与备用镜像切换）
         flv_urls = _stream_candidate_urls(video_stream)
         flv_extra = {"backup_urls": flv_urls[1:]} if len(flv_urls) > 1 else {}
-        await download_url_from_bili(flv_urls[0], flv_temp, "FLV 音视频", max_retries=5, proxy=proxy, **flv_extra)
+        await download_url_from_bili(flv_urls[0], flv_temp, f"{output_name} FLV 音视频", max_retries=5, proxy=proxy, **flv_extra)
         error = merge_streams([flv_temp], output_file)
         if error:
             kept = stash_failed_streams([flv_temp], output_name)
             raise UserFacingDownloadError(f"封装 FLV 失败: {error}（输入已保留为 {', '.join(kept)}）")
         if os.path.exists(flv_temp):
             os.remove(flv_temp)
-        print(f"下载完成，存储为: {output_name}.mp4")
+        _write_bili_progress(f"下载完成，存储为: {output_name}.mp4", final=True)
     else:
-        # MP4 流下载（增加重试次数与备用镜像切换）
+        # MP4 流下载（音视频并行流式下载 + 重试与备用镜像切换）
         # 这句判空在使用点重复一遍：上面那句是 `not is_flv_mp4 and audio_stream is None`
         # 的合成式，"判过非空"这个结论在静态检查里带不进这个分支（运行时真到不了——
         # 上面已经拦过了）。放在下载之前，万一将来有人挪动守卫，也不会先落一半临时文件。
@@ -634,10 +721,12 @@ async def bilibili_download(bvid, credential, output_name, output_path, high_res
         a_urls = _stream_candidate_urls(audio_stream)
         v_extra = {"backup_urls": v_urls[1:]} if len(v_urls) > 1 else {}
         a_extra = {"backup_urls": a_urls[1:]} if len(a_urls) > 1 else {}
-        await download_url_from_bili(v_urls[0], video_temp, "视频流", max_retries=5, proxy=proxy, **v_extra)
-        await download_url_from_bili(a_urls[0], audio_temp, "音频流", max_retries=5, proxy=proxy, **a_extra)
+        await asyncio.gather(
+            download_url_from_bili(v_urls[0], video_temp, f"{output_name} 视频流", max_retries=5, proxy=proxy, **v_extra),
+            download_url_from_bili(a_urls[0], audio_temp, f"{output_name} 音频流", max_retries=5, proxy=proxy, **a_extra),
+        )
 
-        print(f"下载完成，正在合并视频和音频")
+        _write_bili_progress(f"{output_name} 下载完成，正在合并视频和音频", final=True)
         error = merge_streams([video_temp, audio_temp], output_file)
         if error:
             kept = stash_failed_streams([video_temp, audio_temp], output_name)
@@ -645,7 +734,7 @@ async def bilibili_download(bvid, credential, output_name, output_path, high_res
         for temp in (video_temp, audio_temp):
             if os.path.exists(temp):
                 os.remove(temp)
-        print(f"合并完成，存储为: {output_name}.mp4")
+        _write_bili_progress(f"合并完成，存储为: {output_name}.mp4", final=True)
 
 class Downloader(ABC):
     """下载器契约。抽象方法的方法体只是 pass，不写返回类型时静态检查会把契约读成
@@ -1329,12 +1418,13 @@ class YtDlpDownloader(Downloader):
     """
 
     def __init__(self, proxy=None, search_max_results=5, search_scan_pages=2,
-                 cookies_from_browser=None, channel=None):
+                 cookies_from_browser=None, cookies_file=None, channel=None):
         self.channel = (channel or '').strip()
         self.proxy = normalize_proxy(proxy)
         self.search_max_results = max(1, int(search_max_results or 5))
         self.search_scan_pages = max(1, int(search_scan_pages or 2))
-        self.cookies_from_browser = cookies_from_browser
+        self.cookies_from_browser = str(cookies_from_browser or '').strip().lower() or None
+        self.cookies_file = str(cookies_file or '').strip() or None
 
     # --- 内部 ---
     def _opts(self, **extra):
@@ -1347,7 +1437,9 @@ class YtDlpDownloader(Downloader):
         }
         if self.proxy:
             opts["proxy"] = self.proxy
-        if self.cookies_from_browser:
+        if self.cookies_file:
+            opts["cookiefile"] = self.cookies_file
+        elif self.cookies_from_browser:
             opts["cookiesfrombrowser"] = (self.cookies_from_browser,)
         js_runtimes = _detect_js_runtime()
         if js_runtimes:
@@ -1466,8 +1558,11 @@ class YtDlpDownloader(Downloader):
             format=fmt,
             outtmpl=os.path.join(output_path, f"{output_name}.%(ext)s"),
             merge_output_format="mp4",
+            quiet=False,
+            noprogress=False,
         )
         url = video_id if str(video_id).startswith("http") else f"https://www.youtube.com/watch?v={video_id}"
+        print(f"[yt-dlp] 开始下载：{output_name} ({url})", flush=True)
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 ydl.download([url])
@@ -1494,6 +1589,7 @@ def create_downloader(settings):
         return YtDlpDownloader(
             proxy=proxy, search_max_results=max_results, search_scan_pages=scan_pages,
             cookies_from_browser=settings.get("cookies_from_browser"),
+            cookies_file=settings.get("cookies_file"),
             channel=settings.get("youtube_channel"),
         )
 

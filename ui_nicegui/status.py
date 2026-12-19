@@ -61,6 +61,7 @@ def _prepare_plan(session) -> dict:
         "videos_no_source": int(videos.get("no_source") or 0),
         "details": list(plan.get("details") or []),
         "detail_items": list(plan.get("detail_items") or []),
+        "failed_reasons": list(plan.get("failed_reasons") or []),
         "versions": list(cards.get("versions") or []),
     }
 

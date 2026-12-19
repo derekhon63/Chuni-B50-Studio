@@ -33,18 +33,20 @@ def _settings():
         "no_credential": False, "download_high_res": True,
         "use_oauth": False, "use_custom_po_token": False,
         "use_auto_po_token": False, "po_token": "", "visitor_data": "",
-        "youtube_channel": "@chunithm_humen", "use_youtube_api": False,
+        "youtube_channel": "@chunithm_humen",
+        "cookies_from_browser": "", "cookies_file": "",
+        "use_youtube_api": False,
         "youtube_api_key": "", "search_max_results": 5,
         "search_scan_pages": 2, "search_wait_time": [5, 10],
-        "search_concurrency": 1, "download_concurrency": 4,
+        "search_concurrency": 1, "download_concurrency": 1,
     })
     return settings
 
 
 class FetchSettingsTest(unittest.TestCase):
-    def test_setting_keys_are_the_same_eighteen(self):
-        self.assertEqual(len(fetch_settings.SETTING_KEYS), 18)
-        self.assertEqual(len(set(fetch_settings.SETTING_KEYS)), 18)
+    def test_setting_keys_are_the_same_twenty(self):
+        self.assertEqual(len(fetch_settings.SETTING_KEYS), 20)
+        self.assertEqual(len(set(fetch_settings.SETTING_KEYS)), 20)
         self.assertEqual(set(fetch_settings.SETTING_KEYS), set(_settings()))
 
     def test_settings_from_empty_config_yields_documented_defaults(self):
@@ -60,13 +62,15 @@ class FetchSettingsTest(unittest.TestCase):
             "po_token": "",
             "visitor_data": "",
             "youtube_channel": "@chunithm_humen",
+            "cookies_from_browser": "",
+            "cookies_file": "",
             "use_youtube_api": False,
             "youtube_api_key": "",
             "search_max_results": 5,
             "search_scan_pages": 2,
             "search_wait_time": [5, 10],
             "search_concurrency": 1,
-            "download_concurrency": 4,
+            "download_concurrency": 1,
         })
 
     def test_search_concurrency_default_depends_on_downloader(self):
@@ -75,7 +79,7 @@ class FetchSettingsTest(unittest.TestCase):
                 settings = fetch_settings.settings_from_config(
                     {"DOWNLOADER": downloader})
                 self.assertEqual(settings["search_concurrency"], expected)
-                self.assertEqual(settings["download_concurrency"], 4)
+                self.assertEqual(settings["download_concurrency"], 1)
 
     def test_settings_from_config_maps_uppercase_keys(self):
         config = {
@@ -107,7 +111,7 @@ class FetchSettingsTest(unittest.TestCase):
         settings = _settings()
         first = fetch_settings.settings_fingerprint(settings)
         self.assertEqual(first, fetch_settings.settings_fingerprint(dict(settings)))
-        self.assertEqual(len(first), 18)
+        self.assertEqual(len(first), 20)
         as_tuple = dict(settings, search_wait_time=(5, 10))
         self.assertEqual(first, fetch_settings.settings_fingerprint(as_tuple),
                          "列表與元組要算同一個指紋")
@@ -145,7 +149,7 @@ class ApplyFetchSettingsTest(unittest.TestCase):
         self.assertEqual(config["SEARCH_SCAN_PAGES"], 2)
         self.assertEqual(config["SEARCH_WAIT_TIME"], [5, 10])
         self.assertEqual(config["SEARCH_CONCURRENCY"], 1)
-        self.assertEqual(config["DOWNLOAD_CONCURRENCY"], 4)
+        self.assertEqual(config["DOWNLOAD_CONCURRENCY"], 1)
         self.write.assert_called_once_with(config)
 
     def test_wait_time_is_stored_as_a_list_copy(self):
@@ -155,12 +159,15 @@ class ApplyFetchSettingsTest(unittest.TestCase):
         self.assertEqual(config["SEARCH_WAIT_TIME"], [7, 8])
         self.assertIsInstance(config["SEARCH_WAIT_TIME"], list)
 
-    def test_yt_dlp_branch_writes_channel_only(self):
+    def test_yt_dlp_branch_writes_channel_and_cookies(self):
         settings = dict(_settings(), downloader="yt-dlp",
-                        youtube_channel="@chan", use_youtube_api=True)
+                        youtube_channel="@chan", cookies_from_browser="firefox",
+                        cookies_file="D:\\cookies.txt", use_youtube_api=True)
         config = {}
         fetch_settings.apply_fetch_settings(config, settings)
         self.assertEqual(config["YOUTUBE_CHANNEL"], "@chan")
+        self.assertEqual(config["COOKIES_FROM_BROWSER"], "firefox")
+        self.assertEqual(config["COOKIES_FILE"], "D:\\cookies.txt")
         self.assertNotIn("USE_YOUTUBE_API", config)
         self.assertNotIn("CUSTOMER_PO_TOKEN", config)
 

@@ -96,6 +96,11 @@ VERSION_PANEL_LOGO_TOP = 884
 VERSION_PANEL_VALUE_Y = 1018
 VERSION_LOGO_DIR = f"{image_root_path}/Base/content/versions"
 VERSION_LOGO_FILES = {"CN": "cn.png", "JP": "jp.png", "INT": "int.png"}
+# 視覺比例補償：SUN / SUN+ 外圍放射光線拉高外框，按原框等比縮放會令中心字樣過小
+VERSION_LOGO_OPTICAL_SCALE = {
+    "21000.png": 1.38,
+    "21500.png": 1.38,
+}
 
 # 文字/整图渲染指纹：目录存在、文件非空都不能证明图是最新的。
 # 改文本、改样式、换底图都要让对应产物失效；版本号用于以后合并逻辑变化时整体作废。
@@ -929,10 +934,11 @@ def _render_mmj_board(record_detail, style_config):
             bbox = logo.getbbox()
             if bbox:
                 logo = logo.crop(bbox)
-            max_w = 212.0 if badge_present else 232.0
-            max_h = 94.0 if badge_present else 116.0
+            optical = VERSION_LOGO_OPTICAL_SCALE.get(os.path.basename(path), 1.0)
+            max_w = (212.0 if badge_present else 232.0) * optical
+            max_h = (94.0 if badge_present else 116.0) * optical
             center_y = 928.0 if badge_present else 950.0
-            scale = min(max_w / max(logo.width, 1), max_h / max(logo.height, 1), 1.15)
+            scale = min(max_w / max(logo.width, 1), max_h / max(logo.height, 1), 1.15 * optical)
             new_w = max(1, int(round(logo.width * scale)))
             new_h = max(1, int(round(logo.height * scale)))
             if new_w != logo.width or new_h != logo.height:

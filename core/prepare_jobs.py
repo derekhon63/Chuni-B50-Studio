@@ -220,6 +220,7 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
     # 曲目（成績資料）與索引（含 video_info_match）是兩份檔案：一律以索引的條目為工作對象，
     # 索引缺這首時才用成績資料補一條進去（ensure_download_config 正常已補齊）
     position_by_key = {_entry_key(entry, i): i for i, entry in enumerate(index)}
+    ephemeral_positions: set[int] = set()
     jobs = []
     for index_hint, song in enumerate(songs):
         key = _entry_key(song, index_hint)
@@ -228,6 +229,8 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
             pos = len(index)
             index.append(dict(song))
             position_by_key[key] = pos
+            if song.get("is_other_card") or str(key).lower().startswith("other"):
+                ephemeral_positions.add(pos)
         jobs.append((pos, key))
 
     if dl_instance is None:
@@ -250,8 +253,13 @@ def run_video_jobs(save_paths, songs, *, dl_instance, settings,
         pos, _key = jobs[job_index]
         with _INDEX_LOCK:
             index[pos].update(patch)
+            if pos in ephemeral_positions:
+                return
             # 每首搜完即落盤：中斷後重進頁面，已配源的曲目不會再搜一次
-            save_config(config_file, index)
+            persisted = ([entry for i, entry in enumerate(index)
+                          if i not in ephemeral_positions]
+                         if ephemeral_positions else index)
+            save_config(config_file, persisted)
 
     def search_one(job_index):
         pos, _key = jobs[job_index]

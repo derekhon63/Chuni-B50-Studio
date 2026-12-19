@@ -273,6 +273,52 @@ class RunVideosTest(unittest.TestCase):
         self.assertEqual(result["counts"]["skipped"], 2)
         self.assertEqual(save_state.load_manifest(paths)["last_run"]["kind"], "videos")
 
+    def test_failed_video_reason_is_persisted_and_summarized_in_plan(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+
+        def fake_run(save_paths, songs, **_kwargs):
+            return [
+                {"key": songs[0]["clip_id"], "status": "failed", "reason": "YouTube 触发人机验证"},
+                {"key": songs[1]["clip_id"], "status": "failed", "reason": "YouTube 触发人机验证"},
+            ]
+
+        settings = {"downloader": "yt-dlp", "search_concurrency": 1, "download_concurrency": 1}
+        with mock.patch.object(prepare_jobs, "run_video_jobs", fake_run):
+            prepare_ops.run_videos(paths, downloader=object(), settings=settings)
+
+        manifest = save_state.load_manifest(paths)
+        self.assertEqual(manifest["songs"]["Best_1"]["video_reason"], "YouTube 触发人机验证")
+        plan = prepare_ops.plan(paths)
+        self.assertEqual(plan["failed_reasons"], [{"reason": "YouTube 触发人机验证", "count": 2}])
+
+    def test_run_videos_includes_missing_other_card_from_timeline(self):
+        paths, root = _fake_save()
+        self.addCleanup(shutil.rmtree, root, True)
+        # 用測試專屬存檔內的絕對路徑，隔離本機 DATA_ROOT/videos/downloads 既有快取
+        isolated_video = os.path.join(paths["output_video_dir"], "2514-MASTER.mp4")
+        self.assertFalse(os.path.exists(isolated_video))
+        with open(paths["video_config"], "w", encoding="utf-8") as fh:
+            json.dump({
+                "main": [{
+                    "id": 2514, "clip_id": "Other_2", "is_other_card": True,
+                    "song_name": "天使のクローバー", "level_index": 3,
+                    "video": isolated_video,
+                }]
+            }, fh, ensure_ascii=False)
+        captured_keys = []
+
+        def fake_run(save_paths, songs, **_kwargs):
+            captured_keys.extend(str(s.get("clip_id") or "") for s in songs)
+            return [{"key": str(s.get("clip_id") or ""), "status": "ok"} for s in songs]
+
+        settings = {"downloader": "yt-dlp", "search_concurrency": 1, "download_concurrency": 1}
+        with mock.patch.object(prepare_jobs, "run_video_jobs", fake_run):
+            result = prepare_ops.run_videos(paths, downloader=object(), settings=settings)
+
+        self.assertEqual(captured_keys, ["Best_1", "New_1", "Other_2"])
+        self.assertEqual(result["total"], 3)
+
     def test_search_progress_updates_manifest_stage_and_message(self):
         """第一段搜尋配源成功時，manifest 即時反映搜尋階段進度，之後切到下載階段。"""
         paths, root = _fake_save()

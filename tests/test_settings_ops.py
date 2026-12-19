@@ -87,6 +87,8 @@ def _expected_settings() -> dict:
         "po_token": "PO",
         "visitor_data": "VD",
         "youtube_channel": "@chunithm_humen",
+        "cookies_from_browser": "",
+        "cookies_file": "",
         "use_youtube_api": False,
         "youtube_api_key": "",
         "search_max_results": 7,

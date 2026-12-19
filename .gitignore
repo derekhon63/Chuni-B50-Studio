@@ -244,9 +244,22 @@ AGENTS.md
 SPEC.md
 TODO.md
 交接_*.md
+DSH_*_SOP.md
+chugen_timeline_playback_spec.md
 docs/handoffs/
 docs/HANDOFF_*.md
 docs/FRONTEND_REFACTOR_SPEC.md
 docs/P2_CORE_LIST.md
 docs/VERIFY_SAVESTATE.md
+
+# 本機測試／瀏覽器除錯殘留
+cg_cdp_*/
+Microsoft/
+qrcode.png
+test.png
+tmp*/
+datautils_*/
+hello_test_dir/
+docs/*.pdf
+md_res/
 

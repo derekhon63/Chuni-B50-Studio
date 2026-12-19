@@ -166,6 +166,79 @@ def downloader(session, panel) -> None:
         channel = ui.input(i18n.t("settings.downloader.channel", lang),
                            value=str(current.get("youtube_channel") or "")
                            or "@chunithm_humen").props("dense outlined").classes("w-80")
+        browser_options = {
+            "": i18n.t("settings.downloader.cookies_browser_none", lang),
+            "chrome": "Chrome",
+            "edge": "Edge",
+            "firefox": "Firefox",
+            "brave": "Brave",
+        }
+        saved_browser = str(current.get("cookies_from_browser") or "").strip().lower()
+        if saved_browser and saved_browser not in browser_options:
+            browser_options[saved_browser] = saved_browser
+        cookies_browser = ui.select(
+            browser_options, value=saved_browser,
+            label=i18n.t("settings.downloader.cookies_browser", lang),
+        ).props("dense outlined").classes("w-64")
+        cookies_state = {"path": str(current.get("cookies_file") or "").strip()}
+        cookies_uploader = {"el": None}
+        with ui.row().classes("items-center gap-2"):
+            cookies_status = ui.label("").classes("text-xs")
+            clear_btn = ui.button(
+                i18n.t("settings.downloader.cookies_clear", lang),
+                color=None,
+            ).props("dense flat no-caps")
+
+        def sync_cookies_status() -> None:
+            has_file = bool(cookies_state["path"])
+            cookies_status.set_text(i18n.t(
+                "settings.downloader.cookies_status_set" if has_file
+                else "settings.downloader.cookies_status_none", lang))
+            cookies_status.classes(
+                replace="text-xs " + ("wb-ok" if has_file else "wb-muted"))
+            clear_btn.set_visibility(has_file)
+
+        def on_clear_cookies() -> None:
+            cookies_state["path"] = ""
+            sync_cookies_status()
+
+        clear_btn.on_click(on_clear_cookies)
+        sync_cookies_status()
+
+        async def on_upload_cookies(event) -> None:
+            up_file = getattr(event, "file", None)
+            raw = await up_file.read() if up_file is not None else event.content.read()
+            result = await widgets.run_task(
+                session, i18n.t("settings.downloader.cookies_upload_task", lang),
+                settings_ops.save_youtube_cookies, raw)
+            if not result["ok"] or not widgets.ui_alive():
+                return
+            saved_path = str(result["result"] or "")
+            if saved_path:
+                cookies_state["path"] = saved_path
+                sync_cookies_status()
+                widgets.notify_safe(
+                    i18n.t("settings.downloader.cookies_uploaded", lang),
+                    type="positive")
+            if cookies_uploader["el"] is not None:
+                cookies_uploader["el"].reset()
+
+        cookies_uploader["el"] = ui.upload(
+            on_upload=on_upload_cookies, auto_upload=True,
+            max_file_size=2 * 1024 * 1024,
+            label=i18n.t("settings.downloader.cookies_upload", lang),
+        ).props("flat dense accept=.txt").classes("w-full max-w-lg")
+        with ui.expansion(
+            i18n.t("settings.downloader.cookies_guide_title", lang),
+        ).props("dense").classes("w-full max-w-lg text-xs"):
+            for step_key in (
+                "settings.downloader.cookies_guide_step1",
+                "settings.downloader.cookies_guide_step2",
+                "settings.downloader.cookies_guide_step3",
+                "settings.downloader.cookies_guide_step4",
+                "settings.downloader.cookies_guide_step5",
+            ):
+                ui.label(i18n.t(step_key, lang)).classes("text-[11px] wb-muted")
         widgets.note(i18n.t("settings.downloader.ytdlp_note", lang))
 
     with widgets.card() as bili_box:
@@ -255,7 +328,7 @@ def downloader(session, panel) -> None:
                 "dense outlined").classes("w-36")
             download_concurrency = ui.number(
                 i18n.t("settings.downloader.download_concurrency", lang),
-                value=_as_int(current.get("download_concurrency"), 4),
+                value=_as_int(current.get("download_concurrency"), 1),
                 min=settings_ops.DOWNLOAD_CONCURRENCY_RANGE[0],
                 max=settings_ops.DOWNLOAD_CONCURRENCY_RANGE[1], precision=0).props(
                 "dense outlined").classes("w-36")
@@ -271,12 +344,14 @@ def downloader(session, panel) -> None:
                 "no_credential": bool(visitor.value),
                 "download_high_res": bool(high_res.value),
                 "youtube_channel": str(channel.value or ""),
+                "cookies_from_browser": str(cookies_browser.value or ""),
+                "cookies_file": cookies_state["path"],
                 "search_max_results": _as_int(max_results.value, 5),
                 "search_scan_pages": _as_int(scan_pages.value, 2),
                 "search_wait_time": [_as_float(wait_low.value, 5),
                                      _as_float(wait_high.value, 10)],
                 "search_concurrency": _as_int(search_concurrency.value, 3),
-                "download_concurrency": _as_int(download_concurrency.value, 4),
+                "download_concurrency": _as_int(download_concurrency.value, 1),
             })
             try:
                 settings_ops.apply_settings(payload)

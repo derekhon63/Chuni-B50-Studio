@@ -243,6 +243,7 @@ class CreateDownloaderTest(unittest.TestCase):
             "use_auto_po_token": False, "use_youtube_api": False,
             "youtube_api_key": "",
             "youtube_channel": "@c", "cookies_from_browser": "chrome",
+            "cookies_file": "D:\\yt_cookies.txt",
         })
         self.assertIsInstance(downloader, crawler.YtDlpDownloader)
         self.assertEqual(downloader.proxy, "http://127.0.0.1:7890")
@@ -250,6 +251,13 @@ class CreateDownloaderTest(unittest.TestCase):
         self.assertEqual(downloader.search_scan_pages, 1)
         self.assertEqual(downloader.channel, "@c")
         self.assertEqual(downloader.cookies_from_browser, "chrome")
+        self.assertEqual(downloader.cookies_file, "D:\\yt_cookies.txt")
+        opts = downloader._opts()
+        self.assertEqual(opts.get("cookiefile"), "D:\\yt_cookies.txt")
+        self.assertNotIn("cookiesfrombrowser", opts)
+
+        browser_only = crawler.YtDlpDownloader(cookies_from_browser="Firefox")
+        self.assertEqual(browser_only._opts().get("cookiesfrombrowser"), ("firefox",))
 
     def test_bilibili_branch_can_skip_login(self):
         downloader = crawler.create_downloader({
@@ -527,6 +535,16 @@ class BilibiliBackupUrlFallbackTest(unittest.TestCase):
             async def aiter_bytes(self, _chunk_size):
                 yield self._payload
 
+        class _StreamCtx:
+            def __init__(self, response):
+                self._response = response
+
+            async def __aenter__(self):
+                return self._response
+
+            async def __aexit__(self, *exc):
+                return False
+
         class _FakeClient:
             def __init__(self, **_kwargs):
                 pass
@@ -537,11 +555,11 @@ class BilibiliBackupUrlFallbackTest(unittest.TestCase):
             async def __aexit__(self, *exc):
                 return False
 
-            async def get(self, url):
+            def stream(self, _method, url):
                 requested.append(url)
                 if "mirrorakam" in url:
-                    return _FakeResponse(url, 403)
-                return _FakeResponse(url, 200, b"video-bytes")
+                    return _StreamCtx(_FakeResponse(url, 403))
+                return _StreamCtx(_FakeResponse(url, 200, b"video-bytes"))
 
         with tempfile.TemporaryDirectory() as folder, \
              mock.patch.object(crawler.httpx, "AsyncClient", _FakeClient), \
@@ -575,7 +593,7 @@ class BilibiliBackupUrlFallbackTest(unittest.TestCase):
             async def __aexit__(self, *exc):
                 return False
 
-            async def get(self, url):
+            def stream(self, _method, url):
                 req = httpx.Request("GET", url)
                 resp = httpx.Response(403, request=req)
 
@@ -586,7 +604,14 @@ class BilibiliBackupUrlFallbackTest(unittest.TestCase):
                     def raise_for_status(self):
                         raise httpx.HTTPStatusError("403", request=req, response=resp)
 
-                return _Resp()
+                class _Ctx:
+                    async def __aenter__(self):
+                        return _Resp()
+
+                    async def __aexit__(self, *exc):
+                        return False
+
+                return _Ctx()
 
         with tempfile.TemporaryDirectory() as folder, \
              mock.patch.object(crawler.httpx, "AsyncClient", _Always403Client), \
@@ -600,7 +625,6 @@ class BilibiliBackupUrlFallbackTest(unittest.TestCase):
                     max_retries=1,
                     backup_urls=["https://m2.example/v.m4s"],
                 ))
-
 
     def test_download_url_from_bili_falls_back_on_567(self):
         import asyncio
@@ -636,11 +660,18 @@ class BilibiliBackupUrlFallbackTest(unittest.TestCase):
             async def __aexit__(self, *exc):
                 return False
 
-            async def get(self, url):
+            def stream(self, _method, url):
                 requested.append(url)
-                if "m1.example" in url:
-                    return _FakeResponse(url, 567)
-                return _FakeResponse(url, 200, b"ok-after-567")
+                resp = _FakeResponse(url, 567) if "m1.example" in url else _FakeResponse(url, 200, b"ok-after-567")
+
+                class _Ctx:
+                    async def __aenter__(self):
+                        return resp
+
+                    async def __aexit__(self, *exc):
+                        return False
+
+                return _Ctx()
 
         with tempfile.TemporaryDirectory() as folder, \
              mock.patch.object(crawler.httpx, "AsyncClient", _FakeClient), \
@@ -656,7 +687,6 @@ class BilibiliBackupUrlFallbackTest(unittest.TestCase):
             with open(out_file, "rb") as handle:
                 self.assertEqual(handle.read(), b"ok-after-567")
         self.assertEqual(requested, ["https://m1.example/v.m4s", "https://m2.example/v.m4s"])
-
 
     def test_download_url_from_bili_sends_range_header_from_zero(self):
         import asyncio
@@ -683,8 +713,15 @@ class BilibiliBackupUrlFallbackTest(unittest.TestCase):
             async def __aexit__(self, *exc):
                 return False
 
-            async def get(self, url):
-                return _FakeResponse()
+            def stream(self, _method, url):
+                class _Ctx:
+                    async def __aenter__(self):
+                        return _FakeResponse()
+
+                    async def __aexit__(self, *exc):
+                        return False
+
+                return _Ctx()
 
         with tempfile.TemporaryDirectory() as folder, \
              mock.patch.object(crawler.httpx, "AsyncClient", _FakeClient), \
@@ -699,6 +736,65 @@ class BilibiliBackupUrlFallbackTest(unittest.TestCase):
             with open(out_file, "rb") as handle:
                 self.assertEqual(handle.read(), b"hello")
         self.assertEqual(seen_headers[0].get("Range"), "bytes=0-")
+
+    def test_download_url_from_bili_streams_chunks_and_renders_progress_bar(self):
+        import asyncio
+
+        seen_methods = []
+
+        class _FakeResponse:
+            status_code = 206
+            headers = {"content-length": "10"}
+
+            def raise_for_status(self):
+                pass
+
+            async def aiter_bytes(self, chunk_size):
+                self.chunk_size = chunk_size
+                yield b"12345"
+                yield b"67890"
+
+        class _FakeClient:
+            def __init__(self, **_kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            def stream(self, method, _url):
+                seen_methods.append(method)
+
+                class _Ctx:
+                    async def __aenter__(self):
+                        return _FakeResponse()
+
+                    async def __aexit__(self, *exc):
+                        return False
+
+                return _Ctx()
+
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder, \
+             mock.patch.object(crawler.httpx, "AsyncClient", _FakeClient), \
+             contextlib.redirect_stdout(output):
+            out_file = os.path.join(folder, "stream.m4s")
+            asyncio.run(crawler.download_url_from_bili(
+                "https://upos-sz-mirrorcos.bilivideo.com/v.m4s",
+                out_file,
+                "2514-MASTER 视频流",
+                max_retries=1,
+            ))
+            with open(out_file, "rb") as handle:
+                self.assertEqual(handle.read(), b"1234567890")
+        rendered = output.getvalue()
+        self.assertEqual(seen_methods, ["GET"])
+        self.assertIn("█", rendered)
+        self.assertIn("100.0%", rendered)
+        self.assertIn("/s", rendered)
+        self.assertIn("2514-MASTER 视频流 下载完成", rendered)
 
 
 class CrawlerBoundaryTest(unittest.TestCase):

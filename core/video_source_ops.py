@@ -89,6 +89,7 @@ def _build_downloader(platform: str, settings: dict):
         return YtDlpDownloader(
             proxy=_proxy(settings),
             cookies_from_browser=settings.get("cookies_from_browser"),
+            cookies_file=settings.get("cookies_file"),
             channel=settings.get("youtube_channel"),
         )
     return BilibiliDownloader(

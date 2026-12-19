@@ -2310,28 +2310,12 @@ def music_library_status(local_note=None):
         count_cell = str(count) if count is not None else "读取失败"
 
         if job_key in ("intl", "jp"):
-            col_key = "int_col_used" if job_key == "intl" else "jp_col_used"
-            ver_key = "int_version" if job_key == "intl" else "jp_version"
-            count_key = "intl_songs_count" if job_key == "intl" else "jp_songs_count"
-            manifest_ver = manifest.get(ver_key) or sheet_meta.get(col_key) or ""
             manifest_updated = manifest.get("updated_at") or sheet_meta.get("mirror_updated_at")
             updated_text = _fmt_manifest_time(manifest_updated)
             if updated_text == "—":
                 updated_text = (sheet_meta.get("updated_at") or "")[5:16] or _data_stamp(path)
             version_cell = updated_text
-            source_url = manifest.get("source_url") or sheet_meta.get("mirror_url") or ""
-            upstream_parts = [_mirror_source_label(source_url)]
-            if manifest_ver:
-                upstream_parts.append(f"（{manifest_ver}）")
-            remote_count = manifest.get(count_key)
-            if remote_count is not None:
-                try:
-                    upstream_parts.append(f" {int(remote_count)} 首")
-                except (TypeError, ValueError):
-                    pass
-            if updated_text and updated_text != "—":
-                upstream_parts.append(f" · {updated_text}")
-            upstream_cell = "".join(upstream_parts)
+            upstream_cell = updated_text or "—"
             rows.append([server, source, count_cell, version_cell, upstream_cell, state])
             continue
         # 国服这类源上游不发布版本时间，内容哈希就是版本身份 —— 与更新日志

@@ -28,11 +28,12 @@ SETTING_KEYS = ('downloader', 'use_proxy', 'proxy_address', 'no_credential', 'do
                 'use_oauth', 'use_custom_po_token', 'use_auto_po_token', 'po_token', 'visitor_data',
                 'use_youtube_api', 'youtube_api_key', 'search_max_results', 'search_scan_pages',
                 'search_wait_time', 'youtube_channel',
+                'cookies_from_browser', 'cookies_file',
                 'search_concurrency', 'download_concurrency')
 
 # 搜尋並行度沒有單一預設：YouTube（yt-dlp）容忍 3 路，B 站風控較嚴只建議 1。
 SEARCH_CONCURRENCY_DEFAULTS = {'yt-dlp': 3, 'youtube': 3, 'bilibili': 1}
-DEFAULT_DOWNLOAD_CONCURRENCY = 4
+DEFAULT_DOWNLOAD_CONCURRENCY = 1
 
 
 def credential_state():
@@ -57,6 +58,8 @@ def settings_from_config(G_config) -> dict:
         'po_token': G_config.get('CUSTOMER_PO_TOKEN', {}).get('po_token', ''),
         'visitor_data': G_config.get('CUSTOMER_PO_TOKEN', {}).get('visitor_data', ''),
         'youtube_channel': G_config.get('YOUTUBE_CHANNEL', '@chunithm_humen'),
+        'cookies_from_browser': G_config.get('COOKIES_FROM_BROWSER', ''),
+        'cookies_file': G_config.get('COOKIES_FILE', ''),
         'use_youtube_api': G_config.get('USE_YOUTUBE_API', False),
         'youtube_api_key': G_config.get('YOUTUBE_API_KEY', ''),
         'search_max_results': G_config.get('SEARCH_MAX_RESULTS', 5),
@@ -88,6 +91,8 @@ def apply_fetch_settings(G_config, settings) -> dict:
 
     if settings['downloader'] == "yt-dlp":
         G_config['YOUTUBE_CHANNEL'] = settings.get('youtube_channel', '')
+        G_config['COOKIES_FROM_BROWSER'] = settings.get('cookies_from_browser', '')
+        G_config['COOKIES_FILE'] = settings.get('cookies_file', '')
     elif settings['downloader'] == "youtube":
         G_config['USE_YOUTUBE_API'] = settings['use_youtube_api']
         G_config['YOUTUBE_API_KEY'] = settings['youtube_api_key']

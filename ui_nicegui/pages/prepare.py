@@ -27,6 +27,12 @@ _RERUN_STEPS = (
 )
 
 
+def _invalidate_rows(state: dict) -> None:
+    """整頁刷新前讓逐首清單快取失效，重建的 sources_block 會重新載入。"""
+    state["rows_loaded"] = False
+    state["rows"] = []
+
+
 def register(session) -> None:
     @ui.page("/prepare")
     async def prepare_page():
@@ -113,8 +119,7 @@ def _template_card(session, state: dict, body, score_editor, style_editor) -> No
                         "text-xs wb-muted")
                 else:
                     ui.button(i18n.t("prepare.template.apply", lang),
-                              on_click=_apply_theme(session, chosen, themes,
-                                                    body)).props(
+                              on_click=_apply_theme(session, chosen, body, state)).props(
                         "dense unelevated color=primary no-caps")
             if chosen["name"]:
                 caps = next((t.get("capabilities") for t in options
@@ -156,7 +161,7 @@ def _theme_picker(chosen: dict, name: str, refresher) -> None:
     return on_pick
 
 
-def _apply_theme(session, chosen: dict, refresher, body):
+def _apply_theme(session, chosen: dict, body, state: dict):
     async def on_apply() -> None:
         lang = session.language
         paths = session.paths()
@@ -177,7 +182,8 @@ def _apply_theme(session, chosen: dict, refresher, body):
         if not widgets.notify_safe(i18n.t("prepare.template.applied", lang),
                                    type="positive"):
             return
-        refresher.refresh()
+        # body.refresh() 會整塊重建模板卡，不可先呼叫子 refreshable（會排進背景任務撞已刪除容器）
+        _invalidate_rows(state)
         await body.refresh()
     return on_apply
 
@@ -210,28 +216,35 @@ def _produce_card(session, state: dict, body) -> None:
             ])
             for line in i18n.save_details(plan, lang)[:4]:
                 ui.label(f"· {line}").classes("text-[11px] wb-muted")
+            for item in (plan.get("failed_reasons") or [])[:3]:
+                reason = str((item or {}).get("reason") or "").strip()
+                count = int((item or {}).get("count") or 0)
+                if reason:
+                    ui.label(i18n.t("prepare.produce.failed_reason", lang,
+                                    count=count, reason=reason)).classes(
+                        "text-[11px] wb-err break-all")
 
         plan_block()
         force = ui.switch(i18n.t("prepare.produce.force", lang), value=False)
 
         async def on_all() -> None:
             await _run_prepare(session, "prepare.produce.run_all", prepare_ops.prepare_all,
-                               force=bool(force.value), body=body, plan_block=plan_block)
+                               force=bool(force.value), body=body, state=state)
 
         async def on_cards() -> None:
             await _run_prepare(session, "prepare.produce.run_cards", prepare_ops.run_cards,
-                               force=bool(force.value), body=body, plan_block=plan_block)
+                               force=bool(force.value), body=body, state=state)
 
         async def on_search() -> None:
             await _run_prepare(session, "prepare.produce.run_search",
-                               prepare_ops.run_search, body=body, plan_block=plan_block)
+                               prepare_ops.run_search, body=body, state=state)
 
         async def on_videos() -> None:
             await _run_prepare(session, "prepare.produce.run_videos",
-                               prepare_ops.run_videos, body=body, plan_block=plan_block)
+                               prepare_ops.run_videos, body=body, state=state)
 
         async def on_failed() -> None:
-            await _rerun_failed(session, body=body, plan_block=plan_block)
+            await _rerun_failed(session, body=body, state=state)
 
         def on_go_edit() -> None:
             ui.navigate.to("/edit")
@@ -258,7 +271,7 @@ def _failed_keys(paths: dict) -> dict:
             "videos": prepare_ops.failed_keys(paths, "videos")}
 
 
-async def _rerun_failed(session, *, body, plan_block) -> None:
+async def _rerun_failed(session, *, body, state: dict) -> None:
     """只重跑上次失敗的曲目：先讀失敗清單，空就提示，有就分兩類傳 `keys=` 重跑。
 
     兩類分開跑（卡片／素材是不同的產出與下載器），任何一類沒有失敗項就整段跳過，
@@ -295,12 +308,12 @@ async def _rerun_failed(session, *, body, plan_block) -> None:
     status.forget(session)
     if not widgets.ui_alive():
         return
-    plan_block.refresh()
+    # body.refresh() 會重建整張產出卡與 plan_block，先叫 plan_block.refresh() 會排入背景任務撞已刪容器
+    _invalidate_rows(state)
     await body.refresh()
 
 
-async def _run_prepare(session, label_key: str, fn, *, force=None, body,
-                       plan_block) -> None:
+async def _run_prepare(session, label_key: str, fn, *, force=None, body, state: dict) -> None:
     lang = session.language
     paths = session.paths()
     if not paths:
@@ -321,5 +334,5 @@ async def _run_prepare(session, label_key: str, fn, *, force=None, body,
     status.forget(session)
     if not alive:
         return
-    plan_block.refresh()
+    _invalidate_rows(state)
     await body.refresh()
